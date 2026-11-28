@@ -21,7 +21,6 @@ import (
 
 const (
 	agyMCPServerName      = agyproxy.BridgeServerName
-	agyAgentName          = "term-llm"
 	agyAlwaysLoadMeta     = "antigravity/alwaysLoad"
 	agyStderrTailMaxLines = 40
 	agyStdoutTailMaxLines = 40
@@ -360,10 +359,6 @@ func (p *AgyBinProvider) Stream(ctx context.Context, req core.Request) (core.Str
 			return err
 		}
 		exposeBridge := endpoint.enabled()
-		if err := p.writeAgentConfig(); err != nil {
-			return err
-		}
-
 		p.isolation.BeginTurn(exposeBridge)
 		requestedModel, requestedEff := p.resolveModelEffort(req)
 		state, err := p.runCommand(ctx, p.buildArgs(req, plan.ResumeID), agyRunOptions{
@@ -457,7 +452,7 @@ func (p *AgyBinProvider) buildArgs(req core.Request, resumeID string) []string {
 	// No --print-timeout: the whole inline tool loop runs inside one agy
 	// process, so a wall-clock cap would abort long agentic turns. Context
 	// cancellation stops agy instead.
-	args := []string{"--dangerously-skip-permissions", "--disable-slash-commands", "--input-format", "stream-json", "--output-format", "stream-json", "--agent", agyAgentName}
+	args := []string{"--dangerously-skip-permissions", "--disable-slash-commands", "--input-format", "stream-json", "--output-format", "stream-json"}
 	model, effort := p.resolveModelEffort(req)
 	if model != "" {
 		args = append(args, "--model", model)
@@ -646,7 +641,6 @@ func ensureAgyHomeLayout(home string) error {
 		filepath.Join(home, "cwd"),
 		filepath.Join(home, ".gemini"),
 		filepath.Join(home, ".gemini", "config"),
-		filepath.Join(home, ".gemini", "config", "agents"),
 		filepath.Join(home, ".gemini", "antigravity-cli"),
 	} {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -709,32 +703,6 @@ func (p *AgyBinProvider) writeMCPConfigs(endpoint cliMCPEndpoint) error {
 		if err := os.Remove(filepath.Join(p.agyHome, ".gemini", dir, "mcp_config.json")); err != nil && !os.IsNotExist(err) {
 			return fmt.Errorf("remove legacy agy MCP config: %w", err)
 		}
-	}
-	return nil
-}
-
-// agyAgentDefinition is the custom agent term-llm runs agy as. It opts out of
-// agy's default prompt sections and built-in tools, so the model sees only the
-// term-llm MCP bridge tools (registered eagerly via antigravity/alwaysLoad) and
-// term-llm's own instructions. The term-llm system prompt stays in the user
-// message: agy rewrites every "# " line of an agent body into a section tag,
-// which would corrupt headings and code blocks in arbitrary system prompts.
-const agyAgentDefinition = `---
-name: ` + agyAgentName + `
-description: term-llm bridge agent that works only through term-llm tools.
-mainAgent: true
-subagent: false
-excludeDefaultComponents: true
-inheritCustomizations: true
-tools: []
----
-You are the model behind term-llm, a terminal AI assistant. The conversation's first user message contains a <system> block with your operating instructions; follow them as your system prompt. Use only the tools provided to you.
-`
-
-func (p *AgyBinProvider) writeAgentConfig() error {
-	path := filepath.Join(p.agyHome, ".gemini", "config", "agents", agyAgentName+".md")
-	if err := writePrivateFile(path, []byte(agyAgentDefinition)); err != nil {
-		return fmt.Errorf("write agy agent config: %w", err)
 	}
 	return nil
 }

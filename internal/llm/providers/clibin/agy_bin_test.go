@@ -102,6 +102,10 @@ IFS= read -r input
 		}
 	}
 
+	if _, err := os.Lstat(filepath.Join(p.agyHome, ".gemini", "config", "agents", "term-llm.md")); !os.IsNotExist(err) {
+		t.Fatalf("expected no custom agy agent definition; lstat: %v", err)
+	}
+
 	endpoint := p.mcpBridge.current()
 	if !endpoint.enabled() {
 		t.Fatal("stream did not start an MCP bridge")
@@ -162,7 +166,7 @@ func TestAgyBuildArgs(t *testing.T) {
 	p := NewAgyBinProvider("gemini-3.6-flash-high", nil)
 	args := p.buildArgs(core.Request{}, "")
 	joined := strings.Join(args, " ")
-	for _, want := range []string{"--dangerously-skip-permissions", "--disable-slash-commands", "--input-format stream-json", "--output-format stream-json", "--agent " + agyAgentName, "--model gemini-3.6-flash", "--effort high"} {
+	for _, want := range []string{"--dangerously-skip-permissions", "--disable-slash-commands", "--input-format stream-json", "--output-format stream-json", "--model gemini-3.6-flash", "--effort high"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("args %q missing %q", joined, want)
 		}
@@ -171,6 +175,9 @@ func TestAgyBuildArgs(t *testing.T) {
 		if arg == "--print" || strings.HasPrefix(arg, "--print=") {
 			t.Fatalf("args %q put prompt transport on argv", joined)
 		}
+	}
+	if strings.Contains(joined, "--agent") || strings.Contains(joined, "--conversation") {
+		t.Fatalf("unexpected agent or conversation override on fresh launch: %q", joined)
 	}
 	if strings.Contains(joined, "--print-timeout") {
 		t.Fatalf("args %q cap the whole inline tool loop", joined)
@@ -303,7 +310,7 @@ func TestAgyEnsureSupportedVersion(t *testing.T) {
 func TestAgyBuildArgsResume(t *testing.T) {
 	p := NewAgyBinProvider("", nil)
 	joined := strings.Join(p.buildArgs(core.Request{}, "conversation-1"), " ")
-	if !strings.Contains(joined, "--conversation conversation-1") {
+	if strings.Contains(joined, "--agent") || !strings.Contains(joined, "--conversation conversation-1") {
 		t.Fatalf("resume args = %q", joined)
 	}
 	joined = strings.Join(p.buildArgs(core.Request{Ephemeral: true}, "conversation-1"), " ")
@@ -628,41 +635,6 @@ func TestAgyMCPConfigIsPrivate(t *testing.T) {
 	for _, path := range legacy {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("legacy MCP config %s was not removed: %v", path, err)
-		}
-	}
-}
-
-func TestAgyAgentConfigExcludesDefaultComponents(t *testing.T) {
-	p := NewAgyBinProvider("", nil)
-	p.agyHome = t.TempDir()
-	if err := ensureAgyHomeLayout(p.agyHome); err != nil {
-		t.Fatal(err)
-	}
-	if err := p.writeAgentConfig(); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(p.agyHome, ".gemini", "config", "agents", agyAgentName+".md")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Fatalf("mode = %o", info.Mode().Perm())
-	}
-	text := string(data)
-	for _, want := range []string{"name: " + agyAgentName + "\n", "excludeDefaultComponents: true\n", "inheritCustomizations: true\n", "tools: []\n"} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("agent config missing %q:\n%s", want, text)
-		}
-	}
-	// agy turns every "# " line of an agent body into a section tag.
-	for _, line := range strings.Split(text, "\n") {
-		if strings.HasPrefix(strings.TrimSpace(line), "# ") {
-			t.Fatalf("agent body contains an H1 line: %q", line)
 		}
 	}
 }

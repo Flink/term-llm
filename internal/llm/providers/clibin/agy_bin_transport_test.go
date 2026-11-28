@@ -157,12 +157,12 @@ env > "$AGY_TEST_ENV"`+agyTestSuccessEvents)
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, banned := range []string{"BEGIN-PROMPT-MARKER", "body body", "--print", hash} {
+			for _, banned := range []string{"BEGIN-PROMPT-MARKER", "body body", "--print", "--agent", hash} {
 				if bytes.Contains(argv, []byte(banned)) {
-					t.Fatalf("argv leaked prompt content %q: %s", banned, argv)
+					t.Fatalf("unexpected %q in argv: %s", banned, argv)
 				}
 			}
-			for _, want := range []string{"--input-format", "--output-format", "stream-json", "--agent"} {
+			for _, want := range []string{"--input-format", "--output-format", "stream-json"} {
 				if !bytes.Contains(argv, []byte(want)) {
 					t.Fatalf("argv %s missing %q", argv, want)
 				}

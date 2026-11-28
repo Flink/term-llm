@@ -10,10 +10,8 @@ import (
 )
 
 // agyToolIsolation routes agy's model traffic through internal/agyproxy. The
-// term-llm custom agent already keeps agy's built-in tools out of agent
-// requests; the proxy additionally strips any non-bridge declarations agy adds
-// (MCP resource helpers, task management) and restores tool output that agy
-// truncates or spills into its private artifact directory.
+// proxy strips non-bridge tool declarations from generation requests and
+// restores tool output that agy truncates or spills into its private artifacts.
 type agyToolIsolation interface {
 	SetUpstream(string, string)
 	EnsureStarted(string) error
