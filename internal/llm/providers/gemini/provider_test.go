@@ -478,22 +478,33 @@ func TestGeminiStreamCancellationInterruptsRead(t *testing.T) {
 	provider := New("test-key", "gemini-test")
 	provider.baseURL = server.URL
 	provider.client = server.Client()
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	stream, err := provider.Stream(ctx, core.Request{Messages: []core.Message{core.UserText("hi")}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	recvDone := make(chan error, 1)
+	type recvResult struct {
+		event core.Event
+		err   error
+	}
+	recvDone := make(chan recvResult, 1)
 	go func() {
-		_, recvErr := stream.Recv()
-		recvDone <- recvErr
+		event, err := stream.Recv()
+		recvDone <- recvResult{event: event, err: err}
 	}()
 	<-started
 	cancel()
 	select {
-	case recvErr := <-recvDone:
-		if !errors.Is(recvErr, context.Canceled) {
-			t.Fatalf("Recv error = %v, want context.Canceled", recvErr)
+	case result := <-recvDone:
+		// Recv can observe cancellation itself or deliver the producer's
+		// terminal error event if the HTTP read reports cancellation first.
+		cancelErr := result.err
+		if cancelErr == nil && result.event.Type == core.EventError {
+			cancelErr = result.event.Err
+		}
+		if !errors.Is(cancelErr, context.Canceled) {
+			t.Fatalf("Recv = (%+v, %v), want context.Canceled as an error or terminal event", result.event, result.err)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("Recv did not stop after cancellation")

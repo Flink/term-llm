@@ -98,16 +98,39 @@ func TestCodeModeNativeReadWriteShellAndExplicitState(t *testing.T) {
 	if len(requests) != 3 {
 		t.Fatal(len(requests))
 	}
-	var results []*core.ToolResult
+	results := make(map[string]*core.ToolResult)
 	for _, m := range requests[2].Messages {
 		for _, p := range m.Parts {
-			if p.ToolResult != nil {
-				results = append(results, p.ToolResult)
+			if r := p.ToolResult; r != nil {
+				if results[r.ID] != nil {
+					t.Fatalf("duplicate tool result %s: %s", r.ID, r.Content)
+				}
+				results[r.ID] = r
 			}
 		}
 	}
-	if len(results) != 2 || !strings.Contains(results[0].Content, `"state":{"n":7}`) || !strings.Contains(results[1].Content, `"state":{"n":8}`) {
-		t.Fatalf("%+v", results)
+	for _, want := range []struct {
+		id string
+		n  int
+	}{{"cell-one", 7}, {"cell-two", 8}} {
+		r := results[want.id]
+		if r == nil {
+			t.Fatalf("missing tool result %s", want.id)
+		}
+		var envelope struct {
+			Status         string         `json:"status"`
+			StateCommitted bool           `json:"state_committed"`
+			State          map[string]int `json:"state"`
+		}
+		if err := json.Unmarshal([]byte(r.Content), &envelope); err != nil {
+			t.Fatalf("decode tool result %s: %v; content: %q", r.ID, err, r.Content)
+		}
+		if r.IsError || envelope.Status != "completed" || !envelope.StateCommitted || len(envelope.State) != 1 || envelope.State["n"] != want.n {
+			t.Fatalf("tool result %s: want completed with committed state n=%d, got %s (isError=%t)", r.ID, want.n, r.Content, r.IsError)
+		}
+	}
+	if len(results) != 2 {
+		t.Fatalf("got %d tool results, want 2", len(results))
 	}
 	if len(recorder.records) != 1 || recorder.records[0].ToolCallID == "cell-one" || recorder.records[0].ToolCallID == "" {
 		t.Fatalf("child file attribution lost: %+v", recorder.records)
