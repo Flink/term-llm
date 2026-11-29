@@ -3,6 +3,7 @@ package serve
 import (
 	"crypto/sha256"
 	"fmt"
+	"net/http"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -75,7 +76,9 @@ func TestLinkedDeviceRemovalEndsOnlyItsOwnSignIn(t *testing.T) {
 	srv, _ := newServeMCPHandlerTestServer(t, newServeMCPTestStore(t))
 	remove := func(name string, want int) {
 		t.Helper()
-		if w := peerMCPRequest(srv.handleMCPServerByName, "DELETE", "/v1/mcp/servers/"+name, "", "peer", true); w.Code != want {
+		if w := peerMCPRequest(func(w http.ResponseWriter, r *http.Request) {
+			srv.mcpHTTP().Handler.ServerByName(w, r)
+		}, "DELETE", "/v1/mcp/servers/"+name, "", "peer", true); w.Code != want {
 			t.Fatalf("remove %s -> %d: %s", name, w.Code, w.Body)
 		}
 	}

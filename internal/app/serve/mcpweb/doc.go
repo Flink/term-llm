@@ -1,2 +1,2 @@
-// Package mcpweb provides owner and delegated MCP connection management for the web composer.
+// Package mcpweb provides MCP connection management, OAuth HTTP handling, and standalone tool hosting.
 package mcpweb

@@ -20,31 +20,15 @@
     },
     {
       "path": "internal/app/serve/serve_handlers.go",
-      "lines": 4282
-    },
-    {
-      "path": "internal/app/serve/serve_handlers_responses.go",
-      "lines": 1107
-    },
-    {
-      "path": "internal/app/serve/serve_live.go",
-      "lines": 2067
-    },
-    {
-      "path": "internal/app/serve/serve_projects.go",
-      "lines": 1088
+      "lines": 3402
     },
     {
       "path": "internal/app/serve/serve_response_run_manager.go",
-      "lines": 1170
+      "lines": 1068
     },
     {
       "path": "internal/app/serve/serve_runtime.go",
-      "lines": 2510
-    },
-    {
-      "path": "internal/app/serve/serve_skills.go",
-      "lines": 1146
+      "lines": 2244
     },
     {
       "path": "internal/config/config.go",
@@ -218,7 +202,7 @@
     },
     {
       "dir": "internal/app/serve",
-      "lines": 59629
+      "lines": 48267
     },
     {
       "dir": "internal/session",

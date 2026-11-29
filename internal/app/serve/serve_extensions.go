@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"gopkg.in/yaml.v3"
 	"mime"
 	"net/http"
 	"os"
@@ -14,8 +13,10 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/term-llm/term-llm/internal/app/serve/wire"
 	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/extensions"
+	"gopkg.in/yaml.v3"
 )
 
 // Main config supplies only directory/legacy defaults. Enablement is written
@@ -330,7 +331,7 @@ func (s *serveServer) handleExtensionAsset(w http.ResponseWriter, r *http.Reques
 	etag := fmt.Sprintf(`"%x"`, sha256.Sum256([]byte(parts[0]+"/"+parts[1])))
 	w.Header().Set("Cache-Control", "private, no-cache")
 	w.Header().Set("ETag", etag)
-	if uiETagMatches(r.Header.Get("If-None-Match"), etag) {
+	if wire.ETagMatches(r.Header.Get("If-None-Match"), etag) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}

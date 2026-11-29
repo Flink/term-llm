@@ -9,11 +9,11 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/term-llm/term-llm/internal/app/serve/sharing"
 	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/session"
@@ -113,7 +113,7 @@ func serveShareRequest(t *testing.T, server *serveServer, body string) *httptest
 func TestCreateSessionShareResponseUsesTextOnlyExport(t *testing.T) {
 	server, anchor := newServeShareFixture(t)
 	mock := &serveSharePublisherMock{}
-	server.sharePublisherFactory = func() (share.Publisher, error) { return mock, nil }
+	server.sharing.PublisherFactory = func() (share.Publisher, error) { return mock, nil }
 	rr := serveShareRequest(t, server, `{"anchor_message_id":`+formatInt64(anchor)+`,"scope":"response","public":true}`)
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
@@ -145,7 +145,7 @@ func TestCreateSessionShareResponseUsesTextOnlyExport(t *testing.T) {
 
 func TestCreateSessionShareExplainsGitHubCLIDependency(t *testing.T) {
 	server, anchor := newServeShareFixture(t)
-	server.sharePublisherFactory = func() (share.Publisher, error) {
+	server.sharing.PublisherFactory = func() (share.Publisher, error) {
 		return nil, share.NewError(share.ErrorDependencyMissing, "GitHub sharing requires the gh CLI; install it from https://cli.github.com")
 	}
 	rr := serveShareRequest(t, server, `{"anchor_message_id":`+formatInt64(anchor)+`,"scope":"conversation"}`)
@@ -160,7 +160,7 @@ func TestCreateSessionShareExplainsGitHubCLIDependency(t *testing.T) {
 func TestGenericCapabilitiesDoesNotInvokeSharingHelper(t *testing.T) {
 	server, _ := newServeShareFixture(t)
 	called := false
-	server.sharePublisherFactory = func() (share.Publisher, error) {
+	server.sharing.PublisherFactory = func() (share.Publisher, error) {
 		called = true
 		return nil, errors.New("must not run")
 	}
@@ -180,9 +180,11 @@ func TestSharingCapabilitiesAreAuthenticatedCuratedAndNoStore(t *testing.T) {
 		Visibilities: []share.Visibility{share.VisibilityPrivate}, DefaultVisibility: share.VisibilityPrivate,
 		Notes: []string{"Private links expire."},
 	}
-	server.sharePublisherFactory = func() (share.Publisher, error) { return &serveSharePublisherMock{caps: caps}, nil }
+	server.sharing.PublisherFactory = func() (share.Publisher, error) { return &serveSharePublisherMock{caps: caps}, nil }
 	server.cfg.requireAuth, server.cfg.token = true, "secret"
-	handler := server.auth(server.handleSharingCapabilities)
+	handler := server.auth(func(w http.ResponseWriter, r *http.Request) {
+		server.sharing.HandleCapabilities(server, w, r)
+	})
 
 	unauthorized := httptest.NewRecorder()
 	handler(unauthorized, httptest.NewRequest(http.MethodGet, "/v1/sharing/capabilities", nil))
@@ -196,7 +198,7 @@ func TestSharingCapabilitiesAreAuthenticatedCuratedAndNoStore(t *testing.T) {
 	if rr.Code != http.StatusOK || rr.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("status=%d cache=%q body=%s", rr.Code, rr.Header().Get("Cache-Control"), rr.Body.String())
 	}
-	var response sharingCapabilitiesResponse
+	var response sharing.CapabilitiesResponse
 	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
@@ -217,7 +219,7 @@ func TestSharingProviderCachesCapabilitiesAndInvalidatesWhenConfigChanges(t *tes
 		Operations: []share.Operation{share.OperationCreate}, Visibilities: []share.Visibility{share.VisibilityPrivate}, DefaultVisibility: share.VisibilityPrivate,
 	}}
 	factoryCalls := 0
-	server.sharePublisherFactory = func() (share.Publisher, error) {
+	server.sharing.PublisherFactory = func() (share.Publisher, error) {
 		factoryCalls++
 		if server.cfgRef.Share.Command[0] == "first" {
 			return first, nil
@@ -226,7 +228,7 @@ func TestSharingProviderCachesCapabilitiesAndInvalidatesWhenConfigChanges(t *tes
 	}
 	request := func() string {
 		rr := httptest.NewRecorder()
-		server.handleSharingCapabilities(rr, httptest.NewRequest(http.MethodGet, "/v1/sharing/capabilities", nil))
+		server.sharing.HandleCapabilities(server, rr, httptest.NewRequest(http.MethodGet, "/v1/sharing/capabilities", nil))
 		if rr.Code != http.StatusOK {
 			t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
 		}
@@ -273,7 +275,7 @@ func TestSharingProviderSingleflightsConcurrentCapabilities(t *testing.T) {
 	server, _ := newServeShareFixture(t)
 	publisher := &blockingServeSharePublisher{started: make(chan struct{}), release: make(chan struct{})}
 	var factoryCalls atomic.Int32
-	server.sharePublisherFactory = func() (share.Publisher, error) {
+	server.sharing.PublisherFactory = func() (share.Publisher, error) {
 		factoryCalls.Add(1)
 		return publisher, nil
 	}
@@ -281,7 +283,7 @@ func TestSharingProviderSingleflightsConcurrentCapabilities(t *testing.T) {
 	errorsCh := make(chan error, callers)
 	for i := 0; i < callers; i++ {
 		go func() {
-			_, _, err := server.sharingProvider(context.Background())
+			_, _, err := server.sharing.Provider(server, context.Background())
 			errorsCh <- err
 		}()
 	}
@@ -297,42 +299,6 @@ func TestSharingProviderSingleflightsConcurrentCapabilities(t *testing.T) {
 	}
 }
 
-func TestShareInvocationConcurrencyIsBounded(t *testing.T) {
-	server := &serveServer{}
-	var active atomic.Int32
-	var maximum atomic.Int32
-	start := make(chan struct{})
-	entered := make(chan struct{}, 8)
-	var wg sync.WaitGroup
-	for i := 0; i < 8; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if err := server.withShareInvocation(context.Background(), func() error {
-				current := active.Add(1)
-				for {
-					old := maximum.Load()
-					if current <= old || maximum.CompareAndSwap(old, current) {
-						break
-					}
-				}
-				entered <- struct{}{}
-				<-start
-				active.Add(-1)
-				return nil
-			}); err != nil {
-				t.Errorf("withShareInvocation: %v", err)
-			}
-		}()
-	}
-	<-entered
-	close(start)
-	wg.Wait()
-	if maximum.Load() != 1 {
-		t.Fatalf("maximum concurrent invocations=%d, want 1", maximum.Load())
-	}
-}
-
 func TestCreateSessionShareUsesCustomProviderWithoutPersistenceOrGistFields(t *testing.T) {
 	server, anchor := newServeShareFixture(t)
 	caps := share.Capabilities{
@@ -345,7 +311,7 @@ func TestCreateSessionShareUsesCustomProviderWithoutPersistenceOrGistFields(t *t
 		Provider: "acme", ID: "opaque", URL: "https://share.example/opaque",
 		Visibility: share.VisibilityPrivate, Ready: true,
 	}}
-	server.sharePublisherFactory = func() (share.Publisher, error) { return mock, nil }
+	server.sharing.PublisherFactory = func() (share.Publisher, error) { return mock, nil }
 	rr := serveShareRequest(t, server, `{"anchor_message_id":`+formatInt64(anchor)+`,"scope":"conversation","visibility":"private"}`)
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
@@ -365,7 +331,7 @@ func TestCreateSessionShareUsesCustomProviderWithoutPersistenceOrGistFields(t *t
 func TestCreateSessionShareGitHubPathIsAlsoNotPersisted(t *testing.T) {
 	server, anchor := newServeShareFixture(t)
 	mock := &serveSharePublisherMock{}
-	server.sharePublisherFactory = func() (share.Publisher, error) { return mock, nil }
+	server.sharing.PublisherFactory = func() (share.Publisher, error) { return mock, nil }
 	rr := serveShareRequest(t, server, `{"anchor_message_id":`+formatInt64(anchor)+`,"scope":"response"}`)
 	if rr.Code != http.StatusCreated || !strings.Contains(rr.Body.String(), `"provider":"github"`) {
 		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
@@ -385,7 +351,7 @@ func TestCreateSessionShareRejectsUnsupportedVisibilityBeforeCreate(t *testing.T
 		Visibilities: []share.Visibility{share.VisibilityPrivate}, DefaultVisibility: share.VisibilityPrivate,
 	}
 	mock := &serveSharePublisherMock{caps: caps}
-	server.sharePublisherFactory = func() (share.Publisher, error) { return mock, nil }
+	server.sharing.PublisherFactory = func() (share.Publisher, error) { return mock, nil }
 	rr := serveShareRequest(t, server, `{"anchor_message_id":`+formatInt64(anchor)+`,"scope":"response","visibility":"public"}`)
 	if rr.Code != http.StatusBadRequest || mock.createCalls != 0 || !strings.Contains(rr.Body.String(), string(share.ErrorUnsupportedVisibility)) {
 		t.Fatalf("status=%d calls=%d body=%s", rr.Code, mock.createCalls, rr.Body.String())
@@ -395,7 +361,7 @@ func TestCreateSessionShareRejectsUnsupportedVisibilityBeforeCreate(t *testing.T
 func TestCreateSessionShareCuratesProviderError(t *testing.T) {
 	server, anchor := newServeShareFixture(t)
 	mock := &serveSharePublisherMock{err: share.NewError(share.ErrorProvider, "sharing provider rejected the request")}
-	server.sharePublisherFactory = func() (share.Publisher, error) { return mock, nil }
+	server.sharing.PublisherFactory = func() (share.Publisher, error) { return mock, nil }
 	rr := serveShareRequest(t, server, `{"anchor_message_id":`+formatInt64(anchor)+`,"scope":"response"}`)
 	if rr.Code != http.StatusBadGateway || !strings.Contains(rr.Body.String(), "sharing provider rejected") {
 		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
@@ -405,7 +371,7 @@ func TestCreateSessionShareCuratesProviderError(t *testing.T) {
 func TestCreateSessionShareRejectsInvalidAnchorAndMethodBeforeStartingProvider(t *testing.T) {
 	server, _ := newServeShareFixture(t)
 	called := false
-	server.sharePublisherFactory = func() (share.Publisher, error) {
+	server.sharing.PublisherFactory = func() (share.Publisher, error) {
 		called = true
 		return nil, errors.New("must not run")
 	}

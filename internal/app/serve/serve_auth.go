@@ -1,7 +1,6 @@
 package serve
 
 import (
-	"fmt"
 	"strings"
 
 	appserver "github.com/term-llm/term-llm/internal/app/serve/server"
@@ -26,32 +25,4 @@ func plainHTTPConnectionWarning(ui bool, host, publicURL string) string {
 		"serve the UI through an HTTPS (HTTP/2) proxy to use several visible windows at once"
 }
 
-// Sources reported by resolveServeToken for use in the startup banner.
-const (
-	tokenSourceNone      = ""
-	tokenSourceFlag      = "flag"
-	tokenSourceEnv       = "env"
-	tokenSourceGenerated = "generated"
-)
-
-// resolveServeToken returns the bearer token to use for the serve command.
-// Precedence: --token flag > TERM_LLM_SERVE_TOKEN env > auto-generated.
-// When requireAuth is false, returns an empty token and tokenSourceNone.
-func resolveServeToken(flagValue, envValue string, requireAuth bool, generate func() (string, error)) (string, string, error) {
-	if !requireAuth {
-		return "", tokenSourceNone, nil
-	}
-	if t := strings.TrimSpace(flagValue); t != "" {
-		return t, tokenSourceFlag, nil
-	}
-	if t := strings.TrimSpace(envValue); t != "" {
-		return t, tokenSourceEnv, nil
-	}
-	t, err := generate()
-	if err != nil {
-		return "", tokenSourceNone, fmt.Errorf("generate auth token: %w", err)
-	}
-	return t, tokenSourceGenerated, nil
-}
-
-func generateServeToken() (string, error) { return GenerateToken() }
+func generateServeToken() (string, error) { return appserver.GenerateToken() }

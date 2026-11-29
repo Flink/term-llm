@@ -15,6 +15,7 @@ import (
 	appruntime "github.com/term-llm/term-llm/internal/app/runtime"
 	runapproval "github.com/term-llm/term-llm/internal/app/runtime/approval"
 	bootstrap "github.com/term-llm/term-llm/internal/app/runtime/bootstrap"
+	servejobs "github.com/term-llm/term-llm/internal/app/serve/jobs"
 	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/modelpolicy"
@@ -113,7 +114,7 @@ func TestSpawnAgentRejectsOverridesOutsideProviderWildcard(t *testing.T) {
 func TestJobsExecutorRejectsOverrideOutsideProviderWildcard(t *testing.T) {
 	cfg, agentDir := modelAllowlistFixture(t, "debug:*")
 	execute := NewServeJobsExecutor(cfg, runapproval.ResolvedMode{Mode: tools.ModePrompt}, appruntime.SessionStoreOverrides{}, appmemory.Paths{}, serveRuntimeFixtureOptions(), false)
-	_, err := execute(context.Background(), JobsV2LLMConfig{AgentName: agentDir, Model: "other:denied", Instructions: "hello"}, nil)
+	_, err := execute(context.Background(), servejobs.LLMConfig{AgentName: agentDir, Model: "other:denied", Instructions: "hello"}, nil)
 	if err == nil || !strings.Contains(err.Error(), "allowed: debug:*") {
 		t.Fatalf("job execution error = %v, want allowlist denial", err)
 	}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/term-llm/term-llm/internal/agents"
 	"github.com/term-llm/term-llm/internal/app/serve/branchnotes"
+	"github.com/term-llm/term-llm/internal/app/serve/notification"
 	"github.com/term-llm/term-llm/internal/app/serve/wire"
 	"github.com/term-llm/term-llm/internal/app/uploads"
 	"github.com/term-llm/term-llm/internal/linkeddevices"
@@ -141,7 +142,7 @@ func (s *serveServer) handleResponses(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx = session.ContextWithNotificationOrigin(ctx, s.notificationOrigin(r))
+	ctx = session.ContextWithNotificationOrigin(ctx, s.notifications.Origin(s, r, isFirstPartyUIResponseRequest(r)))
 	r = r.WithContext(ctx)
 	s.handleResolvedResponses(w, r, ctx, resolvedResponsesRequest{
 		firstParty:         firstParty,
@@ -300,7 +301,7 @@ func (s *serveServer) prepareResponsesSessionAdmission(w http.ResponseWriter, r 
 	if req.Stream && (runIdempotencyKey != "" || wantsLinkedToolReceipt(r, req)) {
 		var fingerprintErr error
 		requestFingerprint, fingerprintErr = responseRequestFingerprint(req)
-		requestFingerprint = notificationRequestFingerprint(r, requestFingerprint)
+		requestFingerprint = notification.RequestFingerprint(r, requestFingerprint)
 		if fingerprintErr != nil {
 			writeOpenAIError(w, http.StatusInternalServerError, "server_error", "failed to fingerprint response request")
 			return responsesSessionAdmission{}, true
@@ -520,7 +521,7 @@ func (s *serveServer) prepareResolvedResponseAdmission(w http.ResponseWriter, r 
 		writeOpenAIError(w, http.StatusForbidden, "permission_error", err.Error())
 		return serveWorkspaceBinding{}, func() {}, true
 	}
-	if s.commitActiveForSession(ctx, sessionID) {
+	if s.commitFeature().ActiveForSession(ctx, sessionID) {
 		writeOpenAIError(w, http.StatusConflict, "conflict_error", "a commit workflow is active for this session or checkout")
 		return serveWorkspaceBinding{}, func() {}, true
 	}
@@ -978,7 +979,7 @@ func (s *serveServer) streamResponses(ctx context.Context, w http.ResponseWriter
 		idempotencyKey:            idempotencyKey,
 		idempotencyScope:          idempotencyScope,
 		requestFingerprint:        requestFingerprint,
-		notificationTurn:          s.notificationTurnAdmission(ctx, inputMessages, previousResponseID),
+		notificationTurn:          s.notifications.TurnAdmission(s, ctx, inputMessages, previousResponseID),
 		onDone:                    onDone,
 		onAdmissionDone:           onAdmissionDone,
 	})

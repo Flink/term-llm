@@ -56,3 +56,13 @@ func TestParseOAuthCallbackQuery(t *testing.T) {
 		})
 	}
 }
+
+func TestParseSessionMCPOAuthSuffix(t *testing.T) {
+	server, action, ok := ParseSessionOAuthSuffix("mcp/github/oauth/start")
+	if !ok || server != "github" || action != "start" {
+		t.Fatalf("parse = %q, %q, %v", server, action, ok)
+	}
+	if _, _, ok := ParseSessionOAuthSuffix("mcp/github/oauth/start/extra"); ok {
+		t.Fatal("accepted extra path segment")
+	}
+}

@@ -320,7 +320,7 @@ func TestServeInspectNotInShares(t *testing.T) {
 	srv.sessionMgr = &serveSessionManager{sessions: map[string]*serveRuntime{"share-session": {systemPrompt: "INSPECT_ONLY_RUNTIME"}}}
 	decodeInspect(t, inspectRequest(srv, "GET", "/v1/sessions/share-session/inspect"))
 	publisher := &serveSharePublisherMock{}
-	srv.sharePublisherFactory = func() (share.Publisher, error) { return publisher, nil }
+	srv.sharing.PublisherFactory = func() (share.Publisher, error) { return publisher, nil }
 	rr := serveShareRequest(t, srv, `{"anchor_message_id":`+formatInt64(anchor)+`,"scope":"response","public":true}`)
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("share %d: %s", rr.Code, rr.Body.String())

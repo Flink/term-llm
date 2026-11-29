@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/term-llm/term-llm/internal/agents"
+	"github.com/term-llm/term-llm/internal/app/serve/widgetweb"
 	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/llm"
 	"github.com/term-llm/term-llm/internal/llm/core"
@@ -2671,9 +2672,9 @@ description: "Safe sidebar description"
 	defer manager.Close()
 
 	srv := &serveServer{
-		cfg:        serveServerConfig{basePath: "/ui", ui: true},
-		store:      store,
-		widgetsMgr: manager,
+		cfg:             serveServerConfig{basePath: "/ui", ui: true},
+		store:           store,
+		widgetEndpoints: widgetweb.Endpoints{Manager: manager},
 	}
 
 	sideloadReq := httptest.NewRequest(http.MethodGet, "/v1/sessions?include_widget_status=1", nil)
@@ -2689,7 +2690,7 @@ description: "Safe sidebar description"
 
 	statusReq := httptest.NewRequest(http.MethodGet, "/admin/widgets/status", nil)
 	statusRec := httptest.NewRecorder()
-	srv.handleAdminWidgetsStatus(statusRec, statusReq)
+	srv.widgetEndpoints.HandleStatus(statusRec, statusReq)
 	if statusRec.Code != http.StatusOK {
 		t.Fatalf("widget status = %d, want 200; body=%s", statusRec.Code, statusRec.Body.String())
 	}

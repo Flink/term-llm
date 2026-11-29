@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/term-llm/term-llm/internal/app/serve/filechanges"
 	"github.com/term-llm/term-llm/internal/filetrack"
 	planpkg "github.com/term-llm/term-llm/internal/plan"
 	"github.com/term-llm/term-llm/internal/session"
@@ -39,44 +40,6 @@ func getSessionPath(t *testing.T, srv *serveServer, path string) (int, map[strin
 		_ = json.Unmarshal(rr.Body.Bytes(), &body)
 	}
 	return rr.Code, body
-}
-
-func TestIsMarkdownPath(t *testing.T) {
-	for path, want := range map[string]bool{
-		"README.md": true, "notes.MARKDOWN": true, "notes.mdx": false,
-		"notes.md.bak": false, "markdown": false,
-	} {
-		if got := isMarkdownPath(path); got != want {
-			t.Errorf("isMarkdownPath(%q) = %v, want %v", path, got, want)
-		}
-	}
-}
-
-func TestFileChangeLanguage(t *testing.T) {
-	tests := map[string]string{
-		"src/main.tsx":      "typescript",
-		"Dockerfile.dev":    "dockerfile",
-		"Containerfile":     "dockerfile",
-		"Makefile":          "makefile",
-		"CMakeLists.txt":    "cmake",
-		"Jenkinsfile":       "groovy",
-		".env.production":   "ini",
-		"config/nginx.conf": "nginx",
-		"schema.proto":      "protobuf",
-		"query.gql":         "graphql",
-		"Cargo.toml":        "toml",
-		"infra/main.tf":     "terraform",
-		"component.vue":     "xml",
-		"migration.sql":     "sql",
-		"unknown.xyz":       "xyz",
-	}
-	for path, want := range tests {
-		t.Run(path, func(t *testing.T) {
-			if got := fileChangeLanguage(path); got != want {
-				t.Fatalf("fileChangeLanguage(%q) = %q, want %q", path, got, want)
-			}
-		})
-	}
 }
 
 func TestHandleSessionsSelectedSessionSideloadsStartupMetadata(t *testing.T) {
@@ -333,7 +296,7 @@ func TestSessionFileChangesEndpoints(t *testing.T) {
 
 	t.Run("last three turns", func(t *testing.T) {
 		code, body := getSessionPath(t, srv, "/v1/sessions/sess-window/file-changes?scope=last_3_turns")
-		if code != http.StatusOK || body["scope"] != fileChangeScopeLast3Turns || body["git"] != false {
+		if code != http.StatusOK || body["scope"] != filechanges.ScopeLast3Turns || body["git"] != false {
 			t.Fatalf("list status=%d body=%#v", code, body)
 		}
 		changes, ok := body["file_changes"].([]any)

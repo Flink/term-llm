@@ -3,7 +3,6 @@ package serve
 import (
 	"bytes"
 	"cmp"
-	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -22,7 +21,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -30,7 +28,9 @@ import (
 	providers "github.com/term-llm/term-llm/internal/app/providers"
 	appruntime "github.com/term-llm/term-llm/internal/app/runtime"
 	"github.com/term-llm/term-llm/internal/app/serve/authorship"
+	"github.com/term-llm/term-llm/internal/app/serve/browserauth"
 	"github.com/term-llm/term-llm/internal/app/serve/servepath"
+	"github.com/term-llm/term-llm/internal/app/serve/uiasset"
 	"github.com/term-llm/term-llm/internal/app/serve/webagents"
 	"github.com/term-llm/term-llm/internal/app/serve/wire"
 	"github.com/term-llm/term-llm/internal/app/uploads"
@@ -62,7 +62,7 @@ func (s *serveServer) handleHealth(w http.ResponseWriter, r *http.Request) {
 	passkeyMode := s.browserAuth != nil
 	passkeyAuthenticated := false
 	if passkeyMode {
-		_, passkeyAuthenticated = s.browserAuth.authenticatePasskeyRequest(r)
+		_, passkeyAuthenticated = s.browserAuth.AuthenticateRequest(r)
 	}
 	if linkeddevices.IdentityRequestTrusted(r, s.cfg.requireAuth, s.cfg.token, passkeyMode, passkeyAuthenticated) {
 		resp["agent"] = s.cfg.agentName
@@ -87,157 +87,13 @@ func (s *serveServer) capabilityList() []string {
 	if s.jobsV2 != nil {
 		caps = append(caps, "jobs")
 	}
-	if s.widgetsMgr != nil {
+	if s.widgetEndpoints.Manager != nil {
 		caps = append(caps, "widgets")
 	}
 	if _, ok := session.AsAttentionStore(s.store); ok {
 		caps = append(caps, "attention")
 	}
 	return caps
-}
-
-// uiAssetCacheEntry holds the precomputed ETag and gzip-compressed form of an
-// embedded UI asset. Both are derived from the raw content and never change
-// for the lifetime of the process, so computing them once and caching avoids
-// per-request sha256 + gzip work.
-type uiAssetCacheEntry struct {
-	etag       string
-	compressed []byte // gzip-compressed; nil when content type is not compressible
-}
-
-// uiAssetCache maps [16]byte (leading bytes of sha256(raw content)) to
-// *uiAssetCacheEntry. Using an array key keeps comparisons cheap and
-// allocation-free.
-var uiAssetCache sync.Map
-
-// uiGetOrBuildEntry returns the cached entry for data, building and storing it
-// on the first call for each unique content.
-func uiGetOrBuildEntry(data []byte, compressible bool) *uiAssetCacheEntry {
-	sum := sha256.Sum256(data)
-	var key [16]byte
-	copy(key[:], sum[:16])
-	if v, ok := uiAssetCache.Load(key); ok {
-		return v.(*uiAssetCacheEntry)
-	}
-	e := &uiAssetCacheEntry{
-		etag: `"` + hex.EncodeToString(sum[:]) + `"`,
-	}
-	if compressible {
-		var buf bytes.Buffer
-		gz := gzip.NewWriter(&buf)
-		_, _ = gz.Write(data)
-		_ = gz.Close()
-		e.compressed = buf.Bytes()
-	}
-	actual, _ := uiAssetCache.LoadOrStore(key, e)
-	return actual.(*uiAssetCacheEntry)
-}
-
-func uiETagMatches(headerValue, etag string) bool { return wire.ETagMatches(headerValue, etag) }
-
-func uiAcceptsGzip(headerValue string) bool { return wire.AcceptsGzip(headerValue) }
-
-func uiCompressibleContentType(contentType string) bool {
-	return wire.CompressibleContentType(contentType)
-}
-
-func uiAddVary(header http.Header, value string) { wire.AddVary(header, value) }
-
-func serveEmbeddedUIBytes(w http.ResponseWriter, r *http.Request, data []byte, contentType, cacheControl string, conditional bool) {
-	entry := uiGetOrBuildEntry(data, uiCompressibleContentType(contentType))
-	writeEmbeddedUIEntry(w, r, entry, func() ([]byte, error) { return data, nil }, contentType, cacheControl, conditional)
-}
-
-// uiPrecompressedAssets maps embedded asset names that the build stored
-// gzip-compressed to entries whose compressed bytes are the stored bytes.
-// serveui.EncodedAsset accepts only canonical names and entries are stored
-// only after it succeeds, so the map is bounded by the embedded asset set.
-var uiPrecompressedAssets sync.Map
-
-// uiEmbeddedAssetEntry returns the cache entry for a named embedded asset.
-// Precompressed assets are cached by name and need no runtime compression;
-// raw assets also return their content for an identity response.
-func uiEmbeddedAssetEntry(name string, compressible bool) (*uiAssetCacheEntry, []byte, error) {
-	if v, ok := uiPrecompressedAssets.Load(name); ok {
-		return v.(*uiAssetCacheEntry), nil, nil
-	}
-	data, gzipped, err := serveui.EncodedAsset(name)
-	if err != nil {
-		return nil, nil, err
-	}
-	if !gzipped {
-		return uiGetOrBuildEntry(data, compressible), data, nil
-	}
-	sum := sha256.Sum256(data)
-	entry := &uiAssetCacheEntry{etag: `"` + hex.EncodeToString(sum[:]) + `"`, compressed: data}
-	actual, _ := uiPrecompressedAssets.LoadOrStore(name, entry)
-	return actual.(*uiAssetCacheEntry), nil, nil
-}
-
-// serveEmbeddedUIAsset serves a named embedded asset with conditional caching.
-// It reports false when the asset does not exist. contentType is detected from
-// the content when empty.
-func serveEmbeddedUIAsset(w http.ResponseWriter, r *http.Request, name, contentType, cacheControl string) bool {
-	identity := func() ([]byte, error) { return serveui.StaticAsset(name) }
-	if contentType == "" {
-		raw, err := identity()
-		if err != nil {
-			return false
-		}
-		contentType = http.DetectContentType(raw)
-	}
-	entry, raw, err := uiEmbeddedAssetEntry(name, uiCompressibleContentType(contentType))
-	if err != nil {
-		return false
-	}
-	if raw != nil {
-		identity = func() ([]byte, error) { return raw, nil }
-	}
-	writeEmbeddedUIEntry(w, r, entry, identity, contentType, cacheControl, true)
-	return true
-}
-
-// writeEmbeddedUIEntry writes a cached asset, preferring its gzip bytes. The
-// identity body is only produced for clients that do not accept gzip.
-func writeEmbeddedUIEntry(w http.ResponseWriter, r *http.Request, entry *uiAssetCacheEntry, identity func() ([]byte, error), contentType, cacheControl string, conditional bool) {
-	header := w.Header()
-	if contentType != "" {
-		header.Set("Content-Type", contentType)
-	}
-	if cacheControl != "" {
-		header.Set("Cache-Control", cacheControl)
-	}
-	if entry.compressed != nil {
-		uiAddVary(header, "Accept-Encoding")
-	}
-
-	if conditional {
-		header.Set("ETag", entry.etag)
-		if uiETagMatches(r.Header.Get("If-None-Match"), entry.etag) {
-			w.WriteHeader(http.StatusNotModified)
-			return
-		}
-	}
-
-	var body []byte
-	if entry.compressed != nil && uiAcceptsGzip(r.Header.Get("Accept-Encoding")) {
-		body = entry.compressed
-		header.Set("Content-Encoding", "gzip")
-	} else {
-		raw, err := identity()
-		if err != nil {
-			http.Error(w, "asset unavailable", http.StatusInternalServerError)
-			return
-		}
-		body = raw
-	}
-	header.Set("Content-Length", strconv.Itoa(len(body)))
-
-	if r.Method == http.MethodHead {
-		w.WriteHeader(http.StatusOK)
-		return
-	}
-	_, _ = w.Write(body)
 }
 
 func (s *serveServer) handleUI(w http.ResponseWriter, r *http.Request) {
@@ -262,11 +118,11 @@ func (s *serveServer) handleUI(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("v") == serveui.AssetVersion() {
 			cacheControl = "public, max-age=31536000, immutable"
 		}
-		serveEmbeddedUIBytes(w, r, serveui.RenderManifest(), "application/manifest+json", cacheControl, true)
+		uiasset.ServeBytes(w, r, serveui.RenderManifest(), "application/manifest+json", cacheControl, true)
 		return
 	}
 	if assetName == "sw.js" {
-		serveEmbeddedUIBytes(w, r, serveui.RenderServiceWorker(), "text/javascript", "no-cache", true)
+		uiasset.ServeBytes(w, r, serveui.RenderServiceWorker(), "text/javascript", "no-cache", true)
 		return
 	}
 	if assetName != "" && !strings.Contains(assetName, "..") {
@@ -274,7 +130,7 @@ func (s *serveServer) handleUI(w http.ResponseWriter, r *http.Request) {
 		if serveui.IsHashedAsset(assetName) || r.URL.Query().Get("v") == serveui.AssetVersion() {
 			cacheControl = "public, max-age=31536000, immutable"
 		}
-		if serveEmbeddedUIAsset(w, r, assetName, uiAssetContentType(assetName), cacheControl) {
+		if uiasset.ServeEmbeddedAsset(w, r, assetName, uiAssetContentType(assetName), cacheControl) {
 			return
 		}
 		if strings.HasPrefix(assetName, "dist/") {
@@ -397,12 +253,12 @@ func (s *serveServer) prewarmUIAssetCache() {
 	go func() {
 		// Rendered assets: build + cache in one shot.
 		_ = s.renderIndexHTML()
-		uiGetOrBuildEntry(serveui.RenderServiceWorker(), true)
-		uiGetOrBuildEntry(serveui.RenderManifest(), true)
+		uiasset.GetOrBuildEntry(serveui.RenderServiceWorker(), true)
+		uiasset.GetOrBuildEntry(serveui.RenderManifest(), true)
 
 		// The manifest keeps warm paths aligned with the hashed graph.
 		for _, name := range serveui.PrewarmAssetPaths() {
-			_, _, _ = uiEmbeddedAssetEntry(name, true)
+			_, _, _ = uiasset.EmbeddedAssetEntry(name, true)
 		}
 	}()
 }
@@ -1322,7 +1178,7 @@ func (s *serveServer) selectedWebSession(ctx context.Context, selector string, s
 		}
 	}
 	if fileStore := s.fileTrackStore(); fileStore != nil {
-		_, result.FileChangeSummary.Git = s.sessionGitRepo(ctx, selected.ID)
+		_, result.FileChangeSummary.Git = s.fileChangesFeature().SessionGitRepo(ctx, selected.ID)
 		changes, err := fileStore.ListRecentRunChanges(ctx, selected.ID, 1)
 		result.FileChangeSummary.FileCount = len(changes)
 		if err == nil && len(changes) == 0 && !result.FileChangeSummary.Git {
@@ -1489,7 +1345,7 @@ func (s *serveServer) handleSessions(w http.ResponseWriter, r *http.Request) {
 	if includeWidgetStatus {
 		// The shell HTML is public and process-wide cached so mutable widget
 		// status belongs in this primary authenticated startup response instead.
-		payload["widget_status"] = s.currentWidgetStatus()
+		payload["widget_status"] = s.widgetEndpoints.Status()
 	}
 	if includeTranscript && selected != nil {
 		// Only the explicitly selected startup session gets transcript I/O. Keep
@@ -1889,9 +1745,9 @@ func (s *serveServer) writeSessionMessagesResponse(w http.ResponseWriter, r *htt
 	etag := jsonPayloadETag(body)
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("ETag", etag)
-	if uiETagMatches(r.Header.Get("If-None-Match"), etag) {
+	if wire.ETagMatches(r.Header.Get("If-None-Match"), etag) {
 		w.Header().Set("Content-Type", "application/json")
-		uiAddVary(w.Header(), "Accept-Encoding")
+		wire.AddVary(w.Header(), "Accept-Encoding")
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
@@ -2069,7 +1925,7 @@ func (s *serveServer) handleSessionInterrupt(w http.ResponseWriter, r *http.Requ
 	expectedResponseID := strings.TrimSpace(req.ExpectedResponseID)
 	if expectedResponseID != "" || req.ExpectedRunEpoch > 0 {
 		owned := s.responseRuns.withExpectedActiveRun(sessionID, expectedResponseID, req.ExpectedRunEpoch, func() {
-			action, replayed, interruptErr = rt.InterruptMessage(session.ContextWithNotificationOrigin(r.Context(), s.notificationOrigin(r)), msg, displayText, clientMessageID, fastProvider, delivery)
+			action, replayed, interruptErr = rt.InterruptMessage(session.ContextWithNotificationOrigin(r.Context(), s.notifications.Origin(s, r, isFirstPartyUIResponseRequest(r))), msg, displayText, clientMessageID, fastProvider, delivery)
 		})
 		if !owned {
 			if childIntervention != nil {
@@ -2084,7 +1940,7 @@ func (s *serveServer) handleSessionInterrupt(w http.ResponseWriter, r *http.Requ
 			return
 		}
 	} else {
-		action, replayed, interruptErr = rt.InterruptMessage(session.ContextWithNotificationOrigin(r.Context(), s.notificationOrigin(r)), msg, displayText, clientMessageID, fastProvider, delivery)
+		action, replayed, interruptErr = rt.InterruptMessage(session.ContextWithNotificationOrigin(r.Context(), s.notifications.Origin(s, r, isFirstPartyUIResponseRequest(r))), msg, displayText, clientMessageID, fastProvider, delivery)
 	}
 	if interruptErr != nil {
 		if childIntervention != nil {
@@ -2544,7 +2400,7 @@ func (s *serveServer) auth(next http.HandlerFunc) http.HandlerFunc {
 	next = s.withIdentity(next)
 	if s.browserAuth != nil {
 		return linkeddevices.AdmitDevice(next, func(w http.ResponseWriter, r *http.Request) {
-			if p, ok := hubPrincipal(r); !ok || p.SessionID == "" {
+			if p, ok := browserauth.Principal(r); !ok || p.SessionID == "" {
 				writeOpenAIError(w, http.StatusUnauthorized, "invalid_session", "Passkey authentication is required")
 				return
 			}

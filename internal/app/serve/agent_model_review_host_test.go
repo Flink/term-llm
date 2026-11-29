@@ -220,7 +220,7 @@ func TestInvalidPersistedAgentBlocksAuxiliaryWork(t *testing.T) {
 		t.Fatal(err)
 	}
 	calls := 0
-	s := &serveServer{cfgRef: cfg, store: store, autoTitleProviderFactory: func(string) (core.Provider, error) { calls++; return mockprovider.NewMockProvider("title"), nil }, liveControlProviderFactory: func(string) (core.Provider, error) { calls++; return mockprovider.NewMockProvider("control"), nil }}
+	s := &serveServer{cfgRef: cfg, store: store, autoTitleProviderFactory: func(string) (core.Provider, error) { calls++; return mockprovider.NewMockProvider("title"), nil }, serveLiveComponent: serveLiveComponent{liveControlProviderFactory: func(string) (core.Provider, error) { calls++; return mockprovider.NewMockProvider("control"), nil }}}
 	s.scheduleAutoTitle(sess.ID, "debug")
 	s.autoTitleWG.Wait()
 	if calls != 0 {

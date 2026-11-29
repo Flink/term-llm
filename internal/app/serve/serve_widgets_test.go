@@ -6,53 +6,16 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
+	"github.com/term-llm/term-llm/internal/app/serve/widgetweb"
 	"github.com/term-llm/term-llm/internal/widgets"
 )
-
-func TestWidgetIndexUsesProxyPortableLinks(t *testing.T) {
-	dir := t.TempDir()
-	widgetDir := filepath.Join(dir, "example")
-	if err := os.Mkdir(widgetDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	manifest := "title: Example\nmount: example\ncommand: [\"echo\", \"$PORT\"]\n"
-	if err := os.WriteFile(filepath.Join(widgetDir, "widget.yaml"), []byte(manifest), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	manager := widgets.NewManager(dir, "/ui")
-	defer manager.Close()
-	srv := &serveServer{widgetsMgr: manager}
-
-	rec := httptest.NewRecorder()
-	srv.handleWidgetIndex(rec, httptest.NewRequest(http.MethodGet, "/widgets", nil))
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d body=%q", rec.Code, rec.Body.String())
-	}
-	body := rec.Body.String()
-	if !strings.Contains(body, `href="widgets/example/"`) {
-		t.Fatalf("index missing relative widget link: %s", body)
-	}
-	if strings.Contains(body, `href="/ui/widgets/example/"`) {
-		t.Fatalf("index baked in node-local base path: %s", body)
-	}
-	if err := manager.SetDisabled("example", true); err != nil {
-		t.Fatal(err)
-	}
-	rec = httptest.NewRecorder()
-	srv.handleWidgetIndex(rec, httptest.NewRequest(http.MethodGet, "/widgets", nil))
-	body = rec.Body.String()
-	if !strings.Contains(body, "<td>disabled</td>") || strings.Contains(body, `href="widgets/example/"`) {
-		t.Fatalf("disabled widget should be listed without a launch link: %s", body)
-	}
-}
 
 func TestAdminWidgetsStopRoute(t *testing.T) {
 	manager := widgets.NewManager(t.TempDir(), "/ui")
 	defer manager.Close()
-	srv := &serveServer{widgetsMgr: manager}
+	srv := &serveServer{widgetEndpoints: widgetweb.Endpoints{Manager: manager}}
 	mux := http.NewServeMux()
 	srv.registerWidgetRoutes(mux)
 
@@ -84,7 +47,7 @@ func TestAdminWidgetActionRoutes(t *testing.T) {
 	}
 	manager := widgets.NewManager(dir, "/ui")
 	defer manager.Close()
-	srv := &serveServer{widgetsMgr: manager}
+	srv := &serveServer{widgetEndpoints: widgetweb.Endpoints{Manager: manager}}
 	mux := http.NewServeMux()
 	srv.registerWidgetRoutes(mux)
 	serve := func(method, path string) *httptest.ResponseRecorder {
@@ -105,7 +68,7 @@ func TestAdminWidgetActionRoutes(t *testing.T) {
 	} {
 		rec := serve(http.MethodPost, step.path)
 		var response struct {
-			widgetStatusResponse
+			widgetweb.StatusResponse
 			OK bool `json:"ok"`
 		}
 		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &response) != nil || !response.OK {
@@ -141,7 +104,7 @@ func TestAdminWidgetActionRoutes(t *testing.T) {
 func TestAdminWidgetActionsRequireAuth(t *testing.T) {
 	manager := widgets.NewManager(t.TempDir(), "/ui")
 	t.Cleanup(manager.Close)
-	s := &serveServer{cfg: serveServerConfig{requireAuth: true, token: "secret"}, widgetsMgr: manager}
+	s := &serveServer{cfg: serveServerConfig{requireAuth: true, token: "secret"}, widgetEndpoints: widgetweb.Endpoints{Manager: manager}}
 	mux := http.NewServeMux()
 	s.registerWidgetRoutes(mux)
 	for _, action := range []string{"stop", "enable", "disable"} {

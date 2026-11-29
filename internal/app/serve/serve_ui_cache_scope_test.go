@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/term-llm/term-llm/internal/app/serve/browserauth"
 	"github.com/term-llm/term-llm/internal/session"
 )
 
@@ -78,7 +79,7 @@ func TestBuildIndexHTMLCacheScopePersistentStore(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			srv := &serveServer{store: store, cfg: serveServerConfig{basePath: "/ui", requireAuth: mode != "none"}}
 			if mode == "passkey" {
-				srv.browserAuth = &browserPasskeyHandler{}
+				srv.browserAuth = &browserauth.Handler{}
 			}
 			body := string(srv.buildIndexHTML(""))
 			want := `window.TERM_LLM_CACHE_SCOPE="` + uiCacheScopeFor(storeID, mode) + `";`

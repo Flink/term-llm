@@ -8,13 +8,11 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -51,8 +49,10 @@ func newShellTestServer(t *testing.T, requireAuth bool) (*serveServer, session.S
 		store: store, startupDir: cwd,
 	}
 	srv.shutdownCh = make(chan struct{})
-	srv.shells = serveshell.NewManager(time.Minute, srv.shellSessionExists)
-	t.Cleanup(srv.closeShellManager)
+	srv.shellEndpoints = serveshell.NewEndpoints(serveshell.NewManager(time.Minute, srv.shellSessionExists))
+	t.Cleanup(func() {
+		srv.shellEndpoints.Close()
+	})
 	return srv, store, cwd
 }
 
@@ -172,12 +172,16 @@ func TestServeShellHTTPCreateInputOutputResizeAttachDeleteAndStaleID(t *testing.
 
 	// Exercise the collaboration transition and command contract over the real
 	// HTTP SSE stream, not only through direct state snapshots.
-	shell, err := srv.shells.Get("shell-session", created.ShellID)
+	manager, err := srv.shellEndpoints.Manager(srv.shellSessionExists)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shell, err := manager.Get("shell-session", created.ShellID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	shell.MarkCollaborationReady()
-	controller := &serveCollaborativeShellController{manager: func() (*serveShellManager, error) { return srv.shells, nil }}
+	controller := &serveCollaborativeShellController{manager: func() (*serveShellManager, error) { return srv.shellEndpoints.Manager(srv.shellSessionExists) }}
 	sharedResult := make(chan tools.ShellResult, 1)
 	sharedErr := make(chan error, 1)
 	go func() {
@@ -336,51 +340,9 @@ func TestResolveShellCWDUsesPersistedNoProjectWorkspace(t *testing.T) {
 	}
 }
 
-func TestServeShellManagerShutdownPermanentlyDisablesLazyCreation(t *testing.T) {
-	srv := &serveServer{}
-	const callers = 32
-	start := make(chan struct{})
-	results := make(chan *serveShellManager, callers)
-	var wg sync.WaitGroup
-	for range callers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			<-start
-			manager, err := srv.shellManager()
-			if err == nil {
-				results <- manager
-				return
-			}
-			if !errors.Is(err, errServeShellClosed) {
-				t.Errorf("shellManager error = %v", err)
-			}
-		}()
-	}
-	close(start)
-	srv.closeShellManager()
-	wg.Wait()
-	close(results)
-
-	for manager := range results {
-		if !manager.Closed() {
-			t.Fatal("manager returned during shutdown remained open")
-		}
-	}
-	if manager, err := srv.shellManager(); manager != nil || !errors.Is(err, errServeShellClosed) {
-		t.Fatalf("shellManager after shutdown = (%p, %v), want nil shell manager closed", manager, err)
-	}
-	srv.shellsMu.Lock()
-	closed, manager := srv.shellsClosed, srv.shells
-	srv.shellsMu.Unlock()
-	if !closed || manager != nil {
-		t.Fatalf("shutdown state = closed %t manager %p", closed, manager)
-	}
-}
-
 func TestServeShellServerStopTerminatesProcess(t *testing.T) {
 	srv, _, cwd := newShellTestServer(t, false)
-	manager, err := srv.shellManager()
+	manager, err := srv.shellEndpoints.Manager(srv.shellSessionExists)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -470,19 +432,6 @@ func TestServeShellCapabilityAdvertisesSupportedFirstPartyUI(t *testing.T) {
 	shell, _ = payload["shell"].(map[string]any)
 	if shell["enabled"] != false {
 		t.Fatalf("API-only shell capability = %#v", shell)
-	}
-}
-
-func TestSameOriginShellRequestAcceptsHubBackendHost(t *testing.T) {
-	req := httptest.NewRequest(http.MethodPost, "http://reverse.local/v1/sessions/s1/shell", nil)
-	req.Header.Set("Origin", "https://hub.example")
-	req.Header.Set("Sec-Fetch-Site", "same-origin")
-	if !sameOriginShellRequest(req) {
-		t.Fatal("same-origin Hub browser request was rejected because the transport replaced Host")
-	}
-	req.Header.Set("Sec-Fetch-Site", "cross-site")
-	if sameOriginShellRequest(req) {
-		t.Fatal("cross-site browser request was accepted")
 	}
 }
 

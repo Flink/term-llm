@@ -11,9 +11,9 @@ import (
 	"sync"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"github.com/gorilla/websocket"
+	"github.com/term-llm/term-llm/internal/app/serve/livecontrol"
 	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/live"
 	"github.com/term-llm/term-llm/internal/llm/core"
@@ -32,7 +32,7 @@ func controlToolNames() []string {
 // liveControlToolNames is the whole surface one routing turn is offered: the four
 // call-scoped control tools and the host-local handoff.
 func liveControlToolNames() []string {
-	return append(controlToolNames(), livePassToWorkspaceToolName)
+	return append(controlToolNames(), livecontrol.PassToWorkspaceToolName)
 }
 
 func assertNoControlToolSchemas(t *testing.T, requests []core.Request) {
@@ -55,7 +55,7 @@ func TestLiveSwitchResolverOutcomeMatrixAndRestrictedTools(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		setup func(*controlLaneHarness)
-		want  liveSwitchResolverOutcomeKind
+		want  livecontrol.SwitchOutcomeKind
 	}{
 		{
 			name: "switch succeeded",
@@ -63,7 +63,7 @@ func TestLiveSwitchResolverOutcomeMatrixAndRestrictedTools(t *testing.T) {
 				createDirectorySession(t, h.store, &session.Session{ID: "resolver-target", GeneratedShortTitle: "Resolver target"})
 				h.agent.AddToolCall("switch", tools.LiveSwitchSessionToolName, map[string]any{"session": "resolver-target"}).AddTextResponse("done")
 			},
-			want: liveSwitchResolverSucceeded,
+			want: livecontrol.SwitchSucceeded,
 		},
 		{
 			name: "valid switch refused",
@@ -75,7 +75,7 @@ func TestLiveSwitchResolverOutcomeMatrixAndRestrictedTools(t *testing.T) {
 				}
 				h.agent.AddToolCall("switch", tools.LiveSwitchSessionToolName, map[string]any{"session": "resolver-busy"}).AddTextResponse("refused")
 			},
-			want: liveSwitchResolverRefused,
+			want: livecontrol.SwitchRefused,
 		},
 		{
 			name: "directory then switch succeeded",
@@ -86,7 +86,7 @@ func TestLiveSwitchResolverOutcomeMatrixAndRestrictedTools(t *testing.T) {
 					AddToolCall("switch", tools.LiveSwitchSessionToolName, map[string]any{"session": "resolver-after-directory"}).
 					AddTextResponse("done")
 			},
-			want: liveSwitchResolverSucceeded,
+			want: livecontrol.SwitchSucceeded,
 		},
 		{
 			name: "refusal outranks directory result",
@@ -101,7 +101,7 @@ func TestLiveSwitchResolverOutcomeMatrixAndRestrictedTools(t *testing.T) {
 					AddToolCall("switch", tools.LiveSwitchSessionToolName, map[string]any{"session": "resolver-refused-directory"}).
 					AddTextResponse("refused")
 			},
-			want: liveSwitchResolverRefused,
+			want: livecontrol.SwitchRefused,
 		},
 		{
 			name: "directory without switch",
@@ -110,43 +110,43 @@ func TestLiveSwitchResolverOutcomeMatrixAndRestrictedTools(t *testing.T) {
 				createDirectorySession(t, h.store, &session.Session{ID: "resolver-b", GeneratedShortTitle: "Beta"})
 				h.agent.AddToolCall("directory", tools.SessionDirectoryToolName, map[string]any{}).AddTextResponse("which one")
 			},
-			want: liveSwitchResolverAmbiguous,
+			want: livecontrol.SwitchAmbiguous,
 		},
 		{
 			name: "invalid switch arguments",
 			setup: func(h *controlLaneHarness) {
 				h.agent.AddToolCall("invalid", tools.LiveSwitchSessionToolName, map[string]any{"title": "made up"}).AddTextResponse("I switched it")
 			},
-			want: liveSwitchResolverFailOpen,
+			want: livecontrol.SwitchFailOpen,
 		},
 		{
 			name:  "prose only",
 			setup: func(h *controlLaneHarness) { h.agent.AddTextResponse("I switched it") },
-			want:  liveSwitchResolverFailOpen,
+			want:  livecontrol.SwitchFailOpen,
 		},
 		{
 			name: "new session denied by surface",
 			setup: func(h *controlLaneHarness) {
 				h.agent.AddToolCall("denied", tools.LiveNewSessionToolName, map[string]any{}).AddTextResponse("done")
 			},
-			want: liveSwitchResolverFailOpen,
+			want: livecontrol.SwitchFailOpen,
 		},
 		{
 			name: "workspace handoff denied by surface",
 			setup: func(h *controlLaneHarness) {
-				h.agent.AddToolCall("denied", livePassToWorkspaceToolName, map[string]any{"request": "work"}).AddTextResponse("done")
+				h.agent.AddToolCall("denied", livecontrol.PassToWorkspaceToolName, map[string]any{"request": "work"}).AddTextResponse("done")
 			},
-			want: liveSwitchResolverFailOpen,
+			want: livecontrol.SwitchFailOpen,
 		},
 		{
 			name:  "provider error",
 			setup: func(h *controlLaneHarness) { h.agent.AddError(errors.New("provider down")) },
-			want:  liveSwitchResolverError,
+			want:  livecontrol.SwitchError,
 		},
 		{
 			name:  "timeout",
 			setup: func(h *controlLaneHarness) { h.agent.AddTurn(mockprovider.MockTurn{Delay: time.Second, Text: "late"}) },
-			want:  liveSwitchResolverError,
+			want:  livecontrol.SwitchError,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -162,7 +162,7 @@ func TestLiveSwitchResolverOutcomeMatrixAndRestrictedTools(t *testing.T) {
 			if outcome.Kind != tc.want {
 				t.Fatalf("outcome = %+v err=%v, want %q", outcome, err, tc.want)
 			}
-			if (tc.want == liveSwitchResolverError) != (err != nil) {
+			if (tc.want == livecontrol.SwitchError) != (err != nil) {
 				t.Fatalf("error = %v for outcome %+v", err, outcome)
 			}
 			for _, request := range h.agent.RecordedRequests() {
@@ -512,41 +512,6 @@ func firstSystemText(request core.Request) string {
 	return b.String()
 }
 
-// TestLiveRouterEngineExposesExactlyTheControlTools pins the lane's whole reach. A
-// registered schema grants no authority — each control tool still demands the
-// host-built context — but the surface itself is part of the lane's contract, so both
-// the registry and the engine's allowlist are asserted to hold nothing else.
-func TestLiveRouterEngineExposesExactlyTheControlTools(t *testing.T) {
-	engine, specs := newLiveControlEngine(mockprovider.NewMockProvider("mock"), &workspaceHandoff{cancel: func() {}}, &controlActivity{})
-	if names := toolSpecNames(core.Request{Tools: specs}); !slices.Equal(names, liveControlToolNames()) {
-		t.Fatalf("router tools = %v, want %v", names, liveControlToolNames())
-	}
-	allowed, present := engine.AllowedToolsFilter()
-	if !present {
-		t.Fatal("the router engine has no allowlist, so a tool registered later would be callable")
-	}
-	slices.Sort(allowed)
-	want := slices.Clone(liveControlToolNames())
-	slices.Sort(want)
-	if !slices.Equal(allowed, want) {
-		t.Fatalf("router allowlist = %v, want %v", allowed, want)
-	}
-	registered := make([]string, 0, len(specs))
-	for _, spec := range engine.Tools().AllSpecs() {
-		registered = append(registered, spec.Name)
-	}
-	slices.Sort(registered)
-	if !slices.Equal(registered, want) {
-		t.Fatalf("router registry = %v, want %v", registered, want)
-	}
-	// Nothing else can be executed even if a provider hallucinates the name.
-	for _, name := range []string{"read_file", "shell", "spawn_agent", tools.HubDelegateToolName} {
-		if _, ok := engine.Tools().Get(name); ok {
-			t.Fatalf("the routing turn can reach %s", name)
-		}
-	}
-}
-
 // TestLiveRouterDoesNotTouchTheChatSession is the core regression test for the whole
 // feature: a session-management request is answered by the router — one cheap model
 // turn against a throwaway engine — with no chat turn, no run in the bound session,
@@ -599,10 +564,10 @@ func TestLiveRouterDoesNotTouchTheChatSession(t *testing.T) {
 	if !first.Ephemeral || first.SessionID != "control-source" {
 		t.Fatalf("router request leaked session state: ephemeral=%v session=%q", first.Ephemeral, first.SessionID)
 	}
-	if first.MaxTurns != liveControlMaxTurns {
-		t.Fatalf("router turn budget = %d, want %d", first.MaxTurns, liveControlMaxTurns)
+	if first.MaxTurns != livecontrol.MaxTurns {
+		t.Fatalf("router turn budget = %d, want %d", first.MaxTurns, livecontrol.MaxTurns)
 	}
-	if prompt := firstSystemText(first); prompt != liveControlSystemPrompt {
+	if prompt := firstSystemText(first); prompt != livecontrol.SystemPrompt {
 		t.Fatalf("router system prompt = %q", prompt)
 	}
 	last := lastUserMessageText(t, first)
@@ -714,7 +679,7 @@ func TestLiveProductionFailureSwitchesBackByDescription(t *testing.T) {
 // here as well as being counted.
 func TestLiveWorkspaceRequestIsHandedOverInOneProviderRequest(t *testing.T) {
 	h := newControlLaneHarness(t, "handoff-source")
-	h.agent.AddToolCall("call_pass", livePassToWorkspaceToolName, map[string]any{"request": "run the session store tests"})
+	h.agent.AddToolCall("call_pass", livecontrol.PassToWorkspaceToolName, map[string]any{"request": "run the session store tests"})
 
 	h.provider.events <- live.Event{
 		Kind:         live.EventDelegationCreated,
@@ -862,14 +827,14 @@ func TestLiveControlBudgetSurvivesWideningLookups(t *testing.T) {
 	// at any budget. Tie the constant to the shape instead: this is the worst case
 	// measured against a live model, and a budget that only just reaches it is what
 	// produced a silent turn in production.
-	if liveControlMaxTurns <= len(requests) {
-		t.Fatalf("liveControlMaxTurns = %d, want headroom above the %d-turn worst case", liveControlMaxTurns, len(requests))
+	if livecontrol.MaxTurns <= len(requests) {
+		t.Fatalf("livecontrol.MaxTurns = %d, want headroom above the %d-turn worst case", livecontrol.MaxTurns, len(requests))
 	}
 	// And it has to be sent, not merely declared: the controller falls open on a
 	// routing turn that runs long, so a request that silently lost its cap would run
 	// to the provider's own limit with the voice model waiting on it.
-	if first := requests[0]; first.MaxTurns != liveControlMaxTurns {
-		t.Fatalf("the routing request carried max_turns = %d, want %d", first.MaxTurns, liveControlMaxTurns)
+	if first := requests[0]; first.MaxTurns != livecontrol.MaxTurns {
+		t.Fatalf("the routing request carried max_turns = %d, want %d", first.MaxTurns, livecontrol.MaxTurns)
 	}
 }
 
@@ -953,7 +918,7 @@ func TestLiveRouterControlToolThenHandoffStaysAControlRequest(t *testing.T) {
 	before := h.messageCount(t, "mixed-source")
 	h.agent.
 		AddToolCall("call_dir", tools.SessionDirectoryToolName, map[string]any{}).
-		AddToolCall("call_pass", livePassToWorkspaceToolName, map[string]any{"request": "switch to the reflow one"})
+		AddToolCall("call_pass", livecontrol.PassToWorkspaceToolName, map[string]any{"request": "switch to the reflow one"})
 
 	h.provider.events <- live.Event{
 		Kind:         live.EventDelegationCreated,
@@ -1127,7 +1092,7 @@ type controlAuthorityProbe struct {
 // engine registers them.
 func controlRegisteredTools(t *testing.T, provider core.Provider) []core.Tool {
 	t.Helper()
-	engine, _ := newLiveControlEngine(provider, &workspaceHandoff{cancel: func() {}}, &controlActivity{})
+	engine, _ := livecontrol.NewEngine(provider, func() {})
 	tools := make([]core.Tool, 0, len(controlToolNames()))
 	for _, name := range controlToolNames() {
 		tool, ok := engine.Tools().Get(name)
@@ -1348,35 +1313,6 @@ func TestLiveRouterRequestWithoutABoundSessionFallsOpen(t *testing.T) {
 	}
 }
 
-// TestLiveRouterAnswerIsClippedForSpeech keeps a runaway answer inside the
-// transport's append budget, so the voice model is not handed a transcript of tool
-// output to read aloud.
-func TestLiveRouterAnswerIsClippedForSpeech(t *testing.T) {
-	long := strings.Repeat("a very long spoken answer ", 40)
-	clipped := liveControlClipAnswer(long)
-	if len(clipped) > liveControlAnswerLimitBytes+len("…") {
-		t.Fatalf("clipped answer is %d bytes", len(clipped))
-	}
-	if !strings.HasSuffix(clipped, "…") {
-		t.Fatalf("clipped answer does not read as truncated: %q", clipped)
-	}
-	if short := liveControlClipAnswer("Switched to session #42."); short != "Switched to session #42." {
-		t.Fatalf("short answer changed: %q", short)
-	}
-	// A multi-byte answer must not be cut mid-rune: the transport would send invalid
-	// UTF-8 to the voice model.
-	multibyte := liveControlAnswerClippingKeepsRunes()
-	if !utf8.ValidString(multibyte) {
-		t.Fatalf("clipped answer is not valid UTF-8: %q", multibyte)
-	}
-}
-
-// liveControlAnswerClippingKeepsRunes is the multi-byte clipping case, split out so
-// the assertion above reads as one claim.
-func liveControlAnswerClippingKeepsRunes() string {
-	return liveControlClipAnswer(strings.Repeat("é", liveControlAnswerLimitBytes))
-}
-
 // TestLiveRequestSwitchesWhileATaskRuns pins the second bug the lane fixes: a switch
 // spoken while a task is running is performed by the router, not injected as steering
 // guidance, and it does not disturb the running session.
@@ -1434,7 +1370,7 @@ func TestStartLiveControllerInstallsAgentRouterForSelectorAndLegacyTrue(t *testi
 			srv.store = newSessionDirectoryTestStore(t)
 			createDirectorySession(t, srv.store, &session.Session{ID: "controller-agent", GeneratedShortTitle: "Controller agent"})
 			called := make(chan struct{}, 1)
-			agent := mockprovider.NewMockProvider("router-agent").AddToolCall("handoff", livePassToWorkspaceToolName, map[string]any{"request": "ordinary work"})
+			agent := mockprovider.NewMockProvider("router-agent").AddToolCall("handoff", livecontrol.PassToWorkspaceToolName, map[string]any{"request": "ordinary work"})
 			srv.liveControlProviderFactory = func(string) (core.Provider, error) {
 				select {
 				case called <- struct{}{}:

@@ -1,25 +1,22 @@
 package serve
 
 import (
-	"bytes"
-	"errors"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/term-llm/term-llm/internal/passkeyauth"
+	"github.com/term-llm/term-llm/internal/app/serve/browserauth"
 	"github.com/term-llm/term-llm/internal/widgets"
 )
 
 func TestWebPasskeyAuthenticationBoundary(t *testing.T) {
 	runtime := newTestPasskeyHub(t, "/ui").passkey
-	auth := newWebPasskeyHandler(runtime)
+	auth := browserauth.NewWebHandler(runtime)
 	server := &serveServer{cfg: serveServerConfig{ui: true, requireAuth: true, token: "must-not-work", basePath: "/ui"}, browserAuth: auth}
-	server.widgetsMgr = widgets.NewManager(t.TempDir(), "/ui")
+	server.widgetEndpoints.Manager = widgets.NewManager(t.TempDir(), "/ui")
 	handler := server.httpHandler()
-	issued, err := runtime.sessions.Create("credential")
+	issued, err := runtime.Sessions.Create("credential")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -29,12 +26,12 @@ func TestWebPasskeyAuthenticationBoundary(t *testing.T) {
 	}{
 		{name: "anonymous API", path: "/v1/models", want: 401},
 		{name: "legacy bearer", path: "/v1/models", cookie: "term_llm_token", want: 401},
-		{name: "Hub cookie", path: "/api/auth/session", cookie: hubSessionCookieName, want: 401},
+		{name: "Hub cookie", path: "/api/auth/session", cookie: browserauth.SessionCookieName, want: 401},
 		{name: "Web session", path: "/api/auth/session", cookie: "term_llm_web_session", want: 200},
 		{name: "security page", path: "/auth/security", cookie: "term_llm_web_session", want: 200},
 		{name: "OAuth GET verifies state", path: "/v1/mcp/oauth/callback", want: 400},
 		{name: "OAuth POST protected", path: "/v1/mcp/oauth/callback", method: "POST", want: 401},
-		{name: "widget cookie mutation reaches proxy", path: "/widgets/absent/", method: "POST", cookie: "term_llm_web_session", origin: runtime.endpoint.Origin, want: 404},
+		{name: "widget cookie mutation reaches proxy", path: "/widgets/absent/", method: "POST", cookie: "term_llm_web_session", origin: runtime.Endpoint.Origin, want: 404},
 		{name: "widget cross-origin denied", path: "/widgets/absent/", method: "POST", cookie: "term_llm_web_session", origin: "null", want: 403},
 		{name: "OPTIONS never forwarded", path: "/widgets/example/", method: "OPTIONS", want: 405},
 		{name: "chat asset protected", path: "/" + uiBuildAsset(t, "dist/app.js"), want: 401},
@@ -46,7 +43,7 @@ func TestWebPasskeyAuthenticationBoundary(t *testing.T) {
 		{name: "Hub registration not public", path: "/api/register-node", method: "POST", want: 401},
 		{name: "missing origin", path: "/api/auth/sessions/revoke-others", method: "POST", cookie: "term_llm_web_session", want: 403},
 		{name: "cross origin", path: "/v1/responses", method: "POST", cookie: "term_llm_web_session", origin: "https://evil.example", want: 403},
-		{name: "same site attack", path: "/v1/responses", method: "POST", cookie: "term_llm_web_session", origin: runtime.endpoint.Origin, fetchSite: "same-site", want: 403},
+		{name: "same site attack", path: "/v1/responses", method: "POST", cookie: "term_llm_web_session", origin: runtime.Endpoint.Origin, fetchSite: "same-site", want: 403},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			method := tc.method
@@ -77,9 +74,9 @@ func TestWebPasskeyAuthenticationBoundary(t *testing.T) {
 	}
 	// A valid Web cookie is accepted without a bearer header by existing API wrappers.
 	called := false
-	guarded := auth.passkeyAuth(server.auth(func(w http.ResponseWriter, r *http.Request) { called = true; w.WriteHeader(204) }))
+	guarded := auth.Auth(server.auth(func(w http.ResponseWriter, r *http.Request) { called = true; w.WriteHeader(204) }))
 	r := httptest.NewRequest("POST", "http://localhost:8090/v1/responses", nil)
-	r.Header.Set("Origin", runtime.endpoint.Origin)
+	r.Header.Set("Origin", runtime.Endpoint.Origin)
 	r.AddCookie(&http.Cookie{Name: "term_llm_web_session", Value: issued.Token})
 	guarded.ServeHTTP(httptest.NewRecorder(), r)
 	if !called {
@@ -114,73 +111,56 @@ func TestWebPasskeyModeValidation(t *testing.T) {
 	}
 }
 
-func TestBrowserPasskeyStartupFailureReleasesLocks(t *testing.T) {
-	endpoint, err := passkeyauth.ParseEndpoint(passkeyauth.EndpointOptions{PublicURL: "http://localhost/ui/"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var stderr bytes.Buffer
-	authFile := filepath.Join(t.TempDir(), "auth", "auth.json")
-	failure := errors.New("bootstrap unavailable")
-	opts := browserPasskeyOptions{userName: "Web operator", bootstrap: func(bool) ([]byte, string, error) { return nil, "", failure }}
-	for i := 0; i < 2; i++ {
-		_, _, _, err := openBrowserPasskeys(&stderr, endpoint, authFile, opts)
-		if !errors.Is(err, failure) {
-			t.Fatalf("attempt %d: %v", i, err)
-		}
-	}
-}
-
 func TestWebPasskeyMountAndReturnPaths(t *testing.T) {
-	auth := newWebPasskeyHandler(newTestPasskeyHub(t, "/ui").passkey)
+	auth := browserauth.NewWebHandler(newTestPasskeyHub(t, "/ui").passkey)
 	for _, tc := range []struct {
 		path  string
 		valid bool
 	}{{"", true}, {"/ui", true}, {"/ui/", true}, {"/chat", false}} {
-		if err := validateWebPasskeyConfigPath(false, auth.passkey.endpoint, tc.path); (err == nil) != tc.valid {
+		if err := validateWebPasskeyConfigPath(false, auth.Runtime().Endpoint, tc.path); (err == nil) != tc.valid {
 			t.Errorf("config path %q: %v", tc.path, err)
 		}
 	}
 	for _, raw := range []string{"https://evil.example/", "//evil.example/", "/hub/private", "/ui/../private"} {
-		if got := auth.passkey.endpoint.SafeReturnPath(raw); got != "/ui/" {
+		if got := auth.Runtime().Endpoint.SafeReturnPath(raw); got != "/ui/" {
 			t.Errorf("unsafe return %q: %q", raw, got)
 		}
 	}
 	_, credential := hubTestAssertionCredential(t)
-	if _, err := auth.passkey.store.CommitFirstCredential(credential, "Local key"); err != nil {
+	if _, err := auth.Runtime().Store.CommitFirstCredential(credential, "Local key"); err != nil {
 		t.Fatal(err)
 	}
 	r := httptest.NewRequest(http.MethodGet, "http://backend/session?x=1", nil)
 	r.Header.Set("Sec-Fetch-Mode", "navigate")
 	w := httptest.NewRecorder()
-	auth.passkeyAuth(http.NotFoundHandler()).ServeHTTP(w, r)
+	auth.Auth(http.NotFoundHandler()).ServeHTTP(w, r)
 	if got := w.Header().Get("Location"); w.Code != http.StatusSeeOther || got != "/ui/auth/login?return=%2Fui%2Fsession" {
 		t.Errorf("login redirect lost path or retained request query: %d %s", w.Code, got)
 	}
 }
 
 func TestWebPasskeyCookieAndLegacyCleanup(t *testing.T) {
-	auth := newWebPasskeyHandler(newTestPasskeyHub(t, "/ui").passkey)
-	issued, err := auth.passkey.sessions.Create("credential")
+	auth := browserauth.NewWebHandler(newTestPasskeyHub(t, "/ui").passkey)
+	issued, err := auth.Runtime().Sessions.Create("credential")
 	if err != nil {
 		t.Fatal(err)
 	}
 	w := httptest.NewRecorder()
-	auth.setSessionCookie(w, issued)
+	auth.SetSessionCookie(w, issued)
 	c := w.Result().Cookies()[0]
 	if c.Name != "term_llm_web_session" || !c.HttpOnly || c.SameSite != http.SameSiteStrictMode || c.Path != "/ui/" {
 		t.Fatalf("cookie=%+v", c)
 	}
-	auth.passkey.endpoint.Secure = true
+	auth.Runtime().Endpoint.Secure = true
 	w = httptest.NewRecorder()
-	auth.setSessionCookie(w, issued)
+	auth.SetSessionCookie(w, issued)
 	if !w.Result().Cookies()[0].Secure {
 		t.Fatal("HTTPS cookie not Secure")
 	}
 	r := httptest.NewRequest("GET", "http://localhost/ui/", nil)
 	r.AddCookie(&http.Cookie{Name: "term_llm_token", Value: "stale"})
 	w = httptest.NewRecorder()
-	auth.passkeyAuth(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("legacy token authenticated") })).ServeHTTP(w, r)
+	auth.Auth(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Fatal("legacy token authenticated") })).ServeHTTP(w, r)
 	cleared := false
 	for _, c := range w.Result().Cookies() {
 		if c.Name == "term_llm_token" && c.Path == "/ui" && c.MaxAge < 0 {

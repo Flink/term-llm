@@ -61,7 +61,7 @@ func (s *serveServer) startServeMainSkill(w http.ResponseWriter, r *http.Request
 		AllowedToolsPresent: activation.AllowedToolsPresent,
 	}, sess.ID, startResponseRunOptions{
 		previousResponseID: runtime.getLastResponseID(),
-		notificationTurn:   &session.NotificationTurnAdmission{Human: true, Origin: s.notificationOrigin(r)},
+		notificationTurn:   &session.NotificationTurnAdmission{Human: true, Origin: s.notifications.Origin(s, r, isFirstPartyUIResponseRequest(r))},
 		uiSession:          true,
 		idempotencyKey:     idempotencyKey,
 		runtimeSetup: func(req *core.Request) error {

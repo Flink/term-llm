@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/term-llm/term-llm/internal/app/runtime/mcpstart"
+	"github.com/term-llm/term-llm/internal/app/serve/mcpweb"
 	"github.com/term-llm/term-llm/internal/mcp"
 	"github.com/term-llm/term-llm/internal/session"
 )
@@ -51,12 +52,12 @@ func (s *serveServer) cleanPersistedMCPSelection(ctx context.Context, sess *sess
 	return desired, nil
 }
 
-func (s *serveServer) configuredMCPState(ctx context.Context, sessionID string) (serveMCPSessionResponse, error) {
+func (s *serveServer) configuredMCPState(ctx context.Context, sessionID string) (mcpweb.SessionResponse, error) {
 	manager, setting, err := mcpstart.LoadSessionManager(ctx, s.cfgRef, s.store, sessionID, s.cfg.agentName)
 	if err != nil {
-		return serveMCPSessionResponse{}, err
+		return mcpweb.SessionResponse{}, err
 	}
-	return buildServeMCPState(manager, nil, setting, sessionID), nil
+	return mcpweb.BuildState(manager, nil, setting, sessionID), nil
 }
 
 // writeServeMCPFailure is the single mapper for manager and session MCP errors.

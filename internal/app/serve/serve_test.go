@@ -23,6 +23,8 @@ import (
 	"time"
 
 	runapproval "github.com/term-llm/term-llm/internal/app/runtime/approval"
+	servejobs "github.com/term-llm/term-llm/internal/app/serve/jobs"
+	"github.com/term-llm/term-llm/internal/app/serve/uiasset"
 	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/llm"
 	"github.com/term-llm/term-llm/internal/llm/core"
@@ -829,7 +831,7 @@ func TestQueueAgentCombinedWebJobsCreatesJob(t *testing.T) {
 	if err != nil {
 		t.Fatalf("queued job was not created: %v", err)
 	}
-	var runnerConfig JobsV2LLMConfig
+	var runnerConfig servejobs.LLMConfig
 	if err := json.Unmarshal(job.RunnerConfig, &runnerConfig); err != nil {
 		t.Fatalf("decode runner config: %v", err)
 	}
@@ -1232,7 +1234,7 @@ func TestHandleUI_NoncanonicalAssetNamesDoNotGrowCache(t *testing.T) {
 	name := uiBuildAsset(t, "dist/app.js")
 	countEntries := func() int {
 		n := 0
-		uiPrecompressedAssets.Range(func(any, any) bool { n++; return true })
+		uiasset.PrecompressedAssets.Range(func(any, any) bool { n++; return true })
 		return n
 	}
 	get := func(target string) int {
@@ -1349,18 +1351,18 @@ func TestHandleUI_ServiceWorkerVersionsShellCache(t *testing.T) {
 
 func TestUiAssetCacheReusesGzipAcrossRequests(t *testing.T) {
 	data := []byte("compressible content for cache test: " + strings.Repeat("abcdefgh", 64))
-	e1 := uiGetOrBuildEntry(data, true)
-	e2 := uiGetOrBuildEntry(data, true)
+	e1 := uiasset.GetOrBuildEntry(data, true)
+	e2 := uiasset.GetOrBuildEntry(data, true)
 	if e1 != e2 {
 		t.Fatal("expected same *uiAssetCacheEntry pointer on repeated call with same content")
 	}
-	if e1.etag == "" {
+	if e1.ETag == "" {
 		t.Fatal("expected non-empty ETag")
 	}
-	if len(e1.compressed) == 0 {
+	if len(e1.Compressed) == 0 {
 		t.Fatal("expected non-empty compressed bytes")
 	}
-	zr, err := gzip.NewReader(bytes.NewReader(e1.compressed))
+	zr, err := gzip.NewReader(bytes.NewReader(e1.Compressed))
 	if err != nil {
 		t.Fatalf("gzip.NewReader: %v", err)
 	}
@@ -1374,8 +1376,8 @@ func TestUiAssetCacheReusesGzipAcrossRequests(t *testing.T) {
 	}
 	// Non-compressible entry (different data) must have nil compressed bytes.
 	nonCompData := []byte("binary-like content for non-compressible test")
-	e3 := uiGetOrBuildEntry(nonCompData, false)
-	if e3.compressed != nil {
+	e3 := uiasset.GetOrBuildEntry(nonCompData, false)
+	if e3.Compressed != nil {
 		t.Fatal("expected nil compressed bytes for non-compressible entry")
 	}
 }

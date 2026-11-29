@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/term-llm/term-llm/internal/app/serve/filechanges"
 	"github.com/term-llm/term-llm/internal/filetrack"
 	"github.com/term-llm/term-llm/internal/gitdiff"
 	"github.com/term-llm/term-llm/internal/session"
@@ -49,9 +50,9 @@ func TestSessionFileChangesGitScopes(t *testing.T) {
 		adds  float64
 		dels  float64
 	}{
-		{scope: fileChangeScopeStaged, adds: 1, dels: 0},
-		{scope: fileChangeScopeUnstaged, adds: 2, dels: 1},
-		{scope: fileChangeScopeUncommitted, adds: 2, dels: 0},
+		{scope: filechanges.ScopeStaged, adds: 1, dels: 0},
+		{scope: filechanges.ScopeUnstaged, adds: 2, dels: 1},
+		{scope: filechanges.ScopeUncommitted, adds: 2, dels: 0},
 	} {
 		t.Run(tc.scope, func(t *testing.T) {
 			code, body := getSessionPath(t, srv, "/v1/sessions/git-session/file-changes?scope="+tc.scope)
@@ -76,7 +77,7 @@ func TestSessionFileChangesGitScopes(t *testing.T) {
 			rr := httptest.NewRecorder()
 			srv.handleSessionByID(rr, req)
 			want := "working\nextra\n"
-			if tc.scope == fileChangeScopeStaged {
+			if tc.scope == filechanges.ScopeStaged {
 				want = "staged\n"
 			}
 			if rr.Code != http.StatusOK || rr.Header().Get("Content-Type") != "text/plain; charset=utf-8" || rr.Body.String() != want {
@@ -131,7 +132,7 @@ func TestSessionGitRepoUsesBoundWorktreeCheckout(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	repo, ok := srv.sessionGitRepo(ctx, sess.ID)
+	repo, ok := srv.fileChangesFeature().SessionGitRepo(ctx, sess.ID)
 	if !ok {
 		t.Fatal("bound worktree was not recognized as a Git checkout")
 	}

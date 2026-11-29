@@ -8,6 +8,8 @@ import (
 	app "github.com/term-llm/term-llm/internal/app/serve"
 	appserve "github.com/term-llm/term-llm/internal/app/serve"
 	apphub "github.com/term-llm/term-llm/internal/app/serve/hub"
+	"github.com/term-llm/term-llm/internal/app/serve/hubhost"
+	"github.com/term-llm/term-llm/internal/app/serve/mcpweb"
 )
 
 func TestServePublicInvocationEntrypointsValidateBeforeConfiguration(t *testing.T) {
@@ -19,10 +21,10 @@ func TestServePublicInvocationEntrypointsValidateBeforeConfiguration(t *testing.
 			return app.Run(context.Background(), &appserve.Options{}, []string{"web"}, appserve.Invocation{})
 		}},
 		{"mcp", "--tools is required", func() error {
-			return app.RunMCP(context.Background(), &appserve.MCPOptions{}, nil, appserve.MCPInvocation{})
+			return app.RunMCP(context.Background(), &mcpweb.ToolOptions{}, nil, appserve.MCPInvocation{})
 		}},
 		{"hub", "invalid --port 0", func() error {
-			return app.RunHub(context.Background(), apphub.Options{Host: "127.0.0.1", AuthMode: "bearer"}, apphub.Invocation{})
+			return hubhost.Run(context.Background(), apphub.Options{Host: "127.0.0.1", AuthMode: "bearer"}, apphub.Invocation{})
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -2,7 +2,6 @@ package serve
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -10,29 +9,17 @@ import (
 	"strings"
 	"time"
 
+	"github.com/term-llm/term-llm/internal/app/serve/livecontrol"
 	"github.com/term-llm/term-llm/internal/classify/backends"
 	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/live"
 	liveclassify "github.com/term-llm/term-llm/internal/live/classify"
-	"github.com/term-llm/term-llm/internal/tools"
 )
 
 const (
-	liveClassifyMaxWords       = 40
 	liveClassifyDefaultTimeout = 3 * time.Second
 	liveClassifyTimeoutMargin  = 2 * time.Second
-	liveClassifyMaxTimeout     = live.RouteCallTimeout - liveControlTurnTimeout - liveClassifyTimeoutMargin
-)
-
-const (
-	liveDecisionErrorRouterUnavailable = "router_unavailable"
-	liveDecisionErrorUnboundSession    = "unbound_session"
-	liveDecisionErrorProvider          = "provider_error"
-	liveDecisionErrorClassifyTimeout   = "classify_timeout"
-	liveDecisionErrorClassifyInvalid   = "classify_invalid_answer"
-	liveDecisionErrorStatus            = "status_error"
-	liveDecisionErrorNewSession        = "new_session_error"
-	liveDecisionErrorResolver          = "resolver_error"
+	liveClassifyMaxTimeout     = live.RouteCallTimeout - livecontrol.TurnTimeout - liveClassifyTimeoutMargin
 )
 
 // newLiveClassifyBackend constructs the live router's classification backend.
@@ -95,164 +82,14 @@ func prepareLiveClassify(cfg *config.Config) (*liveclassify.Classifier, *livecla
 	return classifier, store, nil
 }
 
-type liveDecisionClassifier interface {
-	Classify(context.Context, liveclassify.State) (liveclassify.Decision, error)
-}
-
-type liveDecisionLogger interface {
-	Enqueue(liveclassify.DecisionRecord) bool
-}
-
-// serveLiveClassifyRouter is the low-latency live.Router. Every internal failure
-// returns the original request to the session lane; only an evidence-backed
-// Phase 1 action consumes it.
-type serveLiveClassifyRouter struct {
-	server     *serveServer
-	live       *liveSession
-	classifier liveDecisionClassifier
-	decisions  liveDecisionLogger
-
-	// resolver is deliberately a lazy factory. Non-switch labels never construct
-	// an engine with mutating bindings.
-	resolver func() func(context.Context, string, live.RouteRequest) (liveSwitchResolverOutcome, error)
-}
-
 func (s *serveServer) newLiveClassifyRouter(record *liveSession) live.Router {
-	router := &serveLiveClassifyRouter{server: s, live: record, classifier: s.liveClassifier, decisions: s.liveDecisionStore}
-	router.resolver = func() func(context.Context, string, live.RouteRequest) (liveSwitchResolverOutcome, error) {
-		return func(ctx context.Context, sessionID string, request live.RouteRequest) (liveSwitchResolverOutcome, error) {
+	router := livecontrol.NewClassifyRouter(liveControlHost{s, record}, s.liveClassifier, s.liveDecisionStore)
+	router.Resolver = func() func(context.Context, string, live.RouteRequest) (livecontrol.SwitchOutcome, error) {
+		return func(ctx context.Context, sessionID string, request live.RouteRequest) (livecontrol.SwitchOutcome, error) {
 			return s.resolveLiveSwitch(ctx, record, sessionID, request)
 		}
 	}
 	return router
-}
-
-func (r *serveLiveClassifyRouter) Route(ctx context.Context, request live.RouteRequest) (result live.RouteResult, err error) {
-	started := time.Now()
-	var routeFailure string
-	record := liveclassify.DecisionRecord{CreatedAt: started.UTC(), GatedLabel: liveclassify.IntentSteer, ActedLabel: liveclassify.IntentSteer}
-	cfg := config.LiveClassifyConfig{}
-	state := liveclassify.State{Message: request.Input, TranscriptDelta: request.TranscriptDelta}
-	defer func() {
-		record.Latency = time.Since(started)
-		record.Error = routeFailure
-		if cfg.LogDecisions && r != nil && r.decisions != nil {
-			if !cfg.LogState {
-				record.StateJSON = nil
-			}
-			r.decisions.Enqueue(record)
-		}
-	}()
-
-	failOpen := func(category string, failure error) (live.RouteResult, error) {
-		if failure != nil {
-			routeFailure = category
-		}
-		return live.RouteResult{Input: request.Input}, nil
-	}
-	if r == nil || r.server == nil || r.live == nil {
-		return failOpen(liveDecisionErrorRouterUnavailable, fmt.Errorf("live classify router is unavailable"))
-	}
-	r.live.touch()
-	sessionID := r.live.boundSession()
-	record.LiveID, record.BoundSession = r.live.id, sessionID
-	cfg = r.server.liveConfig().Classify
-	if sessionID == "" {
-		return failOpen(liveDecisionErrorUnboundSession, fmt.Errorf("live classify call is not bound to a chat session"))
-	}
-	if len(strings.Fields(request.Input)) > liveClassifyMaxWords {
-		record.ResolverOutcome = "skipped_length"
-		if boundedState, marshalErr := liveclassify.MarshalState(state); marshalErr == nil {
-			record.StateJSON = boundedState
-		}
-		return live.RouteResult{Input: request.Input}, nil
-	}
-	state = r.server.liveClassifyState(ctx, sessionID, request)
-	boundedState, err := liveclassify.MarshalState(state)
-	if err == nil {
-		record.StateJSON = boundedState
-	}
-	if r.classifier == nil {
-		return failOpen(liveDecisionErrorProvider, fmt.Errorf("live classify provider is unavailable"))
-	}
-	decision, err := r.classifier.Classify(ctx, state)
-	if len(decision.BoundedStateJSON) > 0 {
-		record.StateJSON = decision.BoundedStateJSON
-	}
-	record.Probabilities = decision.Probabilities
-	if err != nil {
-		return failOpen(liveClassifyErrorCategory(err), err)
-	}
-	gated := liveclassify.Gate(decision, liveclassify.GateConfig{
-		Status: cfg.MinConfidence.Status, NewSession: cfg.MinConfidence.NewSession,
-		SwitchSession: cfg.MinConfidence.SwitchSession, SteerNow: cfg.MinConfidence.SteerNow, Side: cfg.MinConfidence.Side,
-	})
-	record.GatedLabel = gated
-	result, failure := r.act(ctx, gated, sessionID, request, &record)
-	if failure != "" {
-		routeFailure = failure
-	}
-	return result, nil
-}
-
-// act performs the host action for a gated label. It returns the route result
-// and, when the action failed and the request fell open, the bounded error
-// category to log. Steer never acts: the original input passes through
-// untouched.
-func (r *serveLiveClassifyRouter) act(ctx context.Context, gated string, sessionID string, request live.RouteRequest, record *liveclassify.DecisionRecord) (live.RouteResult, string) {
-	passThrough := live.RouteResult{Input: request.Input}
-	if gated == liveclassify.IntentSteer {
-		return passThrough, ""
-	}
-	switch gated {
-	case liveclassify.IntentStatus:
-		answer, err := r.server.liveClassifyStatus(ctx)
-		if err != nil {
-			return passThrough, liveDecisionErrorStatus
-		}
-		record.ActedLabel = gated
-		return live.RouteResult{Handled: true, Answer: answer}, ""
-	case liveclassify.IntentNewSession:
-		created, err := r.server.startLiveNewSession(ctx, r.live, tools.LiveNewSessionRequest{})
-		if err != nil {
-			return passThrough, liveDecisionErrorNewSession
-		}
-		record.ActedLabel = gated
-		answer := "Started a new conversation and moved the call to it."
-		if created.SessionNumber > 0 {
-			answer = fmt.Sprintf("Started a new conversation and moved the call to session #%d.", created.SessionNumber)
-		}
-		return live.RouteResult{Handled: true, Answer: answer}, ""
-	case liveclassify.IntentSwitchSession:
-		if r.resolver == nil {
-			return passThrough, liveDecisionErrorResolver
-		}
-		outcome, err := r.resolver()(ctx, sessionID, request)
-		record.ResolverOutcome = string(outcome.Kind)
-		if err != nil {
-			return passThrough, liveDecisionErrorResolver
-		}
-		switch outcome.Kind {
-		case liveSwitchResolverSucceeded, liveSwitchResolverRefused, liveSwitchResolverAmbiguous:
-			record.ActedLabel = gated
-			return live.RouteResult{Handled: true, Answer: outcome.Answer}, ""
-		default:
-			return passThrough, ""
-		}
-	default:
-		return passThrough, ""
-	}
-}
-
-func liveClassifyErrorCategory(err error) string {
-	switch {
-	case errors.Is(err, context.DeadlineExceeded):
-		return liveDecisionErrorClassifyTimeout
-	case errors.Is(err, liveclassify.ErrInvalidAnswer):
-		return liveDecisionErrorClassifyInvalid
-	default:
-		return liveDecisionErrorProvider
-	}
 }
 
 func (s *serveServer) liveClassifyState(ctx context.Context, sessionID string, request live.RouteRequest) liveclassify.State {

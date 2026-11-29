@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/term-llm/term-llm/internal/app/serve/filechanges"
 	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/llm/engine"
 	"github.com/term-llm/term-llm/internal/llm/mockprovider"
@@ -149,7 +150,7 @@ func TestParseUserMessageContentRejectsInvalidDiffCommentMetadata(t *testing.T) 
 }
 
 func TestParseUserMessageContentAcceptsMultiTurnDiffComment(t *testing.T) {
-	for _, scope := range []string{fileChangeScopeLast3Turns, fileChangeScopeAllTurns} {
+	for _, scope := range []string{filechanges.ScopeLast3Turns, filechanges.ScopeAllTurns} {
 		t.Run(scope, func(t *testing.T) {
 			comment := testDiffComment()
 			comment.Scope = scope

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/term-llm/term-llm/internal/app/serve/liveclient"
 	codemodetool "github.com/term-llm/term-llm/internal/codemode/tool"
 	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/llm/engine"
@@ -463,13 +464,13 @@ func TestLiveClientExpiredAnswersAndResend(t *testing.T) {
 			defer h.record.unsubscribe(owner)
 			pinLiveForegroundFactory(h)
 			lease := h.factory("resp_original").(inlinePageToolRun).ClientToolLease()
-			if _, err := h.record.beginClientToolRequest("review_request", h.record.sessionID, "resp_original", []liveClientToolCall{{CallID: "original", Name: "webmcp__ping"}}); err != nil {
+			if _, err := h.record.beginClientToolRequest("review_request", h.record.sessionID, "resp_original", []liveclient.ToolCall{{CallID: "original", Name: "webmcp__ping"}}); err != nil {
 				t.Fatal(err)
 			}
 			h.record.mu.Lock()
 			h.record.clientToolRequestLocked("review_request").lease = lease
 			h.record.mu.Unlock()
-			result := liveClientToolResult{Outputs: []string{"result"}}
+			result := liveclient.ToolResult{Outputs: []string{"result"}}
 			if accepted && h.record.completeClientToolRequest("review_request", result) != liveDelegationResultAccepted {
 				t.Fatal("active answer rejected")
 			}

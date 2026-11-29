@@ -20,8 +20,13 @@ import (
 	bootstrap "github.com/term-llm/term-llm/internal/app/runtime/bootstrap"
 	guardian "github.com/term-llm/term-llm/internal/app/runtime/guardian"
 	"github.com/term-llm/term-llm/internal/app/serve/authorship"
+	"github.com/term-llm/term-llm/internal/app/serve/browserauth"
+	"github.com/term-llm/term-llm/internal/app/serve/hubhost"
 	"github.com/term-llm/term-llm/internal/app/serve/hubnode"
+	appserver "github.com/term-llm/term-llm/internal/app/serve/server"
+	serveshell "github.com/term-llm/term-llm/internal/app/serve/shell"
 	"github.com/term-llm/term-llm/internal/app/serve/webagents"
+	"github.com/term-llm/term-llm/internal/app/serve/widgetweb"
 	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/linkeddevices"
 	"github.com/term-llm/term-llm/internal/restart"
@@ -75,7 +80,7 @@ func runServeWith(parentCtx context.Context, deps serveDeps, opts *Options, args
 	hasWeb := platformContains(platformNames, "web")
 	hasAPI := platformContains(platformNames, "api")
 	hasTelegram := platformContains(platformNames, "telegram")
-	var browserAuth *browserPasskeyHandler
+	var browserAuth *browserauth.Handler
 	var bootstrapDisplay string
 	if authMode == "passkey" {
 		if !hasWeb || len(platformNames) != 1 {
@@ -241,7 +246,7 @@ func runServeWith(parentCtx context.Context, deps serveDeps, opts *Options, args
 		if s == nil {
 			return nil, errServeShellClosed
 		}
-		return s.shellManager()
+		return s.shellEndpoints.Manager(s.shellSessionExists)
 	}}
 	runtimeOptions := serveAgentRuntimeOptions{
 		flags: *opts, toolsSet: deps.Flags.Tools, systemMessageSet: deps.Flags.System, debugRaw: deps.DebugRaw,
@@ -345,8 +350,7 @@ func runServeWith(parentCtx context.Context, deps serveDeps, opts *Options, args
 			store:               store,
 			sessionStore:        deps.SessionStore,
 			memoryPaths:         deps.MemoryPaths,
-			liveClassifier:      liveClassifier,
-			liveDecisionStore:   liveDecisionStore,
+			serveLiveComponent:  serveLiveComponent{liveClassifier: liveClassifier, liveDecisionStore: liveDecisionStore},
 			mediaPublisher:      mediaPublisher,
 			approvalDefault:     resolvedApproval.Mode,
 			projectsEnabled:     projectsEnabled,
@@ -357,14 +361,14 @@ func runServeWith(parentCtx context.Context, deps serveDeps, opts *Options, args
 			skillsConfig:        effectiveSkillsConfig,
 			runtimeFactory:      runtimeFactory,
 			agentRuntimeFactory: agentRuntimeFactory,
-			widgetsMgr:          widgetsMgr,
-			shells: newServeShellManager(opts.SessionTTL, func(sessionID string) bool {
+			widgetEndpoints:     widgetweb.Endpoints{Manager: widgetsMgr},
+			shellEndpoints: serveshell.NewEndpoints(newServeShellManager(opts.SessionTTL, func(sessionID string) bool {
 				if store == nil {
 					return false
 				}
 				sess, getErr := store.Get(context.Background(), sessionID)
 				return getErr == nil && sess != nil
-			}),
+			})),
 		}
 		s.authors.Initialize(ctx, store)
 		if s.linkedDevices, err = linkeddevices.NewServeHost(hasWeb, ctx, store, agentName, opts.BasePath, requireAuth || browserAuth != nil, s.cfg.nodeLabel(), resolvedApproval.Mode.String(), cfg, authorship.PairingApprover); err != nil {
@@ -436,21 +440,21 @@ func runServeWith(parentCtx context.Context, deps serveDeps, opts *Options, args
 		}
 
 		if opts.HubConnect == "reverse" {
-			localBase := localHubConnectBase(opts.Host, opts.Port)
-			go runHubReverseConnector(ctx, reverseHubURL, reverseHubNodeID, token, localBase, opts.BasePath, newHubReverseLocalClient())
+			localBase := hubhost.LocalConnectBase(opts.Host, opts.Port)
+			go hubhost.RunReverseConnector(ctx, reverseHubURL, reverseHubNodeID, token, localBase, opts.BasePath, hubhost.NewReverseLocalClient())
 			fmt.Fprintf(deps.Stderr, "hub reverse: connecting %s to %s\n", reverseHubNodeID, reverseHubURL)
 		}
 
 		fmt.Fprintf(deps.Stderr, "term-llm serve listening on http://%s\n", net.JoinHostPort(opts.Host, strconv.Itoa(opts.Port)))
 		s.logIdentity(deps.Stderr)
 		if browserAuth == nil {
-			fmt.Fprintf(deps.Stderr, "auth: %s\n", authSummary(requireAuth))
+			fmt.Fprintf(deps.Stderr, "auth: %s\n", appserver.AuthSummary(requireAuth))
 		}
 		if authMode == "bearer" {
 			switch tokenSource {
-			case tokenSourceGenerated:
+			case appserver.TokenSourceGenerated:
 				fmt.Fprintf(deps.Stderr, "token: %s (auto-generated; export TERM_LLM_SERVE_TOKEN to persist)\n", token)
-			case tokenSourceEnv:
+			case appserver.TokenSourceEnv:
 				fmt.Fprintln(deps.Stderr, "token: configured via $TERM_LLM_SERVE_TOKEN (redacted)")
 			default:
 				fmt.Fprintln(deps.Stderr, "token: configured via --token (redacted)")
@@ -468,7 +472,7 @@ func runServeWith(parentCtx context.Context, deps serveDeps, opts *Options, args
 		}
 		fmt.Fprintf(deps.Stderr, "response timeout: %s\n", humanDuration(responseTimeout))
 		if browserAuth != nil {
-			printWebPasskeyStatus(deps.Stderr, browserAuth, bootstrapDisplay)
+			browserauth.PrintWebStatus(deps.Stderr, browserAuth, bootstrapDisplay)
 		}
 	}
 

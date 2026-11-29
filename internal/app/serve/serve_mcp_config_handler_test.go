@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/term-llm/term-llm/internal/app/serve/mcpweb"
 	"github.com/term-llm/term-llm/internal/mcp"
 )
 
@@ -32,11 +33,11 @@ func mcpConfigRequest(t *testing.T, s *serveServer, method, target, body string)
 	rr := httptest.NewRecorder()
 	switch {
 	case strings.HasPrefix(target, "/v1/mcp/catalogue"):
-		s.handleMCPCatalogue(rr, req)
+		s.mcpHTTP().Handler.Catalogue(rr, req)
 	case target == "/v1/mcp/servers":
-		s.handleMCPServers(rr, req)
+		s.mcpHTTP().Handler.Servers(rr, req)
 	default:
-		s.handleMCPServerByName(rr, req)
+		s.mcpHTTP().Handler.ServerByName(rr, req)
 	}
 	return rr
 }
@@ -110,21 +111,21 @@ func TestMCPConfigErrorsAndPermissions(t *testing.T) {
 	req := httptest.NewRequest("POST", "/v1/mcp/servers", strings.NewReader(`{"kind":"command","command":"echo"}`))
 	req.RemoteAddr = "127.0.0.1:1234"
 	rr := httptest.NewRecorder()
-	srv.handleMCPServers(rr, req)
+	srv.mcpHTTP().Handler.Servers(rr, req)
 	if rr.Code != 415 {
 		t.Fatalf("content type: %d", rr.Code)
 	}
 	req = httptest.NewRequest("POST", "/v1/mcp/servers", nil)
 	req.RemoteAddr = "192.0.2.10:1234"
 	rr = httptest.NewRecorder()
-	srv.handleMCPServers(rr, req)
+	srv.mcpHTTP().Handler.Servers(rr, req)
 	if rr.Code != 403 || !strings.Contains(rr.Body.String(), "permission_error") {
 		t.Fatalf("remote POST: %d %s", rr.Code, rr.Body.String())
 	}
 	req = httptest.NewRequest("DELETE", "/v1/mcp/servers/foo", nil)
 	req.RemoteAddr = "192.0.2.10:1234"
 	rr = httptest.NewRecorder()
-	srv.handleMCPServerByName(rr, req)
+	srv.mcpHTTP().Handler.ServerByName(rr, req)
 	if rr.Code != 403 {
 		t.Fatalf("remote DELETE: %d", rr.Code)
 	}
@@ -143,7 +144,7 @@ func TestMCPCatalogueRegistryAndFailure(t *testing.T) {
 		{Server: mcp.RegistryServer{Name: "@acme/tool-mcp", Description: "A tool", Packages: []mcp.PackageInfo{{RegistryType: "npm", Identifier: "@acme/tool-mcp", Arguments: []mcp.ArgumentInfo{{Name: "token", IsRequired: true}}}}}},
 		{Server: mcp.RegistryServer{Name: "unsupported"}},
 	}}}
-	srv := &serveServer{mcpRegistry: fake}
+	srv := &serveServer{serveMCPWeb: serveMCPWeb{mcpRegistry: fake}}
 	rr := mcpConfigRequest(t, srv, "GET", "/v1/mcp/catalogue?q=exa", "")
 	if rr.Code != 200 {
 		t.Fatalf("status: %d %s", rr.Code, rr.Body.String())
@@ -234,7 +235,7 @@ func TestMCPConfigSessionRefresh(t *testing.T) {
 	writeServeMCPConfig(t, map[string]mcp.ServerConfig{})
 	srv, _ := newServeMCPHandlerTestServer(t, nil)
 	sessionID := "sess_config_refresh"
-	get := func() serveMCPSessionResponse {
+	get := func() mcpweb.SessionResponse {
 		t.Helper()
 		rr := httptest.NewRecorder()
 		srv.handleSessionMCP(rr, httptest.NewRequest("GET", "/v1/sessions/"+sessionID+"/mcp", nil), sessionID)

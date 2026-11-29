@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/term-llm/term-llm/internal/app/serve/mentionsearch"
 	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/llm/mockprovider"
@@ -31,13 +32,13 @@ func TestMentionSearchAuthenticatedModelOnlyUsesFullUTF16Span(t *testing.T) {
 	s.cfgRef.Providers["claude-bin"] = config.ProviderConfig{Model: "opus"}
 	s.setCachedModelsForProvider("claude-bin", []core.ModelInfo{{ID: "opus", ReasoningEfforts: []string{"medium"}, DefaultReasoningEffort: "medium"}})
 	text := "😀 pick @m:opustail now"
-	request := serveMentionSearchRequest{Text: text, CursorUTF16: utf16Len("😀 pick @m:opus"), NoProject: true, WorktreeDir: "/irrelevant"}
+	request := mentionsearch.Request{Text: text, CursorUTF16: utf16Len("😀 pick @m:opus"), NoProject: true, WorktreeDir: "/irrelevant"}
 	handler := s.httpHandler()
 	if rr := postMentionSearch(t, handler, request, ""); rr.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated status = %d: %s", rr.Code, rr.Body)
 	}
 	got := mentionResponse(t, postMentionSearch(t, handler, request, "test-token"))
-	wantToken := serveMentionToken{StartUTF16: utf16Len("😀 pick "), EndUTF16: utf16Len("😀 pick @m:opustail"), Query: "opus"}
+	wantToken := mentionsearch.Token{StartUTF16: utf16Len("😀 pick "), EndUTF16: utf16Len("😀 pick @m:opustail"), Query: "opus"}
 	if !got.Active || !got.ModelOnly || got.Token != nil || len(got.Items) != 0 || got.ModelToken == nil || *got.ModelToken != wantToken {
 		t.Fatalf("wrong scoped response: %+v, model token %+v", got, got.ModelToken)
 	}
@@ -77,9 +78,11 @@ func TestMentionSearchLooseModelsAreAdditiveAndSurviveFileFailure(t *testing.T) 
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			s := &serveServer{cfgRef: mentionTestConfig("corp"), worktreeRootFn: test.rootFn, mentionBuildFn: test.build}
+			s := &serveServer{cfgRef: mentionTestConfig("corp"), worktreeRootFn: test.rootFn, mentionSearch: mentionsearch.Search{Build: test.build}}
 			s.setCachedModelsForProvider("corp", []core.ModelInfo{{ID: "fast"}})
-			handler := http.HandlerFunc(s.handleMentionSearch)
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				s.mentionSearch.Handle(s, resolveRequestSessionID(r), isFirstPartyUIResponseRequest(r), w, r)
+			})
 			req := mentionTestRequest("@corporation now")
 			req.CursorUTF16 = utf16Len("@corp")
 			got := mentionResponse(t, postMentionSearch(t, handler, req, ""))
@@ -123,7 +126,9 @@ func TestMentionSearchModelDiscoveryIsProgressiveAndDeduplicated(t *testing.T) {
 			}
 		}},
 	}
-	handler := http.HandlerFunc(s.handleMentionSearch)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mentionSearch.Handle(s, resolveRequestSessionID(r), isFirstPartyUIResponseRequest(r), w, r)
+	})
 	req := mentionTestRequest("@m:remote-model")
 	got := mentionResponse(t, postMentionSearch(t, handler, req, ""))
 	if !got.ModelsPending {
@@ -157,12 +162,12 @@ func TestMentionSearchModelRefreshCancelsOnShutdown(t *testing.T) {
 		close(cancelled)
 		return []core.ModelInfo{{ID: "late-result"}}, nil
 	}}}
-	s.mentionModelOptions("corp", true, time.Now())
+	s.mentionSearch.ModelOptions(s, "corp", true, time.Now())
 	waitMentionSignal(t, started)
 	close(s.shutdownCh)
 	waitMentionSignal(t, cancelled)
 	waitMentionCondition(t, func() bool {
-		_, pending := s.mentionModelOptions("corp", true, time.Now())
+		_, pending := s.mentionSearch.ModelOptions(s, "corp", true, time.Now())
 		return !pending
 	})
 	// A lister can return concurrently with shutdown before its context
@@ -193,11 +198,11 @@ func (p *mentionModelsProvider) ListModels(ctx context.Context) ([]core.ModelInf
 	return p.list(ctx)
 }
 
-func mentionTestRequest(text string) serveMentionSearchRequest {
-	return serveMentionSearchRequest{Text: text, CursorUTF16: utf16Len(text)}
+func mentionTestRequest(text string) mentionsearch.Request {
+	return mentionsearch.Request{Text: text, CursorUTF16: utf16Len(text)}
 }
 
-func postMentionSearch(t *testing.T, handler http.Handler, req serveMentionSearchRequest, token string) *httptest.ResponseRecorder {
+func postMentionSearch(t *testing.T, handler http.Handler, req mentionsearch.Request, token string) *httptest.ResponseRecorder {
 	t.Helper()
 	body, err := json.Marshal(req)
 	if err != nil {
@@ -213,12 +218,12 @@ func postMentionSearch(t *testing.T, handler http.Handler, req serveMentionSearc
 	return rr
 }
 
-func mentionResponse(t *testing.T, rr *httptest.ResponseRecorder) serveMentionSearchResponse {
+func mentionResponse(t *testing.T, rr *httptest.ResponseRecorder) mentionsearch.Response {
 	t.Helper()
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d: %s", rr.Code, rr.Body)
 	}
-	var got serveMentionSearchResponse
+	var got mentionsearch.Response
 	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}

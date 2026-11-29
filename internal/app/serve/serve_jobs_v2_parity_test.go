@@ -2,17 +2,16 @@ package serve
 
 import (
 	"context"
-	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
 	appmemory "github.com/term-llm/term-llm/internal/app/memory"
 	appruntime "github.com/term-llm/term-llm/internal/app/runtime"
 	runapproval "github.com/term-llm/term-llm/internal/app/runtime/approval"
+	servejobs "github.com/term-llm/term-llm/internal/app/serve/jobs"
 	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/tools"
 )
@@ -24,96 +23,6 @@ func sliceHasString(items []string, want string) bool {
 		}
 	}
 	return false
-}
-
-// TestJobsV2LLMConfigParityRoundTrip verifies every new (and existing) field
-// survives a JSON marshal/unmarshal round-trip under the documented key names.
-func TestJobsV2LLMConfigParityRoundTrip(t *testing.T) {
-	persist := false
-	notifyOrigin := &jobsV2NotifyOrigin{Origin: "web", SessionID: "sess-parent"}
-	full := JobsV2LLMConfig{
-		AgentName:       "developer",
-		Instructions:    "implement the spec",
-		Progressive:     true,
-		StopWhen:        "done",
-		ContinueWith:    "keep going",
-		PersistSession:  &persist,
-		SessionID:       "sess-1",
-		NotifyWhenDone:  true,
-		NotifyOrigin:    notifyOrigin,
-		Provider:        "claude-bin:opus-max",
-		Model:           "opus-max",
-		Cwd:             "/work/tree",
-		ReadDir:         []string{"/a", "/b"},
-		WriteDir:        []string{"/c"},
-		Tools:           "all",
-		MaxTurns:        400,
-		MaxOutputTokens: 8192,
-		Search:          true,
-		SystemMessage:   "be terse",
-		Skills:          "all",
-	}
-
-	data, err := json.Marshal(full)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-
-	var got JobsV2LLMConfig
-	if err := json.Unmarshal(data, &got); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if !reflect.DeepEqual(full, got) {
-		t.Fatalf("round-trip mismatch:\n got: %+v\nwant: %+v", got, full)
-	}
-
-	for _, key := range []string{
-		"provider", "model", "cwd", "notify_when_done", "notify_origin", "read_dir", "write_dir", "tools",
-		"max_turns", "max_output_tokens", "search", "system_message", "skills",
-	} {
-		if !strings.Contains(string(data), `"`+key+`"`) {
-			t.Errorf("marshaled config missing documented key %q: %s", key, data)
-		}
-	}
-}
-
-// TestJobsV2LLMConfigBackwardCompatDefaults asserts that an existing job
-// definition (only the original fields) deserializes unchanged, every new parity
-// field defaults to its zero value, and omitempty keeps them out of the
-// re-serialized form so the on-disk format is unchanged.
-func TestJobsV2LLMConfigBackwardCompatDefaults(t *testing.T) {
-	const legacy = `{"agent_name":"planner","instructions":"plan","progressive":true}`
-
-	var cfg JobsV2LLMConfig
-	if err := json.Unmarshal([]byte(legacy), &cfg); err != nil {
-		t.Fatalf("unmarshal legacy: %v", err)
-	}
-	if cfg.AgentName != "planner" || cfg.Instructions != "plan" || !cfg.Progressive {
-		t.Fatalf("legacy fields not preserved: %+v", cfg)
-	}
-	if cfg.Provider != "" || cfg.Model != "" || cfg.Cwd != "" || cfg.Tools != "" ||
-		cfg.MaxTurns != 0 || cfg.MaxOutputTokens != 0 || cfg.Search || cfg.NotifyWhenDone ||
-		cfg.SystemMessage != "" || cfg.Skills != "" || cfg.NotifyOrigin != nil ||
-		cfg.ReadDir != nil || cfg.WriteDir != nil {
-		t.Fatalf("new parity fields should default to zero, got: %+v", cfg)
-	}
-	// Session persistence default (nil → enabled) must be unchanged.
-	if !cfg.sessionPersistenceEnabled() {
-		t.Fatal("sessionPersistenceEnabled() = false, want true by default")
-	}
-
-	out, err := json.Marshal(cfg)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	for _, key := range []string{
-		"provider", "model", "read_dir", "write_dir", "tools",
-		"max_turns", "max_output_tokens", "system_message", "skills", "notify_when_done", "notify_origin",
-	} {
-		if strings.Contains(string(out), `"`+key+`"`) {
-			t.Errorf("omitempty broken: re-serialized legacy config unexpectedly contains %q: %s", key, out)
-		}
-	}
 }
 
 // TestApplyJobLLMProviderModel covers provider/model override correctness
@@ -132,45 +41,45 @@ func TestApplyJobLLMProviderModel(t *testing.T) {
 
 	cases := []struct {
 		name          string
-		cfg           JobsV2LLMConfig
+		cfg           servejobs.LLMConfig
 		serveProvider string
 		wantProvider  string
 		wantModel     string
 	}{
 		{
 			name:         "provider:model form",
-			cfg:          JobsV2LLMConfig{Provider: "claude-bin:opus-max"},
+			cfg:          servejobs.LLMConfig{Provider: "claude-bin:opus-max"},
 			wantProvider: "claude-bin",
 			wantModel:    "opus-max",
 		},
 		{
 			name:         "provider only keeps its configured model",
-			cfg:          JobsV2LLMConfig{Provider: "claude-bin"},
+			cfg:          servejobs.LLMConfig{Provider: "claude-bin"},
 			wantProvider: "claude-bin",
 			wantModel:    "opus",
 		},
 		{
 			name:         "model only overrides the active provider's model",
-			cfg:          JobsV2LLMConfig{Model: "gpt-y"},
+			cfg:          servejobs.LLMConfig{Model: "gpt-y"},
 			wantProvider: "openai",
 			wantModel:    "gpt-y",
 		},
 		{
 			name:         "provider and model combine (model wins as most specific)",
-			cfg:          JobsV2LLMConfig{Provider: "claude-bin", Model: "sonnet"},
+			cfg:          servejobs.LLMConfig{Provider: "claude-bin", Model: "sonnet"},
 			wantProvider: "claude-bin",
 			wantModel:    "sonnet",
 		},
 		{
 			name:          "omitted provider falls back to the serve-level flag",
-			cfg:           JobsV2LLMConfig{},
+			cfg:           servejobs.LLMConfig{},
 			serveProvider: "claude-bin:opus-max",
 			wantProvider:  "claude-bin",
 			wantModel:     "opus-max",
 		},
 		{
 			name:         "no overrides preserves the base default",
-			cfg:          JobsV2LLMConfig{},
+			cfg:          servejobs.LLMConfig{},
 			wantProvider: "openai",
 			wantModel:    "gpt-x",
 		},
@@ -212,13 +121,13 @@ func TestApplyJobLLMProviderModel(t *testing.T) {
 func TestResolveJobLLMSettingsThreadsAskOptions(t *testing.T) {
 	cases := []struct {
 		name   string
-		cfg    JobsV2LLMConfig
+		cfg    servejobs.LLMConfig
 		def    jobLLMServeDefaults
 		verify func(t *testing.T, s SessionSettings, userPrompt string)
 	}{
 		{
 			name: "max_turns overrides the default",
-			cfg:  JobsV2LLMConfig{Instructions: "hi", MaxTurns: 400},
+			cfg:  servejobs.LLMConfig{Instructions: "hi", MaxTurns: 400},
 			verify: func(t *testing.T, s SessionSettings, _ string) {
 				if s.MaxTurns != 400 {
 					t.Errorf("MaxTurns = %d, want 400", s.MaxTurns)
@@ -227,7 +136,7 @@ func TestResolveJobLLMSettingsThreadsAskOptions(t *testing.T) {
 		},
 		{
 			name: "max_turns omitted falls back to default 50",
-			cfg:  JobsV2LLMConfig{Instructions: "hi"},
+			cfg:  servejobs.LLMConfig{Instructions: "hi"},
 			verify: func(t *testing.T, s SessionSettings, _ string) {
 				if s.MaxTurns != 50 {
 					t.Errorf("MaxTurns = %d, want default 50", s.MaxTurns)
@@ -236,7 +145,7 @@ func TestResolveJobLLMSettingsThreadsAskOptions(t *testing.T) {
 		},
 		{
 			name: "max_output_tokens reaches settings",
-			cfg:  JobsV2LLMConfig{Instructions: "hi", MaxOutputTokens: 8192},
+			cfg:  servejobs.LLMConfig{Instructions: "hi", MaxOutputTokens: 8192},
 			verify: func(t *testing.T, s SessionSettings, _ string) {
 				if s.MaxOutputTokens != 8192 {
 					t.Errorf("MaxOutputTokens = %d, want 8192", s.MaxOutputTokens)
@@ -245,7 +154,7 @@ func TestResolveJobLLMSettingsThreadsAskOptions(t *testing.T) {
 		},
 		{
 			name: "tools override",
-			cfg:  JobsV2LLMConfig{Instructions: "hi", Tools: "shell,read_file"},
+			cfg:  servejobs.LLMConfig{Instructions: "hi", Tools: "shell,read_file"},
 			verify: func(t *testing.T, s SessionSettings, _ string) {
 				if s.Tools != "shell,read_file" {
 					t.Errorf("Tools = %q, want %q", s.Tools, "shell,read_file")
@@ -254,7 +163,7 @@ func TestResolveJobLLMSettingsThreadsAskOptions(t *testing.T) {
 		},
 		{
 			name: "tools omitted falls back to serve default",
-			cfg:  JobsV2LLMConfig{Instructions: "hi"},
+			cfg:  servejobs.LLMConfig{Instructions: "hi"},
 			def:  jobLLMServeDefaults{Tools: "glob"},
 			verify: func(t *testing.T, s SessionSettings, _ string) {
 				if s.Tools != "glob" {
@@ -264,7 +173,7 @@ func TestResolveJobLLMSettingsThreadsAskOptions(t *testing.T) {
 		},
 		{
 			name: "search enabled by the job",
-			cfg:  JobsV2LLMConfig{Instructions: "hi", Search: true},
+			cfg:  servejobs.LLMConfig{Instructions: "hi", Search: true},
 			verify: func(t *testing.T, s SessionSettings, _ string) {
 				if !s.Search {
 					t.Error("Search = false, want true")
@@ -273,7 +182,7 @@ func TestResolveJobLLMSettingsThreadsAskOptions(t *testing.T) {
 		},
 		{
 			name: "search inherited from serve default",
-			cfg:  JobsV2LLMConfig{Instructions: "hi"},
+			cfg:  servejobs.LLMConfig{Instructions: "hi"},
 			def:  jobLLMServeDefaults{Search: true},
 			verify: func(t *testing.T, s SessionSettings, _ string) {
 				if !s.Search {
@@ -283,7 +192,7 @@ func TestResolveJobLLMSettingsThreadsAskOptions(t *testing.T) {
 		},
 		{
 			name: "read_dir and write_dir extend the serve dirs",
-			cfg:  JobsV2LLMConfig{Instructions: "hi", ReadDir: []string{"/job/read"}, WriteDir: []string{"/job/write"}},
+			cfg:  servejobs.LLMConfig{Instructions: "hi", ReadDir: []string{"/job/read"}, WriteDir: []string{"/job/write"}},
 			def:  jobLLMServeDefaults{ReadDirs: []string{"/serve/read"}, WriteDirs: []string{"/serve/write"}},
 			verify: func(t *testing.T, s SessionSettings, _ string) {
 				if !sliceHasString(s.ReadDirs, "/job/read") || !sliceHasString(s.ReadDirs, "/serve/read") {
@@ -296,7 +205,7 @@ func TestResolveJobLLMSettingsThreadsAskOptions(t *testing.T) {
 		},
 		{
 			name: "system_message override reaches the system prompt",
-			cfg:  JobsV2LLMConfig{Instructions: "hi", SystemMessage: "CUSTOM-SYS"},
+			cfg:  servejobs.LLMConfig{Instructions: "hi", SystemMessage: "CUSTOM-SYS"},
 			verify: func(t *testing.T, s SessionSettings, _ string) {
 				if !strings.Contains(s.SystemPrompt, "CUSTOM-SYS") {
 					t.Errorf("SystemPrompt = %q, want it to contain the custom system message", s.SystemPrompt)
@@ -305,7 +214,7 @@ func TestResolveJobLLMSettingsThreadsAskOptions(t *testing.T) {
 		},
 		{
 			name: "instructions become the user prompt verbatim",
-			cfg:  JobsV2LLMConfig{Instructions: "summarize"},
+			cfg:  servejobs.LLMConfig{Instructions: "summarize"},
 			verify: func(t *testing.T, _ SessionSettings, userPrompt string) {
 				if userPrompt != "summarize" {
 					t.Errorf("userPrompt = %q, want the instructions verbatim", userPrompt)
@@ -373,7 +282,7 @@ func TestJobsV2LLMSkillsFlagThreaded(t *testing.T) {
 }
 
 func TestResolveJobLLMSettingsWithoutCwdDoesNotBindDaemonWorkspace(t *testing.T) {
-	settings, _, err := resolveJobLLMSettings(&config.Config{}, nil, JobsV2LLMConfig{
+	settings, _, err := resolveJobLLMSettings(&config.Config{}, nil, servejobs.LLMConfig{
 		Instructions: "do work",
 	}, jobLLMServeDefaults{})
 	if err != nil {
@@ -395,7 +304,7 @@ func TestResolveJobLLMSettingsCwdRoutesToolRootsWithoutChdir(t *testing.T) {
 		t.Fatalf("getwd: %v", err)
 	}
 
-	settings, _, err := resolveJobLLMSettings(&config.Config{}, nil, JobsV2LLMConfig{
+	settings, _, err := resolveJobLLMSettings(&config.Config{}, nil, servejobs.LLMConfig{
 		Instructions: "do work",
 		Cwd:          runCwd,
 	}, jobLLMServeDefaults{})
@@ -450,7 +359,7 @@ func TestJobsV2LLMJobCwdRootsShellExecutionWithoutChdir(t *testing.T) {
 
 	persist := false
 	executor := NewServeJobsExecutor(&config.Config{}, runapproval.ResolvedMode{Mode: tools.ModeYolo, Source: runapproval.ModeSourceCLI}, appruntime.SessionStoreOverrides{}, appmemory.Paths{}, serveRuntimeFixtureOptions(), false)
-	if _, err := executor(context.Background(), JobsV2LLMConfig{
+	if _, err := executor(context.Background(), servejobs.LLMConfig{
 		AgentName:      agentDir, // contains a path separator → loaded from disk
 		Instructions:   "shell touch " + sentinel,
 		Provider:       "debug",

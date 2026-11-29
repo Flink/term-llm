@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/term-llm/term-llm/internal/app/serve/mcpweb"
 	"github.com/term-llm/term-llm/internal/session"
 )
 
@@ -13,7 +14,7 @@ func (s *serveServer) routeSessionCore(w http.ResponseWriter, r *http.Request, s
 		return true
 	}
 	if suffix == "shell" || strings.HasPrefix(suffix, "shell/") {
-		s.handleSessionShell(w, r, sessionID, suffix)
+		s.shellEndpoints.Handle(s, w, r, sessionID, suffix)
 		return true
 	}
 
@@ -210,7 +211,7 @@ func (s *serveServer) routeSessionState(w http.ResponseWriter, r *http.Request, 
 		return true
 	}
 
-	if serverName, action, ok := parseSessionMCPOAuthSuffix(suffix); ok {
+	if serverName, action, ok := mcpweb.ParseSessionOAuthSuffix(suffix); ok {
 		s.handleSessionMCPOAuth(w, r, sessionID, serverName, action)
 		return true
 	}
@@ -250,7 +251,7 @@ func (s *serveServer) routeSessionCommit(w http.ResponseWriter, r *http.Request,
 			writeOpenAIError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method not allowed")
 			return true
 		}
-		s.handleCommitPublishPlan(w, r, sessionID)
+		s.commitFeature().HandleCommitPublishPlan(w, r, sessionID)
 		return true
 	}
 	if suffix == "commit/status" {
@@ -259,7 +260,7 @@ func (s *serveServer) routeSessionCommit(w http.ResponseWriter, r *http.Request,
 			writeOpenAIError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method not allowed")
 			return true
 		}
-		s.handleCommitStatus(w, r, sessionID)
+		s.commitFeature().HandleCommitStatus(w, r, sessionID)
 		return true
 	}
 	if suffix == "commit/stage" {
@@ -268,7 +269,7 @@ func (s *serveServer) routeSessionCommit(w http.ResponseWriter, r *http.Request,
 			writeOpenAIError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method not allowed")
 			return true
 		}
-		s.handleCommitStage(w, r, sessionID)
+		s.commitFeature().HandleCommitStage(w, r, sessionID)
 		return true
 	}
 	if suffix == "commit-runs" {
@@ -277,7 +278,7 @@ func (s *serveServer) routeSessionCommit(w http.ResponseWriter, r *http.Request,
 			writeOpenAIError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method not allowed")
 			return true
 		}
-		s.handleCreateCommitRun(w, r, sessionID)
+		s.commitFeature().HandleCreateCommitRun(w, r, sessionID)
 		return true
 	}
 	if strings.HasPrefix(suffix, "commit-runs/") {
@@ -288,14 +289,14 @@ func (s *serveServer) routeSessionCommit(w http.ResponseWriter, r *http.Request,
 				writeOpenAIError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method not allowed")
 				return true
 			}
-			s.handleCommitRunEvents(w, r, sessionID, strings.TrimSuffix(rest, "/events"))
+			s.commitFeature().HandleCommitRunEvents(w, r, sessionID, strings.TrimSuffix(rest, "/events"))
 			return true
 		}
 		switch r.Method {
 		case http.MethodGet:
-			s.handleGetCommitRun(w, r, sessionID, rest)
+			s.commitFeature().HandleGetCommitRun(w, r, sessionID, rest)
 		case http.MethodDelete:
-			s.handleCancelCommitRun(w, r, sessionID, rest)
+			s.commitFeature().HandleCancelCommitRun(w, r, sessionID, rest)
 		default:
 			w.Header().Set("Allow", "GET, DELETE")
 			writeOpenAIError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method not allowed")
@@ -308,7 +309,7 @@ func (s *serveServer) routeSessionCommit(w http.ResponseWriter, r *http.Request,
 			writeOpenAIError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method not allowed")
 			return true
 		}
-		s.handleCreateCommitOperation(w, r, sessionID)
+		s.commitFeature().HandleCreateCommitOperation(w, r, sessionID)
 		return true
 	}
 	if strings.HasPrefix(suffix, "commit-operations/") {
@@ -317,7 +318,7 @@ func (s *serveServer) routeSessionCommit(w http.ResponseWriter, r *http.Request,
 			writeOpenAIError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method not allowed")
 			return true
 		}
-		s.handleGetCommitOperation(w, r, sessionID, strings.TrimPrefix(suffix, "commit-operations/"))
+		s.commitFeature().HandleGetCommitOperation(w, r, sessionID, strings.TrimPrefix(suffix, "commit-operations/"))
 		return true
 	}
 	return false
@@ -332,11 +333,11 @@ func (s *serveServer) routeSessionResources(w http.ResponseWriter, r *http.Reque
 		}
 		switch suffix {
 		case "file-changes":
-			s.handleSessionFileChanges(w, r, sessionID)
+			s.fileChangesFeature().HandleSessionFileChanges(w, r, sessionID)
 		case "file-changes/diff":
-			s.handleSessionFileChangeDiff(w, r, sessionID)
+			s.fileChangesFeature().HandleSessionFileChangeDiff(w, r, sessionID)
 		default:
-			s.handleSessionFileChangeContent(w, r, sessionID)
+			s.fileChangesFeature().HandleSessionFileChangeContent(w, r, sessionID)
 		}
 		return true
 	}
@@ -347,7 +348,7 @@ func (s *serveServer) routeSessionResources(w http.ResponseWriter, r *http.Reque
 			writeOpenAIError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method not allowed")
 			return true
 		}
-		s.handleSessionTree(w, r, sessionID)
+		s.branchFeature().HandleSessionTree(w, r, sessionID)
 		return true
 	}
 
@@ -361,12 +362,12 @@ func (s *serveServer) routeSessionResources(w http.ResponseWriter, r *http.Reque
 			writeOpenAIError(w, http.StatusUnsupportedMediaType, "invalid_request_error", err.Error())
 			return true
 		}
-		s.handleCreateSessionShare(w, r, sessionID)
+		s.sharing.HandleCreate(s, w, r, sessionID)
 		return true
 	}
 
 	if suffix == "path-notes" {
-		s.routeSessionPathNotes(w, r, sessionID)
+		s.branchFeature().RouteSessionPathNotes(w, r, sessionID)
 		return true
 	}
 	if suffix == "branches" {
@@ -379,7 +380,7 @@ func (s *serveServer) routeSessionResources(w http.ResponseWriter, r *http.Reque
 			writeOpenAIError(w, http.StatusUnsupportedMediaType, "invalid_request_error", err.Error())
 			return true
 		}
-		s.handleCreateSessionBranch(w, r, sessionID)
+		s.branchFeature().HandleCreateSessionBranch(w, r, sessionID)
 		return true
 	}
 

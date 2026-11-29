@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/term-llm/term-llm/internal/hub"
 	"github.com/term-llm/term-llm/internal/session"
 )
 
@@ -124,20 +123,5 @@ func TestActiveChildParentsReusesTopLevelSummaries(t *testing.T) {
 	got := srv.activeChildParents(context.Background(), map[string]bool{"parent": true}, []session.SessionSummary{{ID: "parent"}})
 	if store.gets != 0 || len(got) != 0 {
 		t.Fatalf("parent projection = %v, session lookups = %d", got, store.gets)
-	}
-}
-
-func TestHubNodeSessionsCountsActiveChildrenOnce(t *testing.T) {
-	srv := &hubServer{}
-	view := srv.buildHubNodeSessionsView(hub.Node{ID: "node"}, []hubNodeSessionStatus{
-		{ID: "child-only", ActiveChildren: true},
-		{ID: "both", ActiveRun: true, ActiveChildren: true},
-		{ID: "idle"},
-	})
-	if view.ActiveCount != 2 || len(view.Active) != 2 {
-		t.Fatalf("active sessions = %+v", view)
-	}
-	if !view.Active[0].ActiveChildren || view.Active[0].ActiveRun {
-		t.Fatalf("child-only activity was conflated with a parent response: %+v", view.Active[0])
 	}
 }

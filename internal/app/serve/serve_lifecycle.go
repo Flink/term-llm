@@ -52,7 +52,7 @@ func (s *serveServer) Stop(ctx context.Context) error {
 		return err
 	}
 	s.agentWakeWG.Wait()
-	s.closeShellManager()
+	s.shellEndpoints.Close()
 	s.stopEventWatcher()
 	// Synchronize with a concurrently starting lifecycle loop, or permanently
 	// suppress a late start once shutdown has begun.
@@ -64,7 +64,7 @@ func (s *serveServer) Stop(ctx context.Context) error {
 	s.closeEventBroker()
 	if s.server == nil {
 		s.stopAutoTitles()
-		return errors.Join(s.stopServeSkillRuns(ctx), s.stopCommitWorkflows(ctx))
+		return errors.Join(s.stopServeSkillRuns(ctx), s.commitFeature().Stop(ctx))
 	}
 
 	var wg sync.WaitGroup
@@ -103,21 +103,21 @@ func (s *serveServer) Stop(ctx context.Context) error {
 			return ctx.Err()
 		}
 	})
-	if s.widgetsMgr != nil {
+	if s.widgetEndpoints.Manager != nil {
 		run(func() error {
-			s.widgetsMgr.CloseContext(ctx)
+			s.widgetEndpoints.Manager.CloseContext(ctx)
 			return nil
 		})
 	}
 	run(func() error { return s.stopServeSkillRuns(ctx) })
-	run(func() error { return s.stopCommitWorkflows(ctx) })
+	run(func() error { return s.commitFeature().Stop(ctx) })
 	run(func() error {
 		s.stopAutoTitles()
 		return nil
 	})
 	run(func() error { return s.server.Shutdown(ctx) })
 
-	run(func() error { return s.mentionModels.CloseAndDrain(ctx, s.cleanModelProviders) })
+	run(func() error { return s.mentionSearch.CloseAndDrain(ctx, s.cleanModelProviders) })
 
 	done := make(chan struct{})
 	go func() {

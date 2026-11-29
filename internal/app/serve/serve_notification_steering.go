@@ -12,6 +12,9 @@ import (
 	"github.com/term-llm/term-llm/internal/session"
 )
 
+// configurePendingSteeringPersistence remains a runtime-owned hook: it installs
+// callbacks on the interrupt state using the runtime's captured store. Extracting
+// that state would expose runtime internals or change callback ownership.
 func (rt *serveRuntime) configurePendingSteeringPersistence(state *runtimeInterruptState, sessionID string) {
 	if state == nil {
 		return

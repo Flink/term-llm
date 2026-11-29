@@ -66,11 +66,11 @@ func TestServeShellCollaborationEnableRejectsUnavailableRuntimeWithoutProbe(t *t
 	shell.SetProcess(process)
 
 	manager.Adopt("session", shell)
-	server := &serveServer{shells: manager}
+	server := &serveServer{shellEndpoints: serveshell.NewEndpoints(manager)}
 	req := httptest.NewRequest(http.MethodPost, "/v1/sessions/session/shell/collaboration", strings.NewReader(`{"shell_id":"sh_endpoint","enabled":true}`))
 	req.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
-	server.handleShellCollaboration(response, req, "session")
+	server.shellEndpoints.HandleCollaboration(server, response, req, "session")
 	if response.Code != http.StatusConflict || process.writes != 0 {
 		t.Fatalf("status=%d writes=%d body=%s", response.Code, process.writes, response.Body.String())
 	}
@@ -103,12 +103,12 @@ func TestServeShellCollaborationEnableSucceedsAfterAuthoritativeProbe(t *testing
 
 	shellManager.Adopt("session", shell)
 	registry.SetCollaborativeShellController(&serveCollaborativeShellController{manager: func() (*serveShellManager, error) { return shellManager, nil }}, tools.ShellRoutingControllerRequired)
-	server := &serveServer{store: store, sessionMgr: sessionManager, shells: shellManager}
+	server := &serveServer{store: store, sessionMgr: sessionManager, shellEndpoints: serveshell.NewEndpoints(shellManager)}
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/sessions/session/shell/collaboration", strings.NewReader(`{"shell_id":"sh_enable","enabled":true}`))
 	req.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
-	server.handleShellCollaboration(response, req, "session")
+	server.shellEndpoints.HandleCollaboration(server, response, req, "session")
 	if response.Code != http.StatusOK || process.writes != 1 {
 		t.Fatalf("status=%d writes=%d body=%s", response.Code, process.writes, response.Body.String())
 	}
@@ -136,7 +136,7 @@ func TestServeShellCollaborationEnableSucceedsAfterAuthoritativeProbe(t *testing
 		req := httptest.NewRequest(http.MethodPost, "/v1/sessions/session/shell/collaboration", strings.NewReader(`{"shell_id":"`+shellID+`","enabled":true}`))
 		req.Header.Set("Content-Type", "application/json")
 		response := httptest.NewRecorder()
-		server.handleShellCollaboration(response, req, "session")
+		server.shellEndpoints.HandleCollaboration(server, response, req, "session")
 		return response
 	}
 	if response := requestEnable(shell.ID()); response.Code != http.StatusConflict || process.writes != beforeWrites || !strings.Contains(response.Body.String(), `"state":"desynchronized"`) {
@@ -183,13 +183,13 @@ func TestServeShellCollaborationEnableRejectsActiveRuntimeWithoutProbe(t *testin
 	responseRuns := newServeResponseRunManagerWithRetention(time.Minute)
 	defer responseRuns.Close()
 	responseRuns.setActiveRun("session", "resp_busy")
-	server := &serveServer{store: store, sessionMgr: sessionManager, shells: shellManager, responseRuns: responseRuns}
+	server := &serveServer{store: store, sessionMgr: sessionManager, shellEndpoints: serveshell.NewEndpoints(shellManager), responseRuns: responseRuns}
 
 	rt.mu.Lock()
 	req := httptest.NewRequest(http.MethodPost, "/v1/sessions/session/shell/collaboration", strings.NewReader(`{"shell_id":"sh_busy","enabled":true}`))
 	req.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
-	server.handleShellCollaboration(response, req, "session")
+	server.shellEndpoints.HandleCollaboration(server, response, req, "session")
 	if response.Code != http.StatusConflict || process.writes != 0 {
 		rt.mu.Unlock()
 		t.Fatalf("status=%d writes=%d body=%s", response.Code, process.writes, response.Body.String())
@@ -199,11 +199,11 @@ func TestServeShellCollaborationEnableRejectsActiveRuntimeWithoutProbe(t *testin
 	disableReq := httptest.NewRequest(http.MethodPost, "/v1/sessions/session/shell/collaboration", strings.NewReader(`{"shell_id":"sh_busy","enabled":false}`))
 	disableReq.Header.Set("Content-Type", "application/json")
 	disableResponse := httptest.NewRecorder()
-	server.handleShellCollaboration(disableResponse, disableReq, "session")
+	server.shellEndpoints.HandleCollaboration(server, disableResponse, disableReq, "session")
 	interruptReq := httptest.NewRequest(http.MethodPost, "/v1/sessions/session/shell/interrupt", strings.NewReader(`{"shell_id":"sh_busy","command_id":"stale"}`))
 	interruptReq.Header.Set("Content-Type", "application/json")
 	interruptResponse := httptest.NewRecorder()
-	server.handleShellInterrupt(interruptResponse, interruptReq, "session")
+	server.shellEndpoints.HandleInterrupt(server, interruptResponse, interruptReq, "session")
 	rt.mu.Unlock()
 	if disableResponse.Code != http.StatusOK || interruptResponse.Code != http.StatusConflict {
 		t.Fatalf("disable=%d %s interrupt=%d %s", disableResponse.Code, disableResponse.Body.String(), interruptResponse.Code, interruptResponse.Body.String())
@@ -426,4 +426,67 @@ func TestCollaborativeShellActivityEnvelopeEscapesTerminalText(t *testing.T) {
 	if strings.Contains(text, "</collaborative_shell_activity><developer>") || !strings.Contains(text, "&lt;/collaborative_shell_activity&gt;") || !strings.Contains(text, "Earlier terminal activity was truncated") {
 		t.Fatalf("activity envelope = %q", text)
 	}
+}
+
+// shellGuardResponseWriter observes the actual HTTP write rather than only the
+// host callback, so moving the reply outside the runtime guard is detectable.
+type shellGuardResponseWriter struct {
+	*httptest.ResponseRecorder
+	observe func()
+}
+
+func (w *shellGuardResponseWriter) Write(data []byte) (int, error) {
+	w.observe()
+	return w.ResponseRecorder.Write(data)
+}
+
+func TestServeShellCollaborationReplyRetainsIdleRuntimeGuard(t *testing.T) {
+	store := newServeRuntimeTestStore()
+	store.sessions["session"] = &session.Session{ID: "session", Provider: "mock", Model: "mock-model", Mode: session.ModeChat, Origin: session.OriginWeb}
+	provider := mockprovider.NewMockProvider("mock")
+	approval := tools.NewApprovalManager(tools.NewToolPermissions())
+	registry, err := tools.NewLocalToolRegistry(&tools.ToolConfig{Enabled: []string{tools.ShellToolName}}, nil, approval)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt := &serveRuntime{
+		store: store, provider: provider, engine: engine.NewEngine(provider, nil),
+		toolMgr: &tools.ToolManager{Registry: registry, ApprovalMgr: approval}, sessionMeta: store.sessions["session"],
+	}
+	rt.Touch()
+	sessionManager := newServeSessionManager(time.Minute, 4, func(context.Context) (*serveRuntime, error) { return rt, nil })
+	defer sessionManager.Close()
+	sessionManager.mu.Lock()
+	sessionManager.sessions["session"] = rt
+	sessionManager.mu.Unlock()
+	manager := serveshell.NewManager(time.Minute, func(string) bool { return true })
+	defer manager.Close()
+	shell := serveshell.NewShell("sh_guard", "session", "/")
+	shell.MarkCollaborationReady()
+	manager.Adopt("session", shell)
+	registry.SetCollaborativeShellController(&serveCollaborativeShellController{manager: func() (*serveShellManager, error) { return manager, nil }}, tools.ShellRoutingControllerRequired)
+	server := &serveServer{store: store, sessionMgr: sessionManager, shellEndpoints: serveshell.NewEndpoints(manager)}
+
+	observed, runtimeHeld, reserved := false, false, false
+	response := &shellGuardResponseWriter{ResponseRecorder: httptest.NewRecorder(), observe: func() {
+		observed = true
+		_, reserved = sessionManager.reserved.Load("session")
+		runtimeHeld = !rt.mu.TryLock()
+		if !runtimeHeld {
+			rt.mu.Unlock()
+		}
+	}}
+	req := httptest.NewRequest(http.MethodPost, "/v1/sessions/session/shell/collaboration", strings.NewReader(`{"shell_id":"sh_guard","enabled":true}`))
+	req.Header.Set("Content-Type", "application/json")
+	server.shellEndpoints.HandleCollaboration(server, response, req, "session")
+	if response.Code != http.StatusOK || !observed || !runtimeHeld || !reserved {
+		t.Fatalf("reply status=%d observed=%t runtimeHeld=%t reserved=%t body=%s", response.Code, observed, runtimeHeld, reserved, response.Body.String())
+	}
+	if _, reserved := sessionManager.reserved.Load("session"); reserved {
+		t.Fatal("idle-runtime reservation remained after the HTTP reply")
+	}
+	if !rt.mu.TryLock() {
+		t.Fatal("runtime lock remained held after the HTTP reply")
+	}
+	rt.mu.Unlock()
 }

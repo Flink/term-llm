@@ -3,11 +3,11 @@ package serve
 import (
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/term-llm/term-llm/internal/app/serve/browserauth"
 	"github.com/term-llm/term-llm/internal/appdata"
 	"github.com/term-llm/term-llm/internal/passkeyauth"
 )
@@ -43,7 +43,7 @@ func validateWebPasskeyConfigPath(basePathExplicit bool, endpoint passkeyauth.En
 	return nil
 }
 
-func openWebPasskeys(stderr io.Writer, endpoint passkeyauth.Endpoint, opts *Options) (*browserPasskeyHandler, string, func() error, error) {
+func openWebPasskeys(stderr io.Writer, endpoint passkeyauth.Endpoint, opts *Options) (*browserauth.Handler, string, func() error, error) {
 	authFile := strings.TrimSpace(opts.PasskeyAuthFile)
 	if authFile == "" {
 		dir, err := appdata.GetDataDir()
@@ -52,52 +52,19 @@ func openWebPasskeys(stderr io.Writer, endpoint passkeyauth.Endpoint, opts *Opti
 		}
 		authFile = filepath.Join(dir, "web-auth", "auth.json")
 	}
-	runtime, display, cleanup, err := openBrowserPasskeys(stderr, endpoint, authFile, browserPasskeyOptions{
-		userName: "Web operator", displayName: "term-llm Web", trustedProxies: opts.PasskeyTrustedProxies,
-		bootstrap: func(needed bool) ([]byte, string, error) {
-			return resolveBrowserBootstrapSecret(stderr, needed, opts.PasskeyBootstrapFile, "TERM_LLM_SERVE_BOOTSTRAP_TOKEN", opts.PrintPasskeyBootstrap, stderr)
+	runtime, display, cleanup, err := browserauth.Open(stderr, endpoint, authFile, browserauth.Options{
+		UserName: "Web operator", DisplayName: "term-llm Web", TrustedProxies: opts.PasskeyTrustedProxies,
+		Bootstrap: func(needed bool) ([]byte, string, error) {
+			return browserauth.ResolveBootstrapSecret(stderr, needed, opts.PasskeyBootstrapFile, "TERM_LLM_SERVE_BOOTSTRAP_TOKEN", opts.PrintPasskeyBootstrap, stderr)
 		},
-		recovery: func(enabled bool) ([]byte, error) {
-			return resolveBrowserRecoverySecret(enabled, opts.PasskeyRecoveryFile, "TERM_LLM_SERVE_RECOVERY_TOKEN")
+		Recovery: func(enabled bool) ([]byte, error) {
+			return browserauth.ResolveRecoverySecret(enabled, opts.PasskeyRecoveryFile, "TERM_LLM_SERVE_RECOVERY_TOKEN")
 		},
 	})
 	if err != nil {
 		return nil, "", nil, err
 	}
-	return newWebPasskeyHandler(runtime), display, cleanup, nil
-}
-
-func newWebPasskeyHandler(runtime *hubPasskeyRuntime) *browserPasskeyHandler {
-	base := runtime.endpoint.BasePath
-	publicPath := func(p string) string { return base + p }
-	return &browserPasskeyHandler{passkey: runtime, basePath: base, web: true, publicPath: publicPath,
-		writeHubShell: writeBrowserAuthShell,
-		// OAuth callback authorization is its single-use SDK state, not a cookie.
-		bypass: func(r *http.Request) bool {
-			return r.Method == http.MethodGet && r.URL.Path == "/v1/mcp/oauth/callback"
-		},
-	}
-}
-
-func (s *browserPasskeyHandler) handleSecurityPage(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
-		w.Header().Set("Allow", "GET, HEAD")
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-	s.writeHubShell(w, r, http.StatusOK, "Security - term-llm", hubPageConfig{Page: "security", AuthMode: "passkey", BasePath: s.basePath, PasskeyAuth: true, FormAction: s.passkey.endpoint.SafeReturnPath(r.URL.Query().Get("return"))})
-}
-
-func printWebPasskeyStatus(out io.Writer, auth *browserPasskeyHandler, display string) {
-	fmt.Fprintln(out, "auth: passkey")
-	fmt.Fprintf(out, "Web UI: %s\n", auth.passkey.endpoint.URL.String())
-	if auth.passkey.store.CredentialCount() == 0 {
-		fmt.Fprintf(out, "\nFirst-passkey setup: %s\n", auth.passkey.endpoint.Origin+auth.publicPath("/auth/setup"))
-		if display != "" {
-			fmt.Fprintf(out, "Enter one-time setup code: %s\n", display)
-		}
-		fmt.Fprintln(out, "The setup code expires in 10 minutes and can create exactly one passkey.")
-	}
+	return browserauth.NewWebHandler(runtime), display, cleanup, nil
 }
 
 func validateWebPasskeyTransport(hubURL string, register bool, connect string, cors []string) error {

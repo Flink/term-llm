@@ -5,6 +5,8 @@ import (
 	"io"
 	"strings"
 	"testing"
+
+	"github.com/term-llm/term-llm/internal/app/serve/mcpweb"
 )
 
 func TestServeInvocationRequiresApprovalResolverAfterValidationAndConfig(t *testing.T) {
@@ -17,7 +19,7 @@ func TestServeInvocationRequiresApprovalResolverAfterValidationAndConfig(t *test
 				}
 				writeServeContractConfig(t, cfg)
 				opts := serveRuntimeFixtureOptions()
-				mcpOpts := MCPOptions{Tools: "read_file", Port: 8080, EditFormat: "edit_file"}
+				mcpOpts := mcpweb.ToolOptions{Tools: "read_file", Port: 8080, EditFormat: "edit_file"}
 				want := "approval resolver is required"
 				if phase == "validation" {
 					opts.Port = 0

@@ -31,7 +31,7 @@ func TestServeIsolatedSkillAtExhaustedParentBudget(t *testing.T) {
 			store := newServeRuntimeTestStore()
 			store.sessions["parent"] = &session.Session{ID: "parent", CWD: root, IsSubagent: true}
 			child := &fakeServeSkillChildRunner{}
-			srv := &serveServer{store: store, skillsSetup: setup, skillChildRunnerFactory: func(_ string, _ *serveRuntime) (runpkg.ChildRunner, error) { return child, nil }}
+			srv := &serveServer{store: store, skillsSetup: setup, serveSkillRuns: serveSkillRuns{skillChildRunnerFactory: func(_ string, _ *serveRuntime) (runpkg.ChildRunner, error) { return child, nil }}}
 			if tc.live {
 				mgr, err := tools.NewToolManager(&tools.ToolConfig{Enabled: []string{tools.SpawnAgentToolName}}, &config.Config{})
 				if err != nil {

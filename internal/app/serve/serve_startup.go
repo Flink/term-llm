@@ -10,7 +10,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/term-llm/term-llm/internal/app/serve/hubhost"
 	"github.com/term-llm/term-llm/internal/app/serve/hubnode"
+	appserver "github.com/term-llm/term-llm/internal/app/serve/server"
 	"github.com/term-llm/term-llm/internal/passkeyauth"
 	"github.com/term-llm/term-llm/internal/tools"
 )
@@ -80,7 +82,7 @@ func resolveServeStartup(flags FlagState, opts *Options) (serveStartupResolution
 	if !out.requireAuth && !isLoopbackHost(opts.Host) {
 		return out, fmt.Errorf("--auth none is only allowed on loopback hosts (got %q)", opts.Host)
 	}
-	out.token, out.tokenSource, err = resolveServeToken(opts.Token, os.Getenv("TERM_LLM_SERVE_TOKEN"), out.authMode == "bearer", restoreOrGenerateServeToken)
+	out.token, out.tokenSource, err = appserver.ResolveToken(opts.Token, os.Getenv("TERM_LLM_SERVE_TOKEN"), out.authMode == "bearer", restoreOrGenerateServeToken)
 	if err != nil {
 		return out, err
 	}
@@ -92,7 +94,7 @@ func resolveServeStartup(flags FlagState, opts *Options) (serveStartupResolution
 		return out, fmt.Errorf("invalid --hub-connect %q (use direct or reverse)", opts.HubConnect)
 	}
 	if opts.HubRegister {
-		out.hubRegistrationToken = resolveServeHubRegistrationToken(opts.HubRegistrationToken)
+		out.hubRegistrationToken = hubhost.ResolveRegistrationToken(opts.HubRegistrationToken)
 	}
 	if hubURL, hubNodeID := strings.TrimSpace(opts.HubURL), strings.TrimSpace(opts.HubNodeID); hubURL != "" && hubNodeID != "" && out.token != "" {
 		tools.ConfigureHubDelegation(hubURL, hubNodeID, out.token)

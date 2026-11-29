@@ -1,22 +1,15 @@
 package serve
 
 import (
-	"crypto/rand"
-	"encoding/base64"
 	"fmt"
 	"strings"
 
+	appserver "github.com/term-llm/term-llm/internal/app/serve/server"
 	servehttp "github.com/term-llm/term-llm/internal/serve/http"
 )
 
 // GenerateToken creates the server's 32-byte URL-safe bearer credential.
-func GenerateToken() (string, error) {
-	buf := make([]byte, 32)
-	if _, err := rand.Read(buf); err != nil {
-		return "", err
-	}
-	return base64.RawURLEncoding.EncodeToString(buf), nil
-}
+func GenerateToken() (string, error) { return appserver.GenerateToken() }
 
 // NormalizeBasePath validates and normalizes a base-path value.
 // It ensures a leading slash, strips trailing slashes, and rejects

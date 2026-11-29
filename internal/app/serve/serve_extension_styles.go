@@ -7,7 +7,9 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/term-llm/term-llm/internal/app/serve/browserauth"
 	appserver "github.com/term-llm/term-llm/internal/app/serve/server"
+	"github.com/term-llm/term-llm/internal/app/serve/uiasset"
 	"github.com/term-llm/term-llm/internal/app/serve/wire"
 	"github.com/term-llm/term-llm/internal/linkeddevices"
 )
@@ -26,7 +28,7 @@ func (s *serveServer) serveIndexHTML(w http.ResponseWriter, r *http.Request) {
 		links = s.extensions.manager.StylesheetLinks() + s.extensions.manager.IconMeta() + s.extensions.manager.ScriptMeta()
 	}
 	if links == "" || !bytes.Contains(page, []byte("</head>")) {
-		serveEmbeddedUIBytes(w, r, page, contentType, cacheControl, false)
+		uiasset.ServeBytes(w, r, page, contentType, cacheControl, false)
 		return
 	}
 	// Splice into a copy of the shared cached shell. Variants change with each
@@ -38,7 +40,7 @@ func (s *serveServer) serveIndexHTML(w http.ResponseWriter, r *http.Request) {
 // requestAuthorized reports whether r would pass s.auth.
 func (s *serveServer) requestAuthorized(r *http.Request) bool {
 	if s.browserAuth != nil {
-		p, ok := hubPrincipal(r)
+		p, ok := browserauth.Principal(r)
 		return ok && p.SessionID != ""
 	}
 	return !s.cfg.requireAuth || s.bearerTokenValid(r)

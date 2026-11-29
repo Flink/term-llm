@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/term-llm/term-llm/internal/app/serve/browserauth"
 	"github.com/term-llm/term-llm/internal/linkeddevices"
 )
 
@@ -50,7 +51,7 @@ func TestPasskeyHealthIdentityRejectsBearerButTrustsLinkedDevice(t *testing.T) {
 	server.cfg.requireAuth = true
 	server.cfg.token = "legacy-owner-token"
 	server.cfg.agentName = "agent"
-	server.browserAuth = newWebPasskeyHandler(newTestPasskeyHub(t, "/chat").passkey)
+	server.browserAuth = browserauth.NewWebHandler(newTestPasskeyHub(t, "/chat").passkey)
 
 	bearer := httptest.NewRequest(http.MethodGet, "/healthz", nil)
 	bearer.Header.Set("Authorization", "Bearer legacy-owner-token")

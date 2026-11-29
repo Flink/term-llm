@@ -82,7 +82,7 @@ func TestServeMCPOAuthCallbackURL(t *testing.T) {
 			if tt.tls {
 				r.TLS = &tls.ConnectionState{}
 			}
-			got, err := s.mcpOAuthCallbackURL(r)
+			got, err := s.mcpHTTP().OAuthCallbackURL(r)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -101,16 +101,6 @@ func TestNormalizeServePublicURL(t *testing.T) {
 		if _, err := normalizeServePublicURL(raw); err == nil {
 			t.Errorf("normalizeServePublicURL(%q) succeeded", raw)
 		}
-	}
-}
-
-func TestParseSessionMCPOAuthSuffix(t *testing.T) {
-	server, action, ok := parseSessionMCPOAuthSuffix("mcp/github/oauth/start")
-	if !ok || server != "github" || action != "start" {
-		t.Fatalf("parse = %q, %q, %v", server, action, ok)
-	}
-	if _, _, ok := parseSessionMCPOAuthSuffix("mcp/github/oauth/start/extra"); ok {
-		t.Fatal("accepted extra path segment")
 	}
 }
 
@@ -217,7 +207,7 @@ func TestServeMCPOAuthCompletionReconnectsSelectedServer(t *testing.T) {
 				r := httptest.NewRequest(http.MethodGet, "/v1/mcp/oauth/callback", nil)
 				r.URL.RawQuery = rawQuery
 				rec := httptest.NewRecorder()
-				srv.handleMCPOAuthCallback(rec, r)
+				srv.mcpHTTP().OAuthCallback(rec, r)
 				assertServeMCPOAuthCallbackHeaders(t, rec)
 				return rec
 			}

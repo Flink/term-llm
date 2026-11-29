@@ -21,10 +21,10 @@ import (
 var Registry = []string{
 	"internal/app/serve/sessionactivity.SessionActivityResponse", "internal/app/serve/sessionactivity.ActivityJobRun", "internal/app/serve/sessionactivity.ActivityJobDetail",
 	"internal/app/serve.webAuthor",
-	"internal/app/serve/wire.PathNotesStatus", "internal/app/serve/wire.PathNotesCancellation", "internal/app/serve/wire.PreparePathNotesResponse", "internal/app/serve/sessionactivity.ChildRunProjection", "internal/app/serve.webSessionEntry", "internal/app/serve.webSelectedSessionEntry", "internal/app/serve.createWebSessionRequest", "internal/app/serve.serveEvent", "internal/app/serve.serveSkillRunEvent", "internal/app/serve/jobs.RunEvent", "internal/app/serve.hubNodeView", "internal/app/serve/sessionactivity.WebSessionMetrics",
-	"internal/app/serve.serveMentionSearchRequest", "internal/app/serve.serveMentionSearchResponse",
-	"internal/app/serve.sessionShareRequest", "internal/app/serve.sessionShareResponse", "internal/app/serve.sharingCapabilitiesResponse",
-	"internal/app/serve.serveShellCreateRequest", "internal/app/serve.serveShellInputRequest", "internal/app/serve.sessionInterruptRequest", "internal/app/serve.sessionRuntimeGoalRequest",
+	"internal/app/serve/wire.PathNotesStatus", "internal/app/serve/wire.PathNotesCancellation", "internal/app/serve/wire.PreparePathNotesResponse", "internal/app/serve/sessionactivity.ChildRunProjection", "internal/app/serve.webSessionEntry", "internal/app/serve.webSelectedSessionEntry", "internal/app/serve.createWebSessionRequest", "internal/app/serve.serveEvent", "internal/app/serve.serveSkillRunEvent", "internal/app/serve/jobs.RunEvent", "internal/app/serve/hubhost.hubNodeView", "internal/app/serve/sessionactivity.WebSessionMetrics",
+	"internal/app/serve/mentionsearch.Request", "internal/app/serve/mentionsearch.Response",
+	"internal/app/serve/sharing.sessionShareRequest", "internal/app/serve/sharing.sessionShareResponse", "internal/app/serve/sharing.CapabilitiesResponse",
+	"internal/app/serve/shell.createRequest", "internal/app/serve/shell.inputRequest", "internal/app/serve.sessionInterruptRequest", "internal/app/serve.sessionRuntimeGoalRequest",
 	"internal/app/serve.sessionMessagesResponse",
 	"internal/app/serve/agentcatalog.Response",
 	"internal/app/serve.serveSessionActivity",
@@ -118,6 +118,22 @@ var bareNamePackages = map[string]bool{
 // Wire names survive Go declaration moves/renames. Add overrides only when a
 // declaration enters the registered closure; RunEvent is currently the sole jobs DTO.
 var wireNames = map[string]string{
+	"internal/app/serve/hubhost.hubNodeDiagnostic":    "HubNodeDiagnostic",
+	"internal/app/serve/hubhost.hubNodeSessionView":   "HubNodeSessionView",
+	"internal/app/serve/hubhost.hubNodeSessionsView":  "HubNodeSessionsView",
+	"internal/app/serve/hubhost.hubNodeView":          "HubNodeView",
+	"internal/app/serve/mentionsearch.Request":        "ServeMentionSearchRequest",
+	"internal/app/serve/mentionsearch.Response":       "ServeMentionSearchResponse",
+	"internal/app/serve/sharing.sessionShareRequest":  "SessionShareRequest",
+	"internal/app/serve/sharing.sessionShareResponse": "SessionShareResponse",
+	"internal/app/serve/sharing.CapabilitiesResponse": "SharingCapabilitiesResponse",
+	"internal/app/serve/shell.createRequest":          "ServeShellCreateRequest",
+	"internal/app/serve/shell.inputRequest":           "ServeShellInputRequest",
+	"internal/app/serve/mentionsearch.Item":           "ServeMentionSearchItem",
+	"internal/app/serve/mentionsearch.ModelItem":      "ServeMentionModelItem",
+	"internal/app/serve/mentionsearch.Segment":        "ServeMentionSegment",
+	"internal/app/serve/mentionsearch.Token":          "ServeMentionToken",
+
 	"internal/app/serve/agentcatalog.Entry":                      "AgentCatalogEntry",
 	"internal/app/serve/agentcatalog.Response":                   "AgentCatalogResponse",
 	"internal/app/serve/sessionactivity.ActivityJobDetail":       "ActivityJobDetail",

@@ -106,7 +106,9 @@ func TestLinkedMCPManagerRemoteInstallIsolation(t *testing.T) {
 	const payload = `{"kind":"url","url":"https://remote.example/mcp","name":"remote"}`
 	install := func(body string, manage bool, want int) {
 		t.Helper()
-		w := peerMCPRequest(srv.handleMCPServers, "POST", "/v1/mcp/servers", body, "one", manage)
+		w := peerMCPRequest(func(w http.ResponseWriter, r *http.Request) {
+			srv.mcpHTTP().Handler.Servers(w, r)
+		}, "POST", "/v1/mcp/servers", body, "one", manage)
 		if w.Code != want || strings.Contains(w.Body.String(), "secret") {
 			t.Fatalf("install response: %d %s", w.Code, w.Body)
 		}
@@ -140,7 +142,9 @@ func TestLinkedMCPManagerRemoteInstallIsolation(t *testing.T) {
 		id, name string
 		code     int
 	}{{"two", "remote", 403}, {"one", "host", 403}, {"one", "remote", 200}} {
-		w := peerMCPRequest(srv.handleMCPServerByName, "DELETE", "/v1/mcp/servers/"+tc.name, "", tc.id, true)
+		w := peerMCPRequest(func(w http.ResponseWriter, r *http.Request) {
+			srv.mcpHTTP().Handler.ServerByName(w, r)
+		}, "DELETE", "/v1/mcp/servers/"+tc.name, "", tc.id, true)
 		if w.Code != tc.code || strings.Contains(w.Body.String(), "config") {
 			t.Fatalf("remove: %d %s", w.Code, w.Body)
 		}
@@ -166,7 +170,9 @@ func TestLinkedMCPExpiredGrantUsesOnlySharedView(t *testing.T) {
 	if w := get("/v1/sessions/draft_test/mcp", srv.handleSessionByID); w.Code != 200 || !strings.Contains(w.Body.String(), `"shared"`) || strings.Contains(w.Body.String(), `"installation"`) {
 		t.Fatalf("expired selection: %d %s", w.Code, w.Body)
 	}
-	if w := get("/v1/mcp/oauth/flows/test", srv.handleMCPOAuthFlow); w.Code != 403 {
+	if w := get("/v1/mcp/oauth/flows/test", func(w http.ResponseWriter, r *http.Request) {
+		srv.mcpHTTP().OAuthFlow(w, r)
+	}); w.Code != 403 {
 		t.Fatalf("expired flow lookup: %d", w.Code)
 	}
 }

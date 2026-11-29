@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/term-llm/term-llm/internal/app/serve/hubhost"
 	"github.com/term-llm/term-llm/internal/app/uploads"
 	"github.com/term-llm/term-llm/internal/hub"
 	"github.com/term-llm/term-llm/internal/llm/core"
@@ -56,15 +57,15 @@ func TestSixLargeUploadRefsThroughReverseHub(t *testing.T) {
 	}))
 	defer backend.Close()
 	node := hub.Node{ID: "artist", Name: "Artist", Connection: "reverse", BasePath: "/chat", Token: srv.cfg.token}
-	hubServer := newHubServer(hub.NewRegistry(fakeHubResolver{nodes: []hub.Node{node}}), nil)
-	hubTS := httptest.NewServer(hubServer.handler())
+	hubServer := hubhost.NewServer(hub.NewRegistry(fakeHubResolver{nodes: []hub.Node{node}}), nil, hubhost.HandlerOptions{})
+	hubTS := httptest.NewServer(hubServer.Handler())
 	defer hubTS.Close()
 	// A nonempty Origin without Fetch Metadata exercises configured public Hub
 	// origin validation even though the connector replaces backend Host.
 	srv.cfg.hubURL = hubTS.URL
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go runHubReverseConnector(ctx, hubTS.URL, node.ID, node.Token, backend.URL, node.BasePath, backend.Client())
+	go hubhost.RunReverseConnector(ctx, hubTS.URL, node.ID, node.Token, backend.URL, node.BasePath, backend.Client())
 	waitForReverseNode(t, hubServer, node.ID)
 	base := hubTS.URL + "/node/artist"
 	const count = 6
@@ -137,7 +138,7 @@ func TestSixLargeUploadRefsThroughReverseHub(t *testing.T) {
 		return body
 	}
 	inlineBody := makeBody(inline)
-	if len(inlineBody) <= hubReverseMaxRequestBodyBytes {
+	if len(inlineBody) <= hubhost.ReverseMaxRequestBodyBytes {
 		t.Fatal("inline control is below transport limit")
 	}
 	send := func(body []byte, instance string) (int, http.Header, []byte) {

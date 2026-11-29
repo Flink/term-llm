@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/term-llm/term-llm/internal/app/serve/notification"
 	"github.com/term-llm/term-llm/internal/llm/mockprovider"
 )
 
@@ -53,7 +54,7 @@ func TestNotificationClientHandoffUsesExactDurableCursor(t *testing.T) {
 		r := notificationNativeRequest(origin, "/v1/responses", body)
 		// Actual tool continuations carry no new human destination. The durable
 		// cursor/result set alone must inherit the previously captured owner.
-		for _, header := range []string{requestNotificationVersionHeader, requestNotificationWindowHeader, requestNotificationDocumentHeader, requestNotificationSourceHeader, requestPushSubscriptionHeader} {
+		for _, header := range []string{notification.VersionHeader, notification.WindowHeader, notification.DocumentHeader, notification.SourceHeader, requestPushSubscriptionHeader} {
 			r.Header.Del(header)
 		}
 		result := httptest.NewRecorder()

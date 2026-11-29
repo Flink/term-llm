@@ -13,6 +13,7 @@ import (
 
 	webpush "github.com/SherClockHolmes/webpush-go"
 	appnotify "github.com/term-llm/term-llm/internal/app/notify"
+	servenotification "github.com/term-llm/term-llm/internal/app/serve/notification"
 	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/notification"
 	"github.com/term-llm/term-llm/internal/session"
@@ -130,7 +131,7 @@ func TestNotificationPresenceHTTPBindingAndFailClosedOrigin(t *testing.T) {
 		r := httptest.NewRequest(http.MethodPost, "/v1/push/presence", bytes.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
-		s.handleNotificationPresence(w, r)
+		s.notifications.HandlePresence(s, w, r)
 		return w
 	}
 	if w := send(p); w.Code != 200 {
@@ -142,21 +143,21 @@ func TestNotificationPresenceHTTPBindingAndFailClosedOrigin(t *testing.T) {
 		t.Fatalf("clone stole live window: %d", w.Code)
 	}
 	for _, source := range []string{"https://elsewhere.invalid/ui", "//elsewhere/ui", "/ui/../bad", "/ui/%2e%2e/bad", "/ui?x=1", "/ui#frag", "/ui%5cbad"} {
-		if validNotificationSource(source) {
+		if servenotification.ValidSource(source) {
 			t.Errorf("unsafe source accepted: %s", source)
 		}
 	}
 	r := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
 	r.Header.Set("X-Term-LLM-UI-Version", "test")
 	r.Header.Set(requestPushSubscriptionHeader, sub.ID)
-	if origin := s.notificationOrigin(r); origin.SubscriptionID != "" {
+	if origin := s.notifications.Origin(s, r, isFirstPartyUIResponseRequest(r)); origin.SubscriptionID != "" {
 		t.Fatal("legacy subscription acquired automatic authority")
 	}
-	r.Header.Set(requestNotificationVersionHeader, "2")
-	r.Header.Set(requestNotificationWindowHeader, "window_owner")
-	r.Header.Set(requestNotificationDocumentHeader, "document_owner")
-	r.Header.Set(requestNotificationSourceHeader, "/node/Studio")
-	if origin := s.notificationOrigin(r); origin.Source != "/node/Studio" || origin.WindowID != "window_owner" {
+	r.Header.Set(servenotification.VersionHeader, "2")
+	r.Header.Set(servenotification.WindowHeader, "window_owner")
+	r.Header.Set(servenotification.DocumentHeader, "document_owner")
+	r.Header.Set(servenotification.SourceHeader, "/node/Studio")
+	if origin := s.notifications.Origin(s, r, isFirstPartyUIResponseRequest(r)); origin.Source != "/node/Studio" || origin.WindowID != "window_owner" {
 		t.Fatalf("lost public owner scope: %+v", origin)
 	}
 }

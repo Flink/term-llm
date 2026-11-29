@@ -55,7 +55,7 @@ func (s *serveServer) handleChatCompletions(w http.ResponseWriter, r *http.Reque
 	if sessionID == "" {
 		sessionID = ensureSessionID(w)
 	}
-	if s.commitActiveForSession(ctx, sessionID) {
+	if s.commitFeature().ActiveForSession(ctx, sessionID) {
 		writeOpenAIError(w, http.StatusConflict, "conflict_error", "a commit workflow is active for this session or checkout")
 		return
 	}

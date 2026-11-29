@@ -263,9 +263,9 @@ func TestServeSessionSkillInvokeEnforcesPolicyAndStartsIsolatedRun(t *testing.T)
 	srv := &serveServer{
 		store:       store,
 		skillsSetup: setup,
-		skillChildRunnerFactory: func(_ string, _ *serveRuntime) (runpkg.ChildRunner, error) {
+		serveSkillRuns: serveSkillRuns{skillChildRunnerFactory: func(_ string, _ *serveRuntime) (runpkg.ChildRunner, error) {
 			return runner, nil
-		},
+		}},
 	}
 
 	invoke := func(body string) *httptest.ResponseRecorder {
@@ -755,7 +755,7 @@ func TestServeSkillRunStreamAlwaysDeliversCompletion(t *testing.T) {
 
 func TestServeSkillRunDeleteRejectsEventsSubpath(t *testing.T) {
 	run := newServeSkillRun("skill-route", "sess-route", "child-route", &skills.Activation{Skill: &skills.Skill{Name: "review"}}, func() {})
-	srv := &serveServer{skillRuns: map[string]*serveSkillRun{run.ID: run}}
+	srv := &serveServer{serveSkillRuns: serveSkillRuns{skillRuns: map[string]*serveSkillRun{run.ID: run}}}
 	req := httptest.NewRequest(http.MethodDelete, "/v1/sessions/sess-route/skill-runs/skill-route/events", nil)
 	rr := httptest.NewRecorder()
 	srv.handleSessionSkillRun(rr, req, "sess-route", "skill-runs/skill-route/events")
@@ -773,8 +773,10 @@ func TestServeSkillRunCompletedRetentionCleanup(t *testing.T) {
 	run := newServeSkillRun("skill-retained", "sess-retained", "child-retained", &skills.Activation{Skill: &skills.Skill{Name: "review"}}, func() {})
 	run.finish(runpkg.ChildRunResult{CompletedAt: time.Now()}, nil)
 	srv := &serveServer{
-		skillRuns:         map[string]*serveSkillRun{run.ID: run},
-		skillRunRetention: time.Millisecond,
+		serveSkillRuns: serveSkillRuns{
+			skillRuns:         map[string]*serveSkillRun{run.ID: run},
+			skillRunRetention: time.Millisecond,
+		},
 	}
 	srv.scheduleServeSkillRunCleanup(run)
 	waitForServeCondition(t, time.Second, func() bool {
@@ -829,9 +831,9 @@ func TestServeSkillRunCancelPreservesPartialOutputAndReplaysEvents(t *testing.T)
 	srv := &serveServer{
 		store:       store,
 		skillsSetup: setup,
-		skillChildRunnerFactory: func(_ string, _ *serveRuntime) (runpkg.ChildRunner, error) {
+		serveSkillRuns: serveSkillRuns{skillChildRunnerFactory: func(_ string, _ *serveRuntime) (runpkg.ChildRunner, error) {
 			return runner, nil
-		},
+		}},
 	}
 
 	invokeReq := httptest.NewRequest(http.MethodPost, "/v1/sessions/sess-cancel/skills/invoke", strings.NewReader(`{"name":"forked"}`))
@@ -907,9 +909,9 @@ func TestServeSkillRunsCancelAndDrainOnShutdown(t *testing.T) {
 	srv := &serveServer{
 		store:       store,
 		skillsSetup: setup,
-		skillChildRunnerFactory: func(_ string, _ *serveRuntime) (runpkg.ChildRunner, error) {
+		serveSkillRuns: serveSkillRuns{skillChildRunnerFactory: func(_ string, _ *serveRuntime) (runpkg.ChildRunner, error) {
 			return runner, nil
-		},
+		}},
 	}
 
 	req := httptest.NewRequest(http.MethodPost, "/v1/sessions/sess-stop/skills/invoke", strings.NewReader(`{"name":"forked"}`))

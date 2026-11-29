@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/term-llm/term-llm/internal/app/serve/filechanges"
 	"github.com/term-llm/term-llm/internal/app/serve/wire"
 	"github.com/term-llm/term-llm/internal/app/uploads"
 	"github.com/term-llm/term-llm/internal/llm"
@@ -83,7 +84,7 @@ func parseDiffCommentPart(raw json.RawMessage) (*core.DiffComment, error) {
 	comment.ParentID = strings.TrimSpace(comment.ParentID)
 	comment.Path = strings.TrimSpace(comment.Path)
 	var scopeOK bool
-	comment.Scope, scopeOK = normalizeFileChangeScope(comment.Scope)
+	comment.Scope, scopeOK = filechanges.NormalizeScope(comment.Scope)
 	comment.Side = strings.ToLower(strings.TrimSpace(comment.Side))
 	comment.Instruction = strings.TrimSpace(comment.Instruction)
 	if comment.ID == "" || len(comment.ID) > 200 {
@@ -96,7 +97,7 @@ func parseDiffCommentPart(raw json.RawMessage) (*core.DiffComment, error) {
 		return nil, fmt.Errorf("diff_comment.path is required and must be at most %d bytes", diffCommentMaxPathBytes)
 	}
 	if !scopeOK {
-		return nil, fmt.Errorf("diff_comment.scope must be one of %s", fileChangeScopeNames())
+		return nil, fmt.Errorf("diff_comment.scope must be one of %s", filechanges.ScopeNames())
 	}
 	if comment.Side != "old" && comment.Side != "new" {
 		return nil, fmt.Errorf("diff_comment.side must be old or new")
@@ -104,7 +105,7 @@ func parseDiffCommentPart(raw json.RawMessage) (*core.DiffComment, error) {
 	if comment.Line <= 0 {
 		return nil, fmt.Errorf("diff_comment.line must be positive")
 	}
-	_, turnScope := fileChangeScopeRunWindow(comment.Scope)
+	_, turnScope := filechanges.ScopeRunWindow(comment.Scope)
 	if turnScope && comment.FileChangeSeq <= 0 {
 		return nil, fmt.Errorf("diff_comment.file_change_seq must be positive for %s", comment.Scope)
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"testing"
 
+	servejobs "github.com/term-llm/term-llm/internal/app/serve/jobs"
 	"github.com/term-llm/term-llm/internal/llm/core"
 )
 
@@ -56,12 +57,12 @@ func TestResultCollectorsDiscardAbandonedAttempts(t *testing.T) {
 				t.Errorf("child output = %q, %v; want %q", output, err, wantText)
 			}
 
-			runner := &jobsV2LLMRunner{exec: func(_ context.Context, _ JobsV2LLMConfig, onEvent func(core.Event)) (serveJobsExecResult, error) {
+			runner := servejobs.NewLLMRunner(func(_ context.Context, _ servejobs.LLMConfig, onEvent func(core.Event)) (servejobs.LLMExecResult, error) {
 				for _, ev := range events {
 					onEvent(ev)
 				}
-				return serveJobsExecResult{}, nil
-			}}
+				return servejobs.LLMExecResult{}, nil
+			}, jobsLLMHost{})
 			job := jobsV2Job{RunnerConfig: json.RawMessage(`{"agent_name":"test","instructions":"test","cwd":"."}`)}
 			var flushed string
 			res, err := runner.Run(context.Background(), job, func(kind, message string, _ any) {

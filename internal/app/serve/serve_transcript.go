@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/term-llm/term-llm/internal/app/serve/wire"
 	"github.com/term-llm/term-llm/internal/session"
 )
 
@@ -128,9 +129,9 @@ func writeTranscriptJSON(w http.ResponseWriter, r *http.Request, rev int64, payl
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("ETag", etag)
 	w.Header().Set("X-Transcript-Rev", strconv.FormatInt(rev, 10))
-	if uiETagMatches(r.Header.Get("If-None-Match"), etag) {
+	if wire.ETagMatches(r.Header.Get("If-None-Match"), etag) {
 		w.Header().Set("Content-Type", "application/json")
-		uiAddVary(w.Header(), "Accept-Encoding")
+		wire.AddVary(w.Header(), "Accept-Encoding")
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}

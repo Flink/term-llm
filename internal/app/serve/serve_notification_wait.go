@@ -9,6 +9,8 @@ import (
 	"github.com/term-llm/term-llm/internal/tools/agentwait"
 )
 
+// withNotificationWaitObserver remains with responseRun: its observer owns
+// awaited-event mutation under run.mu, shared with the fenced finalizer below.
 func withNotificationWaitObserver(ctx context.Context, run *responseRun) context.Context {
 	return agentwait.WithObserver(ctx, func(child session.AgentRun) {
 		if child.ParentSessionID != run.sessionID || child.ParentResponseID == "" {

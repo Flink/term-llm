@@ -1,4 +1,4 @@
-// Package hub holds the Hub server implementation behind explicit options.
+// Package hub provides shared Hub configuration, authentication, protocol and dashboard helpers.
 package hub
 
 import (

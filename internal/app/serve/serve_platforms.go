@@ -169,13 +169,6 @@ func singleServeTemplatePlatform(platforms []string) string {
 	return ""
 }
 
-func authSummary(required bool) string {
-	if required {
-		return "bearer required"
-	}
-	return "disabled"
-}
-
 var validSidebarSessionCategories = map[string]bool{
 	"all":  true,
 	"chat": true,

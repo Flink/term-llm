@@ -53,24 +53,35 @@ One line per root-module package, generated from package doc comments by `make d
 - `internal/app/runtime/mcpstart` — initializes configured MCP servers with user feedback.
 - `internal/app/runtime/oncomplete` — runs configured completion hooks.
 - `internal/app/runtime/progressive` — runs the progress-tool loop with work and finalization budgets for ask and serve.
-- `internal/app/serve` — hosts `term-llm serve`: HTTP and Hub routes, the shared runner, children and live runtime.
+- `internal/app/serve` — hosts `term-llm serve`: node HTTP routes, the shared runner, children and live runtime.
 - `internal/app/serve/agentcatalog` — lists discoverable agents for the Web UI's /agents catalog.
 - `internal/app/serve/approvalprompt` — builds the shared file, shell and cell approval presentation.
 - `internal/app/serve/authorship` — handles display-only proxy identity and author directory caching.
-- `internal/app/serve/branchnotes` — owns web fork note jobs and branch context preparation helpers.
-- `internal/app/serve/hub` — holds the Hub server implementation behind explicit options.
+- `internal/app/serve/branchnotes` — owns conversation branch endpoints, web path-note jobs and branch context preparation helpers.
+- `internal/app/serve/browserauth` — owns shared browser passkey authentication and native-client handoff for Web and Hub hosts.
+- `internal/app/serve/commitops` — owns web Git commit workflows, operations and publish endpoints.
+- `internal/app/serve/filechanges` — serves session file-change history and Git diff endpoints.
+- `internal/app/serve/hub` — provides shared Hub configuration, authentication, protocol and dashboard helpers.
+- `internal/app/serve/hubhost` — hosts the Hub HTTP control plane, proxy, and reverse-node transport.
 - `internal/app/serve/hubnode` — registers a reverse Web node with its Hub and diagnoses node-to-Hub connectivity failures.
-- `internal/app/serve/jobs` — holds the serve job scheduler's persistence schema, migrations and cron math.
+- `internal/app/serve/jobs` — owns the serve jobs-v2 scheduler, runners, HTTP API, and completion notification policy.
+- `internal/app/serve/liveclient` — implements device-owned voice delegation and validates client tool declarations and results without depending on response-run internals.
+- `internal/app/serve/livecontrol` — routes realtime voice requests through ephemeral control turns and a fail-open intent classifier without depending on serve runtimes.
 - `internal/app/serve/liveprogress` — renders delegated-run events as templated voice progress notes.
-- `internal/app/serve/mcpweb` — provides owner and delegated MCP connection management for the web composer.
+- `internal/app/serve/mcpweb` — provides MCP connection management, OAuth HTTP handling, and standalone tool hosting.
+- `internal/app/serve/mentionsearch` — serves composer file and model mention search with bounded caches.
 - `internal/app/serve/modelswap` — holds the provider-independent rules for how a mid-conversation model switch attempt ends.
+- `internal/app/serve/notification` — owns notification HTTP attribution, presence, and cancellation.
 - `internal/app/serve/protocol` — encodes and parses the OSC 7770 markers that frame serve shell commands and output.
 - `internal/app/serve/servepath` — resolves filesystem paths for served media without HTTP state.
 - `internal/app/serve/server` — owns serve HTTP/platform behavior extracted from the command layer.
 - `internal/app/serve/sessionactivity` — builds bounded conversation-scoped agent and job-run read models.
 - `internal/app/serve/sessionsearch` — handles session-search HTTP validation, querying and projection.
+- `internal/app/serve/sharing` — owns point-in-time session sharing HTTP endpoints and publisher caching.
 - `internal/app/serve/shell` — manages per-session PTY shell generations for `term-llm serve`.
+- `internal/app/serve/uiasset` — serves embedded UI assets using a shared process-wide ETag and gzip cache.
 - `internal/app/serve/webagents` — resolves the Web UI's agent picker defaults and approval capabilities without constructing providers, runtimes, or MCP servers.
+- `internal/app/serve/widgetweb` — serves widget proxy and administrative HTTP endpoints.
 - `internal/app/serve/wire` — owns the shared HTTP JSON, SSE, compression, and steering projection helpers.
 - `internal/app/service` — implements `term-llm service` install and management of the per-user web and hub services.
 - `internal/app/sessions` — implements the `term-llm sessions` command family.

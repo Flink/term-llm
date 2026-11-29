@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/term-llm/term-llm/internal/app/serve/liveclient"
 	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/linkeddevices"
 	"github.com/term-llm/term-llm/internal/live"
@@ -438,7 +439,7 @@ func TestLinkedLiveClientToolAndDelegationResults(t *testing.T) {
 					t.Fatal("start did not register the page tool")
 				}
 				post("phone", "/client_tools", `{"tools":[`+string(pageToolDefinition("webmcp__device_info"))+`]}`, http.StatusOK)
-				done, err = record.beginClientToolRequest("round", "linked-tools", "resp_voice", []liveClientToolCall{{CallID: "call_phone", Name: "webmcp__device_info"}})
+				done, err = record.beginClientToolRequest("round", "linked-tools", "resp_voice", []liveclient.ToolCall{{CallID: "call_phone", Name: "webmcp__device_info"}})
 				action, answer = "/tool_calls/round/result", `{"outputs":[{"call_id":"call_phone","output":"pong"}]}`
 			} else {
 				done, err = record.beginClientDelegation("round", "linked-tools", "ping the phone")

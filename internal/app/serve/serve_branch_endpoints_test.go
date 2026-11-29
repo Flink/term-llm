@@ -42,62 +42,6 @@ func (s *webBranchSnapshotTestStore) GetBranchTree(ctx context.Context, sessionI
 	return s.Store.(session.ConversationBranchStore).GetBranchTree(ctx, sessionID)
 }
 
-func TestWebBranchTreePointsIncludeEveryVisibleUserMessage(t *testing.T) {
-	message := func(id int64, sequence int, value core.Message) session.Message {
-		result := *session.NewMessage("source", value, sequence)
-		result.ID = id
-		return result
-	}
-	messages := []session.Message{
-		message(10, 0, core.UserText("first request")),
-		message(20, 1, core.AssistantText("first answer")),
-		message(30, 2, core.ToolResultMessage("call-1", "read_file", "done", nil)),
-		message(40, 3, core.UserText("second request")),
-		message(50, 4, core.UserText("consecutive correction")),
-		message(60, 5, core.AssistantText("second answer")),
-		message(70, 6, core.UserText("third request")),
-		message(80, 7, core.UserText("hidden compaction duplicate")),
-	}
-	messages[len(messages)-1].CompactionTail = true
-
-	points := webBranchTreePoints(messages)
-	if len(points) != 4 {
-		t.Fatalf("branch points = %#v, want one for each of 4 visible user messages", points)
-	}
-	wantIDs := []int64{10, 40, 50, 70}
-	wantAnchors := []int64{0, 20, 20, 60}
-	for i, point := range points {
-		if point.MessageID != wantIDs[i] || point.AnchorMessageID != wantAnchors[i] || point.Role != string(core.RoleUser) || point.Prefill == "" {
-			t.Fatalf("branch point %d = %#v, want message %d anchored at %d", i, point, wantIDs[i], wantAnchors[i])
-		}
-	}
-}
-
-func TestActiveWebBranchSafetyAcceptsPublishedCompletedToolBoundary(t *testing.T) {
-	const responseID = "resp-moving-boundary"
-	messages := []session.Message{
-		{ID: 1, Sequence: 0, Role: core.RoleUser},
-		{ID: 2, Sequence: 1, Role: core.RoleAssistant, ResponseID: responseID},
-		{ID: 3, Sequence: 2, Role: core.RoleTool, ResponseID: responseID},
-		{ID: 4, Sequence: 3, Role: core.RoleAssistant, ResponseID: responseID},
-	}
-	published := activeWebBranchRun{responseID: responseID, anchorRowID: 3}
-	if status := activeWebBranchAnchorSafety(messages, published, 3); status != activeWebBranchAnchorSafe {
-		t.Fatalf("published tool boundary status = %v, want safe", status)
-	}
-	if status := activeWebBranchAnchorSafety(messages, published, 4); status != activeWebBranchAnchorUnstable {
-		t.Fatalf("partial row status = %v, want unstable", status)
-	}
-	messages = append(messages, session.Message{ID: 5, Sequence: 4, Role: core.RoleSystem})
-	if status := activeWebBranchAnchorSafety(messages, published, 5); status != activeWebBranchAnchorInvalid {
-		t.Fatalf("system row status = %v, want invalid", status)
-	}
-	pruned := pruneActiveWebBranchOutput(messages, responseID, 3)
-	if len(pruned) != 3 || pruned[len(pruned)-1].ID != 3 {
-		t.Fatalf("active prefix = %#v", pruned)
-	}
-}
-
 func TestWebBranchContextSnapshotLimitedOnlyWhenRowsAreOmitted(t *testing.T) {
 	ctx := context.Background()
 	store, err := session.NewStore(session.Config{Enabled: true, Path: filepath.Join(t.TempDir(), "sessions.db")})
@@ -133,11 +77,11 @@ func TestWebBranchContextSnapshotLimitedOnlyWhenRowsAreOmitted(t *testing.T) {
 	manager.setActiveRun(sourceID, responseID)
 	srv := &serveServer{store: store, responseRuns: manager}
 
-	snapshot, err := srv.loadWebBranchContextSnapshot(ctx, sourceID)
+	snapshot, err := srv.branchFeature().LoadContextSnapshot(ctx, sourceID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if snapshot.limited || len(snapshot.messages) != 2 {
+	if snapshot.Limited || len(snapshot.Messages) != 2 {
 		t.Fatalf("active snapshot without omitted rows = %#v, want full unlimited snapshot", snapshot)
 	}
 
@@ -146,11 +90,11 @@ func TestWebBranchContextSnapshotLimitedOnlyWhenRowsAreOmitted(t *testing.T) {
 	if err := store.AddMessage(ctx, sourceID, partial); err != nil {
 		t.Fatal(err)
 	}
-	snapshot, err = srv.loadWebBranchContextSnapshot(ctx, sourceID)
+	snapshot, err = srv.branchFeature().LoadContextSnapshot(ctx, sourceID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !snapshot.limited || len(snapshot.messages) != 2 || snapshot.messages[1].TextContent != "durable answer" {
+	if !snapshot.Limited || len(snapshot.Messages) != 2 || snapshot.Messages[1].TextContent != "durable answer" {
 		t.Fatalf("active snapshot with omitted row = %#v, want limited durable prefix", snapshot)
 	}
 }
@@ -185,7 +129,7 @@ func TestWebBranchContextSnapshotStopsAfterBoundedInconsistentSamples(t *testing
 	}
 	srv := &serveServer{store: wrapped, responseRuns: manager}
 
-	_, err = srv.loadWebBranchContextSnapshot(ctx, sourceID)
+	_, err = srv.branchFeature().LoadContextSnapshot(ctx, sourceID)
 	if !errors.Is(err, errWebBranchSnapshotUnstable) {
 		t.Fatalf("moving snapshot error = %v, want %v", err, errWebBranchSnapshotUnstable)
 	}
@@ -227,11 +171,11 @@ func TestWebBranchTreePointsPruneActiveResponseOutputAndUnsafeSteering(t *testin
 		run  activeWebBranchRun
 		want int64
 	}{
-		{"published anchor", activeWebBranchRun{responseID: responseID, anchorRowID: 4, startAnchorRowID: 3}, 4},
-		{"withdrawn anchor uses start anchor", activeWebBranchRun{responseID: responseID, startAnchorRowID: 3}, 3},
-		{"vanished anchor uses start anchor", activeWebBranchRun{responseID: responseID, anchorRowID: 999, startAnchorRowID: 3}, 3},
-		{"no start anchor fails closed", activeWebBranchRun{responseID: responseID}, -1},
-		{"vanished start anchor fails closed", activeWebBranchRun{responseID: responseID, startAnchorRowID: 999}, -1},
+		{"published anchor", activeWebBranchRun{ResponseID: responseID, AnchorRowID: 4, StartAnchorRowID: 3}, 4},
+		{"withdrawn anchor uses start anchor", activeWebBranchRun{ResponseID: responseID, StartAnchorRowID: 3}, 3},
+		{"vanished anchor uses start anchor", activeWebBranchRun{ResponseID: responseID, AnchorRowID: 999, StartAnchorRowID: 3}, 3},
+		{"no start anchor fails closed", activeWebBranchRun{ResponseID: responseID}, -1},
+		{"vanished start anchor fails closed", activeWebBranchRun{ResponseID: responseID, StartAnchorRowID: 999}, -1},
 		{"no active run", activeWebBranchRun{}, 0},
 	} {
 		if got := activeWebBranchAnchorRowID(fallbackMessages, tc.run); got != tc.want {

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/term-llm/term-llm/internal/app/serve/liveclient"
 	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/live"
 )
@@ -381,7 +382,7 @@ func TestLiveClientDelegationResendsWhilePending(t *testing.T) {
 		}
 	}
 
-	if outcome := record.completeClientDelegation("item_resend", "", liveClientDelegationResult{Output: "done"}); outcome != liveDelegationResultAccepted {
+	if outcome := record.completeClientDelegation("item_resend", "", liveclient.DelegationResult{Output: "done"}); outcome != liveDelegationResultAccepted {
 		t.Fatalf("result outcome = %v", outcome)
 	}
 	if err := <-done; err != nil {
@@ -409,7 +410,7 @@ func TestLiveClientDelegationFailurePathsRetireThePendingEntry(t *testing.T) {
 			t.Fatal("the pending entry survived a timeout")
 		}
 		// A device answering after the host gave up must not be absorbed silently.
-		if outcome := record.completeClientDelegation("item_timeout", "", liveClientDelegationResult{Output: "late"}); outcome != liveDelegationResultConflict {
+		if outcome := record.completeClientDelegation("item_timeout", "", liveclient.DelegationResult{Output: "late"}); outcome != liveDelegationResultConflict {
 			t.Fatalf("late result outcome = %v, want a conflict", outcome)
 		}
 	})
@@ -445,7 +446,7 @@ func TestLiveClientDelegationFailurePathsRetireThePendingEntry(t *testing.T) {
 		if pendingClientDelegation(record, "item_ended") {
 			t.Fatal("the pending entry survived shutdown")
 		}
-		if outcome := record.completeClientDelegation("item_ended", "", liveClientDelegationResult{Output: "late"}); outcome != liveDelegationResultConflict {
+		if outcome := record.completeClientDelegation("item_ended", "", liveclient.DelegationResult{Output: "late"}); outcome != liveDelegationResultConflict {
 			t.Fatalf("post-shutdown result outcome = %v, want a conflict", outcome)
 		}
 	})
@@ -465,7 +466,7 @@ func TestLiveClientDelegationStaysBoundToTheSessionItStartedIn(t *testing.T) {
 	}
 	// The in-flight request keeps the session it was published with, so a client
 	// that answers it with that id is accepted rather than refused as inconsistent.
-	if outcome := record.completeClientDelegation("item_bound", "switch-source", liveClientDelegationResult{Output: "ok"}); outcome != liveDelegationResultAccepted {
+	if outcome := record.completeClientDelegation("item_bound", "switch-source", liveclient.DelegationResult{Output: "ok"}); outcome != liveDelegationResultAccepted {
 		t.Fatalf("in-flight result outcome = %v", outcome)
 	}
 	if err := <-done; err != nil {
@@ -477,7 +478,7 @@ func TestLiveClientDelegationStaysBoundToTheSessionItStartedIn(t *testing.T) {
 	if got := requested[1].Data["session_id"]; got != "switch-target" {
 		t.Fatalf("the next request used session %v, want the new binding", got)
 	}
-	if outcome := record.completeClientDelegation("item_after", "", liveClientDelegationResult{Output: "ok"}); outcome != liveDelegationResultAccepted {
+	if outcome := record.completeClientDelegation("item_after", "", liveclient.DelegationResult{Output: "ok"}); outcome != liveDelegationResultAccepted {
 		t.Fatalf("second result outcome = %v", outcome)
 	}
 	if err := <-next; err != nil {

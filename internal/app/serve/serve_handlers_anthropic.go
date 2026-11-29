@@ -66,7 +66,7 @@ func (s *serveServer) handleAnthropicMessages(w http.ResponseWriter, r *http.Req
 	if sessionID == "" {
 		sessionID = ensureSessionID(w)
 	}
-	if s.commitActiveForSession(ctx, sessionID) {
+	if s.commitFeature().ActiveForSession(ctx, sessionID) {
 		writeAnthropicError(w, http.StatusConflict, "api_error", "a commit workflow is active for this session or checkout")
 		return
 	}

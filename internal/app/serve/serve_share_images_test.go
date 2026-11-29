@@ -71,7 +71,7 @@ func assetProviderMock() *serveSharePublisherMock {
 func TestCreateSessionShareSendsImageAssetsForResponse(t *testing.T) {
 	server, anchor := newServeShareImageFixture(t)
 	mock := assetProviderMock()
-	server.sharePublisherFactory = func() (share.Publisher, error) { return mock, nil }
+	server.sharing.PublisherFactory = func() (share.Publisher, error) { return mock, nil }
 	rr := serveShareRequest(t, server, `{"anchor_message_id":`+formatInt64(anchor)+`,"scope":"response"}`)
 	if rr.Code != 201 {
 		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
@@ -96,7 +96,7 @@ func TestCreateSessionShareSendsImageAssetsForResponse(t *testing.T) {
 func TestCreateSessionShareCanExcludeImages(t *testing.T) {
 	server, anchor := newServeShareImageFixture(t)
 	mock := assetProviderMock()
-	server.sharePublisherFactory = func() (share.Publisher, error) { return mock, nil }
+	server.sharing.PublisherFactory = func() (share.Publisher, error) { return mock, nil }
 	rr := serveShareRequest(t, server, `{"anchor_message_id":`+formatInt64(anchor)+`,"scope":"conversation","include_images":false}`)
 	if rr.Code != 201 {
 		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())
@@ -117,7 +117,7 @@ func mapKeys(values map[string]string) []string {
 func TestCreateSessionShareConversationWithoutTools(t *testing.T) {
 	server, anchor := newServeShareImageFixture(t)
 	mock := assetProviderMock()
-	server.sharePublisherFactory = func() (share.Publisher, error) { return mock, nil }
+	server.sharing.PublisherFactory = func() (share.Publisher, error) { return mock, nil }
 	rr := serveShareRequest(t, server, `{"anchor_message_id":`+formatInt64(anchor)+`,"scope":"conversation","include_tools":false}`)
 	if rr.Code != 201 {
 		t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())

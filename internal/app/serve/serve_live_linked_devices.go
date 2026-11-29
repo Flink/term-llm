@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"github.com/term-llm/term-llm/internal/app/serve/liveclient"
 	"github.com/term-llm/term-llm/internal/linkeddevices"
 )
 
@@ -11,7 +12,7 @@ import (
 // before session reservation, provider startup or any tool declarations.
 func (s *serveServer) decodeLiveStart(w http.ResponseWriter, r *http.Request) (liveStartRequest, bool) {
 	var request liveStartRequest
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, liveSDPLimitBytes+liveTextLimitBytes+liveClientToolsLimitBytes)).Decode(&request); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, liveSDPLimitBytes+liveTextLimitBytes+liveclient.ToolsLimitBytes)).Decode(&request); err != nil {
 		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "invalid request body: "+err.Error())
 		return request, false
 	}

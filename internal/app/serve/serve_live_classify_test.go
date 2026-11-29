@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/term-llm/term-llm/internal/app/serve/livecontrol"
 	"github.com/term-llm/term-llm/internal/classify"
 	"github.com/term-llm/term-llm/internal/classify/backends"
 	classifytypesafe "github.com/term-llm/term-llm/internal/classify/typesafe"
@@ -246,7 +247,7 @@ func TestLiveClassifyRouterPhaseOneActions(t *testing.T) {
 		h.server.cfgRef.Live = classifyLiveConfig()
 		classifier, cleanup := testLiveClassifier(t, liveClassifyResponse(liveclassify.IntentNewSession, 0.95, 0), 0, time.Second)
 		defer cleanup()
-		router := &serveLiveClassifyRouter{server: h.server, live: h.record, classifier: classifier}
+		router := livecontrol.NewClassifyRouter(liveControlHost{h.server, h.record}, classifier, nil)
 		result, err := router.Route(context.Background(), live.RouteRequest{Input: "start a new conversation"})
 		if err != nil || !result.Handled || !strings.Contains(result.Answer, "Started a new conversation") || h.record.boundSession() == "classify-new" {
 			t.Fatalf("result = %+v binding=%q err=%v", result, h.record.boundSession(), err)
@@ -257,11 +258,11 @@ func TestLiveClassifyRouterPhaseOneActions(t *testing.T) {
 		router, _, record, cleanup := newLiveClassifyRouterHarness(t, liveClassifyResponse(liveclassify.IntentSwitchSession, 0.93, 0))
 		defer cleanup()
 		called := 0
-		router.resolver = func() func(context.Context, string, live.RouteRequest) (liveSwitchResolverOutcome, error) {
+		router.Resolver = func() func(context.Context, string, live.RouteRequest) (livecontrol.SwitchOutcome, error) {
 			called++
-			return func(context.Context, string, live.RouteRequest) (liveSwitchResolverOutcome, error) {
+			return func(context.Context, string, live.RouteRequest) (livecontrol.SwitchOutcome, error) {
 				record.sessionID = "target"
-				return liveSwitchResolverOutcome{Kind: liveSwitchResolverSucceeded, Answer: "Switched to Target."}, nil
+				return livecontrol.SwitchOutcome{Kind: livecontrol.SwitchSucceeded, Answer: "Switched to Target."}, nil
 			}
 		}
 		result, err := router.Route(context.Background(), live.RouteRequest{Input: "switch to target"})
@@ -411,7 +412,7 @@ func TestLiveClassifyRouterSlowDecisionWriterNeverBlocksRouting(t *testing.T) {
 	}
 	router, _, _, cleanup := newLiveClassifyRouterHarness(t, liveClassifyResponse(liveclassify.IntentSteer, 0.99, 0))
 	defer cleanup()
-	router.decisions = decisions
+	router.Decisions = decisions
 	for _, input := range []string{"preserve this exact first request", "and this later request too"} {
 		started := time.Now()
 		result, routeErr := router.Route(context.Background(), live.RouteRequest{Input: input})
@@ -446,7 +447,7 @@ func TestLiveClassifyRouterDecisionInsertFailureLeavesResultUntouched(t *testing
 	_ = db.Close()
 	router, _, _, cleanup := newLiveClassifyRouterHarness(t, liveClassifyResponse(liveclassify.IntentSteer, 0.99, 0))
 	defer cleanup()
-	router.decisions = decisions
+	router.Decisions = decisions
 	const original = "return this unchanged despite the logging failure"
 	result, routeErr := router.Route(context.Background(), live.RouteRequest{Input: original})
 	if routeErr != nil || result.Handled || result.Input != original {
@@ -466,8 +467,8 @@ func TestLiveClassifyRouterLogStateFalseStoresOnlyErrorCategories(t *testing.T) 
 	)
 	cases := []struct {
 		name       string
-		classifier liveDecisionClassifier
-		resolver   func() func(context.Context, string, live.RouteRequest) (liveSwitchResolverOutcome, error)
+		classifier livecontrol.Classifier
+		resolver   func() func(context.Context, string, live.RouteRequest) (livecontrol.SwitchOutcome, error)
 		want       string
 	}{
 		{
@@ -475,26 +476,26 @@ func TestLiveClassifyRouterLogStateFalseStoresOnlyErrorCategories(t *testing.T) 
 			classifier: liveDecisionClassifierFunc(func(context.Context, liveclassify.State) (liveclassify.Decision, error) {
 				return liveclassify.Decision{}, errors.New(errorMarker)
 			}),
-			want: liveDecisionErrorProvider,
+			want: livecontrol.DecisionErrorProvider,
 		},
 		{
 			name: "invalid answer",
 			classifier: liveDecisionClassifierFunc(func(context.Context, liveclassify.State) (liveclassify.Decision, error) {
 				return liveclassify.Decision{}, fmt.Errorf("%w: %s", liveclassify.ErrInvalidAnswer, errorMarker)
 			}),
-			want: liveDecisionErrorClassifyInvalid,
+			want: livecontrol.DecisionErrorClassifyInvalid,
 		},
 		{
 			name: "resolver error",
 			classifier: liveDecisionClassifierFunc(func(context.Context, liveclassify.State) (liveclassify.Decision, error) {
 				return liveclassify.Decision{Intent: liveclassify.IntentSwitchSession, Probabilities: map[string]float64{liveclassify.IntentSwitchSession: 0.99}}, nil
 			}),
-			resolver: func() func(context.Context, string, live.RouteRequest) (liveSwitchResolverOutcome, error) {
-				return func(context.Context, string, live.RouteRequest) (liveSwitchResolverOutcome, error) {
-					return liveSwitchResolverOutcome{Kind: liveSwitchResolverError}, errors.New(errorMarker)
+			resolver: func() func(context.Context, string, live.RouteRequest) (livecontrol.SwitchOutcome, error) {
+				return func(context.Context, string, live.RouteRequest) (livecontrol.SwitchOutcome, error) {
+					return livecontrol.SwitchOutcome{Kind: livecontrol.SwitchError}, errors.New(errorMarker)
 				}
 			},
-			want: liveDecisionErrorResolver,
+			want: livecontrol.DecisionErrorResolver,
 		},
 	}
 	for _, tc := range cases {
@@ -515,10 +516,10 @@ func TestLiveClassifyRouterLogStateFalseStoresOnlyErrorCategories(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			router.decisions = decisions
-			router.classifier = tc.classifier
+			router.Decisions = decisions
+			router.Classifier = tc.classifier
 			if tc.resolver != nil {
-				router.resolver = tc.resolver
+				router.Resolver = tc.resolver
 			}
 			result, err := router.Route(context.Background(), live.RouteRequest{Input: messageMarker, TranscriptDelta: transcriptMarker})
 			if err != nil || result.Handled || result.Input != messageMarker {
@@ -556,13 +557,13 @@ func TestLiveClassifyRouterLengthSkipAvoidsSessionStore(t *testing.T) {
 	counting := &countingLiveStateStore{Store: srv.store}
 	srv.store = counting
 	rows := &recordingDecisionLog{}
-	router.decisions = rows
+	router.Decisions = rows
 	called := false
-	router.classifier = liveDecisionClassifierFunc(func(context.Context, liveclassify.State) (liveclassify.Decision, error) {
+	router.Classifier = liveDecisionClassifierFunc(func(context.Context, liveclassify.State) (liveclassify.Decision, error) {
 		called = true
 		return liveclassify.Decision{}, nil
 	})
-	words := make([]string, liveClassifyMaxWords+1)
+	words := make([]string, livecontrol.ClassifyMaxWords+1)
 	for i := range words {
 		words[i] = "word"
 	}
@@ -596,7 +597,7 @@ func TestLiveClassifyRouterLogsDecisionsAndHonoursLogState(t *testing.T) {
 	router, srv, _, cleanup := newLiveClassifyRouterHarness(t, liveClassifyResponse(liveclassify.IntentSteer, 0.99, 0))
 	defer cleanup()
 	logRows := &recordingDecisionLog{}
-	router.decisions = logRows
+	router.Decisions = logRows
 	result, err := router.Route(context.Background(), live.RouteRequest{Input: "fix the parser"})
 	if err != nil || result.Handled || result.Input != "fix the parser" {
 		t.Fatalf("result=%+v err=%v", result, err)
@@ -626,11 +627,11 @@ func TestLiveClassifyRouterMixedNavigationFailsOpenWholeRequest(t *testing.T) {
 	}
 }
 
-func newLiveClassifyRouterHarness(t *testing.T, body string) (*serveLiveClassifyRouter, *serveServer, *liveSession, func()) {
+func newLiveClassifyRouterHarness(t *testing.T, body string) (*livecontrol.ClassifyRouter, *serveServer, *liveSession, func()) {
 	return newLiveClassifyRouterHarnessWithDelay(t, body, 0, time.Second)
 }
 
-func newLiveClassifyRouterHarnessWithDelay(t *testing.T, body string, delay, timeout time.Duration) (*serveLiveClassifyRouter, *serveServer, *liveSession, func()) {
+func newLiveClassifyRouterHarnessWithDelay(t *testing.T, body string, delay, timeout time.Duration) (*livecontrol.ClassifyRouter, *serveServer, *liveSession, func()) {
 	t.Helper()
 	if timeout == 0 {
 		timeout = time.Second
@@ -645,7 +646,7 @@ func newLiveClassifyRouterHarnessWithDelay(t *testing.T, body string, delay, tim
 	if err := srv.registerLiveSession(record); err != nil {
 		t.Fatal(err)
 	}
-	return &serveLiveClassifyRouter{server: srv, live: record, classifier: classifier}, srv, record, closeHTTP
+	return livecontrol.NewClassifyRouter(liveControlHost{srv, record}, classifier, nil), srv, record, closeHTTP
 }
 
 func classifyLiveConfig() config.LiveConfig {

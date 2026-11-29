@@ -2,11 +2,7 @@ package serve
 
 import (
 	"context"
-	"encoding/json"
-	"fmt"
-	"html"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -15,34 +11,7 @@ import (
 	"github.com/term-llm/term-llm/internal/linkeddevices"
 	"github.com/term-llm/term-llm/internal/mcp"
 	mcpoauth "github.com/term-llm/term-llm/internal/mcp/oauth"
-	"github.com/term-llm/term-llm/internal/terminaltext"
 )
-
-type serveMCPOAuthStartRequest struct {
-	Force bool `json:"force"`
-}
-
-type serveMCPOAuthCancelRequest struct {
-	FlowID string `json:"flow_id"`
-}
-
-func parseSessionMCPOAuthSuffix(suffix string) (server, action string, ok bool) {
-	parts := strings.Split(suffix, "/")
-	if len(parts) < 3 || parts[0] != "mcp" || parts[1] == "" || parts[2] != "oauth" {
-		return "", "", false
-	}
-	decoded, err := url.PathUnescape(parts[1])
-	if err != nil || decoded == "" || strings.Contains(decoded, "/") {
-		return "", "", false
-	}
-	if len(parts) == 3 {
-		return decoded, "logout", true
-	}
-	if len(parts) == 4 && (parts[3] == "start" || parts[3] == "cancel") {
-		return decoded, parts[3], true
-	}
-	return "", "", false
-}
 
 func (s *serveServer) handleSessionMCPOAuth(w http.ResponseWriter, r *http.Request, sessionID, serverName, action string) {
 	peer, linked := linkeddevices.DeviceFromRequest(r)
@@ -108,68 +77,8 @@ func (s *serveServer) handleSessionMCPOAuth(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	switch action {
-	case "start":
-		var req serveMCPOAuthStartRequest
-		if r.Body != nil && r.ContentLength != 0 {
-			if err := decodeJSONBody(r, &req); err != nil {
-				writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
-				return
-			}
-		}
-		redirectURL, err := s.mcpOAuthCallbackURL(r)
-		if err != nil {
-			writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
-			return
-		}
-		startCtx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
-		defer cancel()
-		flow, err := rt.mcpManager.StartOAuth(startCtx, serverName, mcp.OAuthStartOptions{
-			GrantLifetime: peer.MCPGrantLifetime, RedirectURL: redirectURL, Force: req.Force, SkipReconnect: true,
-		})
-		if err != nil {
-			if linked {
-				writeOpenAIError(w, 502, "oauth_error", "account connection failed")
-				return
-			}
-			writeOpenAIError(w, http.StatusBadGateway, "oauth_error", safeServeOAuthError(err))
-			return
-		}
-		lifetime := context.Background()
-		if linked {
-			lifetime = peer.MCPGrantLifetime
-		}
-		go s.publishMCPOAuthCompletion(lifetime, sessionID, serverName, flow.ID, rt.mcpManager)
-		if linked {
-			mcpweb.WriteFlow(w, 202, flow)
-			return
-		}
-		writeJSON(w, http.StatusAccepted, flow)
-	case "cancel":
-		var req serveMCPOAuthCancelRequest
-		if err := decodeJSONBody(r, &req); err != nil {
-			writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
-			return
-		}
-		if req.FlowID == "" {
-			writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "flow_id is required")
-			return
-		}
-		if err := rt.mcpManager.CancelOAuth(serverName, req.FlowID); err != nil {
-			writeOpenAIError(w, http.StatusConflict, "oauth_error", safeServeOAuthError(err))
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]bool{"canceled": true})
-	case "logout":
-		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-		defer cancel()
-		if err := rt.mcpManager.LogoutOAuth(ctx, serverName, false); err != nil {
-			writeOpenAIError(w, http.StatusBadGateway, "oauth_error", safeServeOAuthError(err))
-			return
-		}
-		s.publishEvent(serveEventInput{Type: serveEventSessionRuntimeChanged, SessionID: sessionID, Reason: "mcp_oauth"})
-		writeJSON(w, http.StatusOK, map[string]bool{"signed_out": true})
-	}
+	h := s.mcpHTTP()
+	h.SessionOAuth(w, r, sessionID, serverName, action, rt.mcpManager)
 }
 
 func (s *serveServer) publishMCPOAuthCompletion(lifetime context.Context, sessionID, serverName, flowID string, manager *mcp.Manager) {
@@ -207,91 +116,6 @@ func containsMCPServer(names []string, target string) bool {
 	return false
 }
 
-func (s *serveServer) handleMCPOAuthFlow(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		w.Header().Set("Allow", "GET")
-		writeOpenAIError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method not allowed")
-		return
-	}
-	id := strings.TrimPrefix(r.URL.Path, "/v1/mcp/oauth/flows/")
-	if id == "" || strings.Contains(id, "/") {
-		http.NotFound(w, r)
-		return
-	}
-	if peer, linked := linkeddevices.DeviceFromRequest(r); linked {
-		w.Header().Set("Cache-Control", "no-store")
-		if peer.MCPInstaller() == "" {
-			writeOpenAIError(w, 403, "permission_error", "not permitted")
-			return
-		}
-		flow, ok := mcpoauth.ForInstaller(peer.DeviceID).Flow(id)
-		if !ok {
-			http.NotFound(w, r)
-			return
-		}
-		mcpweb.WriteFlow(w, 200, flow)
-		return
-	}
-	flow, ok := mcpoauth.OwnerFlowCoordinator(id).Flow(id)
-	if !ok {
-		writeOpenAIError(w, http.StatusNotFound, "not_found_error", "OAuth flow was not found")
-		return
-	}
-	writeJSON(w, http.StatusOK, flow)
-}
-
-func (s *serveServer) handleMCPOAuthCallback(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Referrer-Policy", "no-referrer")
-	if r.Method != http.MethodGet {
-		w.Header().Set("Allow", "GET")
-		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-	query, err := mcpweb.ParseOAuthCallbackQuery(r.URL.RawQuery)
-	if err != nil {
-		http.Error(w, "This authorization callback is invalid, expired, or was already used.", http.StatusBadRequest)
-		return
-	}
-	flowID, accepted := mcpoauth.CompletePublicCallback(query.Get("state"), query.Get("code"), query.Get("iss"), query.Get("error"))
-	if !accepted {
-		http.Error(w, "This authorization callback is invalid, expired, or was already used.", http.StatusBadRequest)
-		return
-	}
-	ok := query.Get("code") != ""
-	flowJSON, _ := json.Marshal(flowID)
-	okJSON, _ := json.Marshal(ok)
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'")
-	heading := "Connected"
-	detail := "You can close this window."
-	if !ok {
-		heading, detail = "Authorization not completed", "Return to term-llm and try again."
-	}
-	fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><title>%s</title><style>body{font:16px system-ui;margin:3rem;max-width:38rem}h1{font-size:1.5rem}</style><h1>%s</h1><p>%s</p><script>if(window.opener){window.opener.postMessage({type:"term-llm-mcp-oauth",flow_id:%s,ok:%s},window.location.origin)}</script>`, html.EscapeString(heading), html.EscapeString(heading), html.EscapeString(detail), flowJSON, okJSON)
-}
-
-func (s *serveServer) mcpOAuthCallbackURL(r *http.Request) (string, error) {
-	if s.cfg.publicURL != "" {
-		return strings.TrimRight(s.cfg.publicURL, "/") + mcpweb.OAuthCallbackPath, nil
-	}
-	if r.Host == "" {
-		return "", fmt.Errorf("request host is missing; configure serve --public-url")
-	}
-	scheme := "http"
-	if r.TLS != nil {
-		scheme = "https"
-	}
-	return scheme + "://" + r.Host + s.cfg.basePath + mcpweb.OAuthCallbackPath, nil
-}
-
-func safeServeOAuthError(err error) string {
-	if err == nil {
-		return ""
-	}
-	text := terminaltext.SanitizeSingleLine(err.Error())
-	if len(text) > 300 {
-		text = text[:300] + "…"
-	}
-	return text
+func (s *serveServer) mcpOAuthSignedOut(sessionID string) {
+	s.publishEvent(serveEventInput{Type: serveEventSessionRuntimeChanged, SessionID: sessionID, Reason: "mcp_oauth"})
 }

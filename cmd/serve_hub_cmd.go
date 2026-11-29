@@ -2,8 +2,8 @@ package cmd
 
 import (
 	"github.com/spf13/cobra"
-	appserve "github.com/term-llm/term-llm/internal/app/serve"
 	apphub "github.com/term-llm/term-llm/internal/app/serve/hub"
+	"github.com/term-llm/term-llm/internal/app/serve/hubhost"
 )
 
 var serveHubFlags apphub.Options
@@ -54,7 +54,7 @@ development.`,
 }
 
 func runServeHub(cmd *cobra.Command, args []string) error {
-	return appserve.RunHub(cmd.Context(), serveHubFlags, apphub.Invocation{Flags: apphub.FlagState{BasePath: cmd.Flags().Changed("base-path")}, Stdout: cmd.OutOrStdout(), Stderr: cmd.ErrOrStderr()})
+	return hubhost.Run(cmd.Context(), serveHubFlags, apphub.Invocation{Flags: apphub.FlagState{BasePath: cmd.Flags().Changed("base-path")}, Stdout: cmd.OutOrStdout(), Stderr: cmd.ErrOrStderr()})
 }
 
 func init() {

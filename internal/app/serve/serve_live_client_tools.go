@@ -7,12 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/term-llm/term-llm/internal/app/serve/liveclient"
 	"github.com/term-llm/term-llm/internal/app/serve/liveprogress"
 	"github.com/term-llm/term-llm/internal/live"
 	"github.com/term-llm/term-llm/internal/llm/core"
@@ -33,10 +33,6 @@ import (
 // live context, steering, progress notes, and spoken answer.
 
 const (
-	// liveClientToolsLimitBytes bounds one declared tool set. It is forwarded to
-	// the model with every delegated turn, like a chat turn's own tools.
-	liveClientToolsLimitBytes = 512 << 10
-	liveClientToolsMax        = 128
 	// liveClientToolResultLimitBytes bounds one round of page tool outputs. The
 	// web UI caps each output at 100k characters, and a round can answer many
 	// parallel calls, which a typed turn could send in one /v1/responses body.
@@ -53,78 +49,9 @@ const (
 	liveClientToolRequestHistoryLimit = 64
 )
 
-// liveClientToolNamePattern is the function name alphabet providers accept.
-var liveClientToolNamePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
-
 // errLivePageToolsSuperseded reports page tool results that arrived after
 // another turn took the conversation: the calls they answer were already dropped.
 var errLivePageToolsSuperseded = errors.New("the conversation moved on before the device tools finished, so their results were not used")
-
-// liveStartClientTools validates the page tools a start request declares. They
-// exist for the host to offer and the client to run, so a client-mode call, whose
-// delegations never become host turns, has nowhere to use them.
-func liveStartClientTools(mode string, raw []json.RawMessage) ([]json.RawMessage, error) {
-	if len(raw) == 0 {
-		return nil, nil
-	}
-	if mode == liveDelegationModeClient {
-		return nil, errors.New(`client_tools is only accepted with "delegation_mode":"server"`)
-	}
-	return liveClientToolDefinitions(raw)
-}
-
-// liveClientToolDefinitions validates one declared page tool set: Responses
-// function definitions with provider-safe, unique names. Definitions are kept
-// verbatim, because the host forwards them exactly as a chat turn's own tools
-// are forwarded.
-func liveClientToolDefinitions(raw []json.RawMessage) ([]json.RawMessage, error) {
-	if len(raw) > liveClientToolsMax {
-		return nil, fmt.Errorf("client_tools may declare at most %d tools", liveClientToolsMax)
-	}
-	size := 0
-	seen := make(map[string]bool, len(raw))
-	for _, item := range raw {
-		if size += len(item); size > liveClientToolsLimitBytes {
-			return nil, fmt.Errorf("client_tools must be at most %d bytes", liveClientToolsLimitBytes)
-		}
-		name, err := liveClientToolDefinitionName(item)
-		if err != nil {
-			return nil, err
-		}
-		if seen[name] {
-			return nil, fmt.Errorf("client_tools declares %q more than once", name)
-		}
-		seen[name] = true
-	}
-	return raw, nil
-}
-
-// liveClientToolDefinitionName returns the function name one declared tool offers.
-func liveClientToolDefinitionName(item json.RawMessage) (string, error) {
-	var generic map[string]json.RawMessage
-	if err := json.Unmarshal(item, &generic); err != nil || generic == nil {
-		return "", errors.New("client_tools entries must be function tool objects")
-	}
-	if strings.ToLower(strings.TrimSpace(jsonString(generic["type"]))) != "function" {
-		return "", errors.New(`client_tools entries must have "type":"function"`)
-	}
-	spec, ok := parseRequestedFunctionTool(generic)
-	if !ok || !liveClientToolNamePattern.MatchString(spec.Name) {
-		return "", errors.New("client_tools names must be 1-64 letters, digits, underscores, or hyphens")
-	}
-	return spec.Name, nil
-}
-
-// liveClientToolNames returns the function names a validated tool set offers.
-func liveClientToolNames(tools []json.RawMessage) map[string]bool {
-	names := make(map[string]bool, len(tools))
-	for _, item := range tools {
-		if name, err := liveClientToolDefinitionName(item); err == nil {
-			names[name] = true
-		}
-	}
-	return names
-}
 
 // setClientTools replaces the page tools declared for this call.
 func (l *liveSession) setClientTools(tools []json.RawMessage) error {
@@ -147,28 +74,6 @@ func (l *liveSession) declaredClientTools() []json.RawMessage {
 	return slices.Clone(l.clientTools)
 }
 
-// liveClientToolCall is one page tool call a delegated run stopped on, as the
-// client receives it.
-type liveClientToolCall struct {
-	CallID    string `json:"call_id"`
-	Name      string `json:"name"`
-	Arguments string `json:"arguments"`
-}
-
-// liveClientToolResult is the client's answer to one round: an output for every
-// call, in call order, or the reason it produced none.
-type liveClientToolResult struct {
-	Outputs []string
-	Error   string
-}
-
-// digest identifies a result for replay comparison, so an answered round keeps
-// 32 bytes rather than every output it carried. Each field is length-prefixed,
-// so no two different results share a digest input.
-func (r liveClientToolResult) digest() [sha256.Size]byte {
-	return core.ClientToolResultDigest(r.Error, r.Outputs)
-}
-
 // liveClientToolRequest is one round of page tool calls published to the client.
 // Like liveClientDelegation it outlives its waiter, so a result the client
 // retries is told "duplicate" rather than "unknown". Every field is read and
@@ -179,11 +84,11 @@ type liveClientToolRequest struct {
 	sessionID  string
 	responseID string
 	deadline   time.Time
-	calls      []liveClientToolCall
+	calls      []liveclient.ToolCall
 	done       chan struct{}
 	// result is the accepted answer until its waiter takes it; digest keeps
 	// identifying that answer afterwards, for replays.
-	result    *liveClientToolResult
+	result    *liveclient.ToolResult
 	digest    *[sha256.Size]byte
 	abandoned bool
 }
@@ -201,11 +106,11 @@ func (e *liveClientToolRequest) abandonLocked() {
 // beginClientToolRequest registers one round of calls and publishes it. The round
 // names the session of the delegation that made it even if the call has since
 // moved: the turn it continues stays in the session it started in.
-func (l *liveSession) beginClientToolRequest(requestID, sessionID, responseID string, calls []liveClientToolCall, deadline ...time.Time) (<-chan struct{}, error) {
+func (l *liveSession) beginClientToolRequest(requestID, sessionID, responseID string, calls []liveclient.ToolCall, deadline ...time.Time) (<-chan struct{}, error) {
 	return l.beginClientToolRequestForContext(context.Background(), requestID, sessionID, responseID, calls, deadline...)
 }
 
-func (l *liveSession) beginClientToolRequestForContext(ctx context.Context, requestID, sessionID, responseID string, calls []liveClientToolCall, deadline ...time.Time) (<-chan struct{}, error) {
+func (l *liveSession) beginClientToolRequestForContext(ctx context.Context, requestID, sessionID, responseID string, calls []liveclient.ToolCall, deadline ...time.Time) (<-chan struct{}, error) {
 	expires := time.Now().Add(liveClientDelegationTimeout)
 	if len(deadline) > 0 {
 		expires = deadline[0]
@@ -268,7 +173,7 @@ func (l *liveSession) resendClientToolRequest(requestID string) {
 
 // clientToolRequestCalls returns the calls a round asked for, which its result
 // must answer.
-func (l *liveSession) clientToolRequestCalls(requestID string) ([]liveClientToolCall, bool) {
+func (l *liveSession) clientToolRequestCalls(requestID string) ([]liveclient.ToolCall, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	entry := l.clientToolRequestLocked(requestID)
@@ -281,8 +186,8 @@ func (l *liveSession) clientToolRequestCalls(requestID string) ([]liveClientTool
 // completeClientToolRequest resolves one posted result. As for delegations, the
 // first writer wins, and the decision and the hand-off share one critical
 // section; only the digest is computed outside it.
-func (l *liveSession) completeClientToolRequest(requestID string, result liveClientToolResult) liveDelegationResultOutcome {
-	digest := result.digest()
+func (l *liveSession) completeClientToolRequest(requestID string, result liveclient.ToolResult) liveDelegationResultOutcome {
+	digest := result.Digest()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	entry := l.clientToolRequestLocked(requestID)
@@ -313,7 +218,7 @@ func (l *liveSession) completeClientToolRequest(requestID string, result liveCli
 // finishClientToolRequest retires the waiter for requestID and reports how the
 // round resolved, handing over the accepted result. The entry and the result's
 // digest stay for idempotent replay.
-func (l *liveSession) finishClientToolRequest(requestID string) (*liveClientToolResult, bool) {
+func (l *liveSession) finishClientToolRequest(requestID string) (*liveclient.ToolResult, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	entry := l.clientToolRequestLocked(requestID)
@@ -359,10 +264,10 @@ func (s *serveServer) handleLiveClientTools(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var request liveClientToolsRequest
-	if !decodeLiveClientBody(w, r, liveClientToolsLimitBytes+liveTextLimitBytes, "the declared tools are too large", &request) {
+	if !liveclient.DecodeBody(w, r, liveclient.ToolsLimitBytes+liveTextLimitBytes, "the declared tools are too large", &request) {
 		return
 	}
-	tools, err := liveClientToolDefinitions(request.Tools)
+	tools, err := liveclient.ToolDefinitions(request.Tools)
 	if err != nil {
 		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
@@ -372,18 +277,6 @@ func (s *serveServer) handleLiveClientTools(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "tools": len(tools)})
-}
-
-// liveToolCallsResultRequest is one round of page tool results from the client:
-// an output for every requested call, or the reason there are none.
-type liveToolCallsResultRequest struct {
-	Outputs []liveToolCallOutput `json:"outputs"`
-	Error   string               `json:"error"`
-}
-
-type liveToolCallOutput struct {
-	CallID string  `json:"call_id"`
-	Output *string `json:"output"`
 }
 
 // handleLiveToolCallsResult accepts the client's results for one round of page
@@ -407,11 +300,11 @@ func (s *serveServer) handleLiveToolCallsResult(w http.ResponseWriter, r *http.R
 		writeOpenAIError(w, http.StatusNotFound, "invalid_request_error", "live tool call request not found")
 		return
 	}
-	var request liveToolCallsResultRequest
-	if !decodeLiveClientBody(w, r, liveClientToolResultLimitBytes, "the tool results are too large", &request) {
+	var request liveclient.ToolResultRequest
+	if !liveclient.DecodeBody(w, r, liveClientToolResultLimitBytes, "the tool results are too large", &request) {
 		return
 	}
-	result, err := liveClientToolResultFor(request, calls)
+	result, err := liveclient.ValidateToolResult(request, calls)
 	if err != nil {
 		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
@@ -428,61 +321,6 @@ func (s *serveServer) handleLiveToolCallsResult(w http.ResponseWriter, r *http.R
 	}
 }
 
-// decodeLiveClientBody decodes one bounded JSON body, answering 413 or 400
-// itself, and reports whether the caller may continue.
-func decodeLiveClientBody(w http.ResponseWriter, r *http.Request, limit int64, tooLarge string, into any) bool {
-	err := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit)).Decode(into)
-	if err == nil {
-		return true
-	}
-	var overflow *http.MaxBytesError
-	if errors.As(err, &overflow) {
-		writeOpenAIError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", tooLarge)
-		return false
-	}
-	writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "invalid request body: "+err.Error())
-	return false
-}
-
-// liveClientToolResultFor validates one round's result against the calls it
-// answers. Outputs are kept verbatim — a tool's output is data, and an empty one
-// is a legitimate answer — and aligned to call order, so a replay that lists
-// them in another order is still the same answer.
-func liveClientToolResultFor(request liveToolCallsResultRequest, calls []liveClientToolCall) (liveClientToolResult, error) {
-	failure := strings.TrimSpace(request.Error)
-	switch {
-	case failure != "" && len(request.Outputs) > 0, failure == "" && len(request.Outputs) == 0:
-		return liveClientToolResult{}, errors.New("provide exactly one of outputs or error")
-	case failure != "":
-		// Published verbatim as the delegation's failure text, so it is capped
-		// like a delegation result's error.
-		if len(failure) > liveDelegationFailureLimitBytes {
-			failure = strings.ToValidUTF8(failure[:liveDelegationFailureLimitBytes], "") + "…"
-		}
-		return liveClientToolResult{Error: failure}, nil
-	}
-	byID := make(map[string]string, len(request.Outputs))
-	for _, output := range request.Outputs {
-		id := strings.TrimSpace(output.CallID)
-		if _, duplicate := byID[id]; duplicate || id == "" || output.Output == nil {
-			return liveClientToolResult{}, errors.New("each output needs a distinct call_id and an output")
-		}
-		byID[id] = *output.Output
-	}
-	if len(byID) != len(calls) {
-		return liveClientToolResult{}, errors.New("outputs must answer exactly the requested calls")
-	}
-	outputs := make([]string, len(calls))
-	for i, call := range calls {
-		output, ok := byID[call.CallID]
-		if !ok {
-			return liveClientToolResult{}, errors.New("outputs must answer exactly the requested calls")
-		}
-		outputs[i] = output
-	}
-	return liveClientToolResult{Outputs: outputs}, nil
-}
-
 // pageTools returns the page tools the call's client declared, if any.
 func (d *serveLiveDelegator) pageTools() []json.RawMessage {
 	if d.live == nil {
@@ -497,7 +335,7 @@ func (d *serveLiveDelegator) pageTools() []json.RawMessage {
 // hears one account of the work instead of a restart per run.
 func (d *serveLiveDelegator) streamDelegation(ctx context.Context, sessionID string, run *responseRun, tools []json.RawMessage, emit func(live.DelegationChunk)) error {
 	progress := liveprogress.New(emit, time.Now)
-	names := liveClientToolNames(tools)
+	names := liveclient.ToolNames(tools)
 	for round := 0; ; round++ {
 		if err := d.streamRunProgress(ctx, run, emit, progress); err != nil {
 			return err
@@ -522,14 +360,14 @@ func (d *serveLiveDelegator) streamDelegation(ctx context.Context, sessionID str
 // pendingPageToolCalls returns the declared page tool calls a completed run
 // stopped on, in call order. Any other passthrough call is left unanswered, as
 // the web UI leaves it, and the next turn drops it.
-func pendingPageToolCalls(run *responseRun, names map[string]bool) []liveClientToolCall {
+func pendingPageToolCalls(run *responseRun, names map[string]bool) []liveclient.ToolCall {
 	if len(names) == 0 {
 		return nil
 	}
 	run.mu.Lock()
 	pending := run.pendingClientCalls
 	run.mu.Unlock()
-	var calls []liveClientToolCall
+	var calls []liveclient.ToolCall
 	for _, call := range pending {
 		id, name := strings.TrimSpace(stringValue(call["call_id"])), stringValue(call["name"])
 		if id == "" || !names[name] {
@@ -539,7 +377,7 @@ func pendingPageToolCalls(run *responseRun, names map[string]bool) []liveClientT
 		if strings.TrimSpace(arguments) == "" {
 			arguments = "{}"
 		}
-		calls = append(calls, liveClientToolCall{CallID: id, Name: name, Arguments: arguments})
+		calls = append(calls, liveclient.ToolCall{CallID: id, Name: name, Arguments: arguments})
 	}
 	return calls
 }
@@ -547,7 +385,7 @@ func pendingPageToolCalls(run *responseRun, names map[string]bool) []liveClientT
 // runPageTools has the client run one round of page tool calls and returns the
 // tool results that continue the turn. Progress shows the round as tools
 // running on the user's device, so a slow device reads as work, not silence.
-func (d *serveLiveDelegator) runPageTools(ctx context.Context, sessionID string, run *responseRun, calls []liveClientToolCall, progress *liveprogress.Progress) ([]core.Message, error) {
+func (d *serveLiveDelegator) runPageTools(ctx context.Context, sessionID string, run *responseRun, calls []liveclient.ToolCall, progress *liveprogress.Progress) ([]core.Message, error) {
 	var started time.Time
 	published := func() {
 		started = time.Now()
@@ -575,7 +413,7 @@ func (d *serveLiveDelegator) runPageTools(ctx context.Context, sessionID string,
 // client's outputs, one per call in call order. progress may be nil when the
 // run's own event stream already reports the round; published, if set, runs
 // once the round has been published.
-func (d *serveLiveDelegator) pageToolRound(ctx context.Context, sessionID, responseID string, calls []liveClientToolCall, progress *liveprogress.Progress, published func()) ([]string, error) {
+func (d *serveLiveDelegator) pageToolRound(ctx context.Context, sessionID, responseID string, calls []liveclient.ToolCall, progress *liveprogress.Progress, published func()) ([]string, error) {
 	if d.live == nil {
 		return nil, errors.New("the live call is unavailable")
 	}
@@ -682,7 +520,7 @@ func (r inlinePageToolRun) ResponseClientToolsDone() {
 // when no page tools are declared. The state it shares — the round gate and the
 // call budget — spans every resume of the run.
 func (d *serveLiveDelegator) inlinePageToolRunner(runtime *serveRuntime, sessionID string, tools []json.RawMessage) func(responseID string) core.ClientToolRunner {
-	names := liveClientToolNames(tools)
+	names := liveclient.ToolNames(tools)
 	if len(names) == 0 {
 		return nil
 	}
@@ -734,7 +572,7 @@ func (r inlinePageToolRun) RunClientTool(ctx context.Context, call core.ToolCall
 	if strings.TrimSpace(arguments) == "" {
 		arguments = "{}"
 	}
-	calls := []liveClientToolCall{{CallID: call.ID, Name: call.Name, Arguments: arguments}}
+	calls := []liveclient.ToolCall{{CallID: call.ID, Name: call.Name, Arguments: arguments}}
 	outputs, err := r.d.pageToolRound(ctx, r.sessionID, r.responseID, calls, nil, nil)
 	if err != nil {
 		return core.ToolOutput{}, err
@@ -744,7 +582,7 @@ func (r inlinePageToolRun) RunClientTool(ctx context.Context, call core.ToolCall
 
 // observePageTools feeds progress the tool events a round would have had if the
 // engine had run it, so status notes name the tools the device is running.
-func observePageTools(progress *liveprogress.Progress, event string, calls []liveClientToolCall, fields map[string]any) {
+func observePageTools(progress *liveprogress.Progress, event string, calls []liveclient.ToolCall, fields map[string]any) {
 	for _, call := range calls {
 		payload := map[string]any{"call_id": call.CallID, "tool_name": call.Name, "tool_info": "on the user's device"}
 		for key, value := range fields {

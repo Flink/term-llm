@@ -2,13 +2,17 @@ package serve
 
 import (
 	"context"
-	"github.com/term-llm/term-llm/internal/app/reload"
-	"github.com/term-llm/term-llm/internal/process"
-	"github.com/term-llm/term-llm/internal/tools"
 	"os"
 	"os/exec"
 	"reflect"
 	"testing"
+
+	"github.com/term-llm/term-llm/internal/app/reload"
+	apphub "github.com/term-llm/term-llm/internal/app/serve/hub"
+	"github.com/term-llm/term-llm/internal/app/serve/hubhost"
+	appserver "github.com/term-llm/term-llm/internal/app/serve/server"
+	"github.com/term-llm/term-llm/internal/process"
+	"github.com/term-llm/term-llm/internal/tools"
 )
 
 func TestServeReloadTokenIsPrivateToSuccessor(t *testing.T) {
@@ -67,7 +71,7 @@ func TestServeReloadTokenPreservesExplicitAuthSettings(t *testing.T) {
 		{"no bearer auth", "", "", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			token, _, err := resolveServeToken(tc.flag, tc.env, tc.auth, generate)
+			token, _, err := appserver.ResolveToken(tc.flag, tc.env, tc.auth, generate)
 			if err != nil || token != tc.want {
 				t.Fatal("wrong auth precedence", err)
 			}
@@ -82,10 +86,10 @@ func TestServeReloadTokenPreservesExplicitAuthSettings(t *testing.T) {
 func TestReloadHostProviderOrder(t *testing.T) {
 	const probe = "TERM_LLM_TEST_RELOAD_HOST_ORDER"
 	if os.Getenv(probe) != "" {
-		if got := resolveServeHubRegistrationToken(""); got != "registration-secret" {
+		if got := hubhost.ResolveRegistrationToken(""); got != "registration-secret" {
 			t.Fatal("host registration capture", got)
 		}
-		if os.Getenv(hubRegistrationTokenEnv) != "" {
+		if os.Getenv(apphub.RegistrationTokenEnv) != "" {
 			t.Fatal("registration token leaked")
 		}
 		publisher := process.Start("test", reload.Executable())
@@ -96,7 +100,7 @@ func TestReloadHostProviderOrder(t *testing.T) {
 		}
 		defer cleanup(context.Background())
 		want := append(os.Environ(), tools.HubDelegationEnviron()...)
-		want = append(want, hubRegistrationEnviron()...)
+		want = append(want, hubhost.RegistrationEnviron()...)
 		want = append(want, process.HandoffEnviron()...)
 		want = append(want, "C1_EXTRA=last")
 		if got := reload.Environ("C1_EXTRA=last"); !reflect.DeepEqual(got, want) {
@@ -107,7 +111,7 @@ func TestReloadHostProviderOrder(t *testing.T) {
 		return
 	}
 	child := exec.Command(os.Args[0], "-test.run=^TestReloadHostProviderOrder$")
-	child.Env = append(os.Environ(), probe+"=1", hubRegistrationTokenEnv+"=registration-secret", "TERM_LLM_HUB_TOKEN=delegation-secret", "TERM_LLM_HUB_URL=http://hub.test", "TERM_LLM_HUB_NODE_ID=node")
+	child.Env = append(os.Environ(), probe+"=1", apphub.RegistrationTokenEnv+"=registration-secret", "TERM_LLM_HUB_TOKEN=delegation-secret", "TERM_LLM_HUB_URL=http://hub.test", "TERM_LLM_HUB_NODE_ID=node")
 	if output, err := child.CombinedOutput(); err != nil {
 		t.Fatalf("host handoff: %v\n%s", err, output)
 	}

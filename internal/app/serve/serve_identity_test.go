@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/term-llm/term-llm/internal/app/serve/authorship"
+	"github.com/term-llm/term-llm/internal/app/serve/browserauth"
 	"github.com/term-llm/term-llm/internal/linkeddevices"
 	"github.com/term-llm/term-llm/internal/pairing"
 	"github.com/term-llm/term-llm/internal/passkeyauth"
@@ -98,7 +99,7 @@ func TestIdentityAuthAndViewer(t *testing.T) {
 }
 
 func TestIdentityPasskeyAuthentication(t *testing.T) {
-	s := &serveServer{browserAuth: &browserPasskeyHandler{}, cfg: serveServerConfig{identityHeader: "Remote-User"}}
+	s := &serveServer{browserAuth: &browserauth.Handler{}, cfg: serveServerConfig{identityHeader: "Remote-User"}}
 	request := httptest.NewRequest(http.MethodGet, "/", nil)
 	request.Header.Set("Remote-User", "alice")
 	handler := s.auth(func(w http.ResponseWriter, r *http.Request) {
@@ -113,7 +114,7 @@ func TestIdentityPasskeyAuthentication(t *testing.T) {
 		t.Fatal("identity header bypassed passkeys")
 	}
 	accepted := httptest.NewRecorder()
-	handler(accepted, withHubPrincipal(request, passkeyauth.Principal{SessionID: "session"}))
+	handler(accepted, browserauth.WithPrincipal(request, passkeyauth.Principal{SessionID: "session"}))
 	if accepted.Code != http.StatusNoContent {
 		t.Fatal(accepted.Code)
 	}

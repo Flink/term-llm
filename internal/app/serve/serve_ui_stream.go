@@ -38,7 +38,7 @@ func (s *serveServer) streamUIResponses(w http.ResponseWriter, r *http.Request, 
 		idempotencyKey:            idempotencyKey,
 		idempotencyScope:          idempotencyScope,
 		requestFingerprint:        requestFingerprint,
-		notificationTurn:          s.notificationTurnAdmission(r.Context(), inputMessages, previousResponseID),
+		notificationTurn:          s.notifications.TurnAdmission(s, r.Context(), inputMessages, previousResponseID),
 		onDone:                    onDone,
 		onAdmissionDone:           onAdmissionDone,
 	})

@@ -11,34 +11,35 @@ import (
 	appmemory "github.com/term-llm/term-llm/internal/app/memory"
 	"github.com/term-llm/term-llm/internal/app/runtime"
 	"github.com/term-llm/term-llm/internal/app/serve/authorship"
-	"github.com/term-llm/term-llm/internal/app/serve/branchnotes"
+	"github.com/term-llm/term-llm/internal/app/serve/browserauth"
+	"github.com/term-llm/term-llm/internal/app/serve/mentionsearch"
+	"github.com/term-llm/term-llm/internal/app/serve/notification"
+	"github.com/term-llm/term-llm/internal/app/serve/sharing"
+	serveshell "github.com/term-llm/term-llm/internal/app/serve/shell"
+	"github.com/term-llm/term-llm/internal/app/serve/widgetweb"
 	"github.com/term-llm/term-llm/internal/app/uploads"
 	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/filetrack"
 	"github.com/term-llm/term-llm/internal/linkeddevices"
-	"github.com/term-llm/term-llm/internal/live"
-	liveclassify "github.com/term-llm/term-llm/internal/live/classify"
 	"github.com/term-llm/term-llm/internal/llm"
 	"github.com/term-llm/term-llm/internal/llm/core"
-	"github.com/term-llm/term-llm/internal/mentions"
 	"github.com/term-llm/term-llm/internal/restart"
-	runpkg "github.com/term-llm/term-llm/internal/run"
 	"github.com/term-llm/term-llm/internal/session"
-	"github.com/term-llm/term-llm/internal/share"
 	"github.com/term-llm/term-llm/internal/skills"
 	"github.com/term-llm/term-llm/internal/tools"
-	"github.com/term-llm/term-llm/internal/widgets"
 )
 
 type serveServer struct {
+	fileChangesComponent
+	branchComponent
+	commitComponent
 	authors                  authorship.Directory
 	admissionInstanceOnce    sync.Once
 	admissionInstanceID      string
 	uploadHandler            uploads.ReferenceHandler
 	linkedUploads            uploads.LinkedUploads
-	mcpRegistry              mcpRegistrySearcher
 	reloadRunsUnregister     func()
-	browserAuth              *browserPasskeyHandler
+	browserAuth              *browserauth.Handler
 	reloadHTTPOnce           sync.Once
 	reloadHTTP               *restart.HTTPTransport
 	cfg                      serveServerConfig
@@ -52,15 +53,7 @@ type serveServer struct {
 	mediaPublisher           *serveMediaPublisher
 	linkedDevices            *linkeddevices.ServeHost
 	approvalDefault          tools.ApprovalMode
-	sharePublisherFactory    func() (share.Publisher, error)
-	shareMu                  sync.Mutex
-	shareCacheKey            string
-	shareCachedPublisher     share.Publisher
-	shareCachedCapabilities  share.Capabilities
-	shareCachedErr           error
-	shareCacheUntil          time.Time
-	shareBuildFlight         chan struct{}
-	shareInvocation          chan struct{}
+	sharing                  sharing.Endpoints
 	projectsEnabled          bool
 	bootstrapProjectID       string
 	startupDir               string
@@ -75,8 +68,6 @@ type serveServer struct {
 	modelsCache              map[string]serveModelsCacheEntry
 	responseToSession        sync.Map // response_id (string) → session_id (string)
 	sessionToResponse        sync.Map // session_id (string) → latest response_id (string)
-	branchNotes              branchnotes.Registry
-	branchPathNoteFlights    sync.Map // source/idempotency key → shared path-note helper result
 	restoringWebRuns         bool
 	agentWakeMu              sync.Mutex
 	agentWakeActive          map[string]bool
@@ -108,26 +99,11 @@ type serveServer struct {
 	skillsConfig             *config.SkillsConfig
 	skillsCacheMu            sync.Mutex
 	skillsByDir              map[string]serveSkillsCacheEntry
-	mentionsCacheMu          sync.Mutex
-	mentionsByRoot           map[string]*serveMentionCacheEntry
-	mentionBuildFn           func(context.Context, string, mentions.BuildOptions) (*mentions.Snapshot, error)
-	mentionModels            mentions.ModelCatalogCache
-	skillRunsMu              sync.Mutex
-	skillRuns                map[string]*serveSkillRun
-	skillRunsWG              sync.WaitGroup
-	skillRunsStopping        bool
-	skillRunRetention        time.Duration
-	skillChildRunnerFactory  func(sessionID string, runtime *serveRuntime) (runpkg.ChildRunner, error)
+	mentionSearch            mentionsearch.Search
 	runtimeFactory           func(ctx context.Context, request serveRuntimeRequest) (*serveRuntime, error)
 	agentRuntimeFactory      func(ctx context.Context, request serveRuntimeRequest) (*serveRuntime, error)
 	titleProviderFactory     func(*config.Config) (core.Provider, error)
 	autoTitleProviderFactory func(string) (core.Provider, error)
-
-	// liveControlProviderFactory is the test seam for the session assistant's
-	// provider; nil resolves it through the shared fast-provider conventions.
-	liveControlProviderFactory func(providerKey string) (core.Provider, error)
-	liveClassifier             liveDecisionClassifier
-	liveDecisionStore          *liveclassify.DecisionStore
 
 	autoTitleMu              sync.Mutex
 	autoTitleFlights         map[string]struct{}
@@ -138,33 +114,21 @@ type serveServer struct {
 	autoTitleWG              sync.WaitGroup
 	autoTitleStopping        bool
 	pathNotesProviderFactory func(providerName, model string) (core.Provider, error)
-	widgetsMgr               *widgets.Manager
+	widgetEndpoints          widgetweb.Endpoints
+	notifications            notification.Endpoints
 	extensions               *serveExtensions
 	indexHTMLMu              sync.Mutex
 	cachedIndexHTML          []byte
 	worktreeRootOnce         sync.Once
 	worktreeRoot             string
 	worktreeRootErr          error
-	fileChangeRepoCacheMu    sync.Mutex
-	fileChangeRepoCache      map[string]sessionGitRepoCacheEntry
 	fileTrackStoreFn         func() *filetrack.Store // test seam; nil → process-wide store from config
 	worktreeRootFn           func() (string, error)  // test seam; nil → os.Getwd
 	rootMutationAdmitted     func()                  // test seam; called while the exclusive root lease is held
-	commitMu                 sync.Mutex
-	commitRuns               map[string]*serveCommitRun
-	commitOperations         map[string]*serveCommitOperation
-	commitOperationsWG       sync.WaitGroup
-	commitRunsWG             sync.WaitGroup
-	commitStopping           bool
-	shellsMu                 sync.Mutex
-	shells                   *serveShellManager
-	shellsClosed             bool
-	liveMu                   sync.Mutex
-	liveSessions             map[string]*liveSession
-	liveByChat               map[string]string
-	liveClosed               bool
-	liveProviderInstance     live.Provider
-	liveProviderFactory      func(config.LiveConfig) (live.Provider, error) // test seam; nil → live.NewProvider
+	shellEndpoints           serveshell.Endpoints
+	serveSkillRuns
+	serveMCPWeb
+	serveLiveComponent
 }
 
 // fileTrackStore returns the file-change history store, or nil when file

@@ -15,6 +15,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/term-llm/term-llm/internal/app/serve/liveclient"
 	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/live"
 	"github.com/term-llm/term-llm/internal/llm/core"
@@ -53,10 +54,10 @@ func waitForRequestedToolCalls(t *testing.T, record *liveSession, count int) []l
 }
 
 // requestedCalls decodes the calls one request event asked the client to run.
-func requestedCalls(t *testing.T, event liveSessionEvent) (string, []liveClientToolCall) {
+func requestedCalls(t *testing.T, event liveSessionEvent) (string, []liveclient.ToolCall) {
 	t.Helper()
 	requestID, _ := event.Data["request_id"].(string)
-	calls, ok := event.Data["calls"].([]liveClientToolCall)
+	calls, ok := event.Data["calls"].([]liveclient.ToolCall)
 	if requestID == "" || !ok {
 		t.Fatalf("tool call request payload = %+v", event.Data)
 	}
@@ -164,7 +165,7 @@ func waitForDelegationRun(t *testing.T, done chan error) error {
 }
 
 func TestLiveStartValidatesClientTools(t *testing.T) {
-	tooMany := make([]json.RawMessage, liveClientToolsMax+1)
+	tooMany := make([]json.RawMessage, liveclient.ToolsMax+1)
 	for i := range tooMany {
 		tooMany[i] = pageToolDefinition(fmt.Sprintf("webmcp__tool_%d", i))
 	}
@@ -229,14 +230,14 @@ func TestLiveClientToolsRouteReplacesTheDeclaration(t *testing.T) {
 	if status, body := postLivePath(t, harness.srv, http.MethodPost, path, replacement); status != http.StatusOK || body["tools"] != float64(1) {
 		t.Fatalf("replace status = %d, body = %v", status, body)
 	}
-	if names := liveClientToolNames(record.declaredClientTools()); !names["webmcp__music_search"] || names["webmcp__ping"] {
+	if names := liveclient.ToolNames(record.declaredClientTools()); !names["webmcp__music_search"] || names["webmcp__ping"] {
 		t.Fatalf("declared tools after replacement = %v", names)
 	}
 	// A rejected declaration leaves the previous one in force.
 	if status, _ := postLivePath(t, harness.srv, http.MethodPost, path, `{"tools":[{"type":"function","name":"bad name"}]}`); status != http.StatusBadRequest {
 		t.Fatalf("invalid declaration status = %d, want 400", status)
 	}
-	if names := liveClientToolNames(record.declaredClientTools()); !names["webmcp__music_search"] {
+	if names := liveclient.ToolNames(record.declaredClientTools()); !names["webmcp__music_search"] {
 		t.Fatalf("an invalid declaration replaced the tools: %v", names)
 	}
 	if status, _ := postLivePath(t, harness.srv, http.MethodPost, path, `{"tools":[]}`); status != http.StatusOK {
@@ -657,7 +658,7 @@ func TestLiveDelegationWithoutPageToolsNeverAsksTheClient(t *testing.T) {
 
 func TestLiveToolCallResultIsValidatedAndIdempotent(t *testing.T) {
 	srv, record, _, _ := newPageToolDelegation(t, "result-session", pageToolDefinition("webmcp__ping"))
-	calls := []liveClientToolCall{{CallID: "c1", Name: "webmcp__ping", Arguments: "{}"}, {CallID: "c2", Name: "webmcp__ping", Arguments: "{}"}}
+	calls := []liveclient.ToolCall{{CallID: "c1", Name: "webmcp__ping", Arguments: "{}"}, {CallID: "c2", Name: "webmcp__ping", Arguments: "{}"}}
 	if _, err := record.beginClientToolRequest("tools_1", "result-session", "resp_1", calls); err != nil {
 		t.Fatal(err)
 	}
@@ -713,7 +714,7 @@ func TestLiveToolCallResultIsValidatedAndIdempotent(t *testing.T) {
 // An answered round keeps only a digest of its result for replays, so the
 // digest must tell apart results that a plain concatenation would confuse.
 func TestLiveClientToolResultDigestKeepsReplaysExact(t *testing.T) {
-	distinct := []liveClientToolResult{
+	distinct := []liveclient.ToolResult{
 		{Outputs: []string{"ab"}},
 		{Outputs: []string{"a", "b"}},
 		{Outputs: []string{"", "ab"}},
@@ -723,28 +724,28 @@ func TestLiveClientToolResultDigestKeepsReplaysExact(t *testing.T) {
 	}
 	seen := map[[32]byte]int{}
 	for i, result := range distinct {
-		if previous, ok := seen[result.digest()]; ok {
+		if previous, ok := seen[result.Digest()]; ok {
 			t.Fatalf("results %d and %d share a digest", previous, i)
 		}
-		seen[result.digest()] = i
+		seen[result.Digest()] = i
 	}
 
 	record := newLiveSession("live_digest", "digest-session")
-	calls := []liveClientToolCall{{CallID: "c1", Name: "webmcp__ping", Arguments: "{}"}}
+	calls := []liveclient.ToolCall{{CallID: "c1", Name: "webmcp__ping", Arguments: "{}"}}
 	if _, err := record.beginClientToolRequest("tools_1", "digest-session", "resp_1", calls); err != nil {
 		t.Fatal(err)
 	}
-	if outcome := record.completeClientToolRequest("tools_1", liveClientToolResult{Outputs: []string{"pong"}}); outcome != liveDelegationResultAccepted {
+	if outcome := record.completeClientToolRequest("tools_1", liveclient.ToolResult{Outputs: []string{"pong"}}); outcome != liveDelegationResultAccepted {
 		t.Fatalf("first result outcome = %v", outcome)
 	}
 	if result, _ := record.finishClientToolRequest("tools_1"); result == nil || result.Outputs[0] != "pong" {
 		t.Fatalf("handed-off result = %+v", result)
 	}
 	// The waiter took the outputs; the digest still recognises a replay.
-	if outcome := record.completeClientToolRequest("tools_1", liveClientToolResult{Outputs: []string{"pong"}}); outcome != liveDelegationResultDuplicate {
+	if outcome := record.completeClientToolRequest("tools_1", liveclient.ToolResult{Outputs: []string{"pong"}}); outcome != liveDelegationResultDuplicate {
 		t.Fatalf("replay outcome = %v, want a duplicate", outcome)
 	}
-	if outcome := record.completeClientToolRequest("tools_1", liveClientToolResult{Outputs: []string{"pong!"}}); outcome != liveDelegationResultConflict {
+	if outcome := record.completeClientToolRequest("tools_1", liveclient.ToolResult{Outputs: []string{"pong!"}}); outcome != liveDelegationResultConflict {
 		t.Fatalf("differing replay outcome = %v, want a conflict", outcome)
 	}
 }
@@ -788,7 +789,7 @@ func TestLivePageToolRoundFailurePaths(t *testing.T) {
 			t.Fatal("timeout did not tell the page to stop the tool round")
 		}
 		// A client answering after the host gave up must not be absorbed silently.
-		if outcome := record.completeClientToolRequest(requestID, liveClientToolResult{Outputs: []string{"late"}}); outcome != liveDelegationResultConflict {
+		if outcome := record.completeClientToolRequest(requestID, liveclient.ToolResult{Outputs: []string{"late"}}); outcome != liveDelegationResultConflict {
 			t.Fatalf("late result outcome = %v, want a conflict", outcome)
 		}
 	})

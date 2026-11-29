@@ -11,6 +11,7 @@ import (
 
 	appmemory "github.com/term-llm/term-llm/internal/app/memory"
 	appruntime "github.com/term-llm/term-llm/internal/app/runtime"
+	servejobs "github.com/term-llm/term-llm/internal/app/serve/jobs"
 	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/llm/engine"
 	"github.com/term-llm/term-llm/internal/llm/mockprovider"
@@ -215,7 +216,7 @@ func TestServeSkillChildRunnerCarriesServerRuntimeInputs(t *testing.T) {
 
 func TestResolveJobLLMSettingsCarriesMemoryPaths(t *testing.T) {
 	paths := appmemory.Paths{DBPath: "job-memory.db", DefaultDBPath: "default.db"}
-	settings, _, err := resolveJobLLMSettings(&config.Config{}, nil, JobsV2LLMConfig{Instructions: "run"}, jobLLMServeDefaults{MemoryPaths: paths})
+	settings, _, err := resolveJobLLMSettings(&config.Config{}, nil, servejobs.LLMConfig{Instructions: "run"}, jobLLMServeDefaults{MemoryPaths: paths})
 	if err != nil {
 		t.Fatal(err)
 	}

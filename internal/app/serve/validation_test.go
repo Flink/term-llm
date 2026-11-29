@@ -3,10 +3,12 @@ package serve
 import (
 	"encoding/base64"
 	"testing"
+
+	appserver "github.com/term-llm/term-llm/internal/app/serve/server"
 )
 
 func TestGenerateTokenKeepsURLSafe32ByteFormat(t *testing.T) {
-	token, err := GenerateToken()
+	token, err := appserver.GenerateToken()
 	if err != nil {
 		t.Fatal(err)
 	}

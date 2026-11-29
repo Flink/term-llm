@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/term-llm/term-llm/internal/app/serve/widgetweb"
 	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/widgets"
 )
@@ -106,7 +107,7 @@ func setupServeWidgets(ctx context.Context, cfg *config.Config, hasWeb bool, opt
 		return nil, nil, err
 	}
 	mgr := widgets.NewManager(wDir, opts.BasePath)
-	stop := installWidgetStopSignal(ctx, mgr)
+	stop := widgetweb.InstallStopSignal(ctx, mgr)
 	log.Printf("widgets enabled, dir: %s", wDir)
 	return mgr, stop, nil
 }

@@ -21,7 +21,7 @@ func TestCreateSessionShareAudioConsent(t *testing.T) {
 			server, _ := newServeShareImageFixture(t)
 			anchor := addShareAudioFixture(t, server.store, "share-session")
 			mock := assetProviderMock()
-			server.sharePublisherFactory = func() (share.Publisher, error) { return mock, nil }
+			server.sharing.PublisherFactory = func() (share.Publisher, error) { return mock, nil }
 			rr := serveShareRequest(t, server, `{"anchor_message_id":`+formatInt64(anchor)+`,"scope":"`+tc.scope+`"`+tc.choice+`}`)
 			if rr.Code != 201 {
 				t.Fatalf("status=%d body=%s", rr.Code, rr.Body.String())

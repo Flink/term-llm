@@ -10,23 +10,24 @@ import (
 	"testing"
 	"time"
 
+	"github.com/term-llm/term-llm/internal/app/serve/browserauth"
 	"github.com/term-llm/term-llm/internal/passkeyauth"
 )
 
 const nativeTestVerifier = "native-test-verifier-0123456789abcdefghijklmnopqrstuvwxyz"
 
-func nativeTestServer(t *testing.T, web bool) (http.Handler, *hubPasskeyRuntime, string, string) {
+func nativeTestServer(t *testing.T, web bool) (http.Handler, *browserauth.Runtime, string, string) {
 	t.Helper()
 	base := "/hub"
 	if web {
 		base = "/ui"
 	}
 	hub := newTestPasskeyHub(t, base)
-	hub.passkey.bootstrap, _ = passkeyauth.NewGrants(passkeyauth.GrantBootstrap, nil, nil, nil)
-	cookieName := hubSessionCookieName
+	hub.passkey.Bootstrap, _ = passkeyauth.NewGrants(passkeyauth.GrantBootstrap, nil, nil, nil)
+	cookieName := browserauth.SessionCookieName
 	if web {
 		cookieName = "term_llm_web_session"
-		server := &serveServer{cfg: serveServerConfig{ui: true, requireAuth: true, basePath: base}, browserAuth: newWebPasskeyHandler(hub.passkey)}
+		server := &serveServer{cfg: serveServerConfig{ui: true, requireAuth: true, basePath: base}, browserAuth: browserauth.NewWebHandler(hub.passkey)}
 		return server.httpHandler(), hub.passkey, base, cookieName
 	}
 	return hub.handler(), hub.passkey, base, cookieName
@@ -48,19 +49,19 @@ func nativeRequest(handler http.Handler, method, path, body, origin string, cook
 	return w
 }
 
-func nativeChallenge() string { return nativeChallengeFor(nativeTestVerifier) }
+func nativeChallenge() string { return browserauth.NativeChallengeFor(nativeTestVerifier) }
 
 // nativeSession creates a browser session. When recent is set, the session
 // has just completed a passkey assertion (as /api/auth/reauth/finish would do).
-func nativeSession(t *testing.T, runtime *hubPasskeyRuntime, cookieName string, recent bool) (*http.Cookie, passkeyauth.Principal) {
+func nativeSession(t *testing.T, runtime *browserauth.Runtime, cookieName string, recent bool) (*http.Cookie, passkeyauth.Principal) {
 	t.Helper()
-	issued, err := runtime.sessions.Create("credential")
+	issued, err := runtime.Sessions.Create("credential")
 	if err != nil {
 		t.Fatal(err)
 	}
 	principal := passkeyauth.Principal{SessionID: issued.Info.ID, CredentialRecordID: issued.Info.CredentialRecordID}
 	if recent {
-		if err := runtime.sessions.GrantRecentAuth(principal); err != nil {
+		if err := runtime.Sessions.GrantRecentAuth(principal); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -84,7 +85,7 @@ func nativeCode(t *testing.T, w *httptest.ResponseRecorder, challenge string) st
 		t.Fatal(err)
 	}
 	u, err := url.Parse(result.Redirect)
-	if err != nil || u.Scheme != "termllm-auth" || u.Host != "callback" || u.Path != "" || u.Query().Get("state") != challenge || !nativeTokenValid(u.Query().Get("code")) || len(u.Query()) != 2 {
+	if err != nil || u.Scheme != "termllm-auth" || u.Host != "callback" || u.Path != "" || u.Query().Get("state") != challenge || !browserauth.NativeTokenValid(u.Query().Get("code")) || len(u.Query()) != 2 {
 		t.Fatalf("invalid native callback: %q (%v)", result.Redirect, err)
 	}
 	return u.Query().Get("code")
@@ -113,7 +114,7 @@ func TestNativeHandoffWebAndHub(t *testing.T) {
 				!strings.Contains(page.Body.String(), challenge) || page.Header().Get("X-Frame-Options") != "DENY" || page.Header().Get("Referrer-Policy") != "no-referrer" {
 				t.Fatalf("approval page=%d %v %s", page.Code, page.Header(), page.Body.String())
 			}
-			if len(runtime.nativeTickets.byHash) != 0 {
+			if len(runtime.NativeTickets.ByHash) != 0 {
 				t.Fatal("GET minted a native ticket")
 			}
 
@@ -122,8 +123,8 @@ func TestNativeHandoffWebAndHub(t *testing.T) {
 					t.Fatalf("authorize from origin %q: %d %s", origin, w.Code, w.Body.String())
 				}
 			}
-			code := nativeCode(t, nativeAuthorize(h, base, runtime.endpoint.Origin, challenge, cookie), challenge)
-			if runtime.sessions.Count() != 1 {
+			code := nativeCode(t, nativeAuthorize(h, base, runtime.Endpoint.Origin, challenge, cookie), challenge)
+			if runtime.Sessions.Count() != 1 {
 				t.Fatal("ticket creation minted a browser session")
 			}
 			for _, origin := range []string{"", "https://evil.example", "null"} {
@@ -132,7 +133,7 @@ func TestNativeHandoffWebAndHub(t *testing.T) {
 					t.Fatalf("wrong origin %q: %d %v", origin, w.Code, w.Header())
 				}
 			}
-			w := nativeRedeem(h, base, runtime.endpoint.Origin, code, nativeTestVerifier)
+			w := nativeRedeem(h, base, runtime.Endpoint.Origin, code, nativeTestVerifier)
 			if w.Code != http.StatusOK {
 				t.Fatalf("redeem=%d %v %s", w.Code, w.Header(), w.Body.String())
 			}
@@ -140,17 +141,17 @@ func TestNativeHandoffWebAndHub(t *testing.T) {
 			if len(cookies) != 1 || cookies[0].Name != cookieName || cookies[0].Path != base+"/" || cookies[0].SameSite != http.SameSiteStrictMode || !cookies[0].HttpOnly || cookies[0].Value == cookie.Value {
 				t.Fatalf("wrong fresh cookie: %+v", cookies)
 			}
-			if runtime.sessions.Count() != 2 {
-				t.Fatalf("want separate session, got %d", runtime.sessions.Count())
+			if runtime.Sessions.Count() != 2 {
+				t.Fatalf("want separate session, got %d", runtime.Sessions.Count())
 			}
 			if w := nativeRequest(h, http.MethodGet, base+"/api/auth/session", "", "", cookies[0]); w.Code != http.StatusOK {
 				t.Fatalf("new browser session unusable: %d %s", w.Code, w.Body.String())
 			}
-			if w := nativeRedeem(h, base, runtime.endpoint.Origin, code, nativeTestVerifier); w.Code != http.StatusUnauthorized || w.Header().Get("Set-Cookie") != "" {
+			if w := nativeRedeem(h, base, runtime.Endpoint.Origin, code, nativeTestVerifier); w.Code != http.StatusUnauthorized || w.Header().Get("Set-Cookie") != "" {
 				t.Fatalf("replayed ticket=%d %v", w.Code, w.Header())
 			}
 			// The redeemed session cannot chain a further handoff without a passkey.
-			if w := nativeAuthorize(h, base, runtime.endpoint.Origin, challenge, cookies[0]); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "recent_auth_required") {
+			if w := nativeAuthorize(h, base, runtime.Endpoint.Origin, challenge, cookies[0]); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "recent_auth_required") {
 				t.Fatalf("redeemed session authorized without passkey: %d %s", w.Code, w.Body.String())
 			}
 		})
@@ -162,15 +163,15 @@ func TestNativeHandoffRequiresFreshPasskeyPerTicket(t *testing.T) {
 		h, runtime, base, cookieName := nativeTestServer(t, web)
 		challenge := nativeChallenge()
 		stale, _ := nativeSession(t, runtime, cookieName, false)
-		if w := nativeAuthorize(h, base, runtime.endpoint.Origin, challenge, stale); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "recent_auth_required") {
+		if w := nativeAuthorize(h, base, runtime.Endpoint.Origin, challenge, stale); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "recent_auth_required") {
 			t.Fatalf("authorize without recent auth=%d %s", w.Code, w.Body.String())
 		}
 		cookie, principal := nativeSession(t, runtime, cookieName, true)
-		_ = nativeCode(t, nativeAuthorize(h, base, runtime.endpoint.Origin, challenge, cookie), challenge)
-		if runtime.sessions.HasRecentAuth(principal) {
+		_ = nativeCode(t, nativeAuthorize(h, base, runtime.Endpoint.Origin, challenge, cookie), challenge)
+		if runtime.Sessions.HasRecentAuth(principal) {
 			t.Fatal("authorize did not consume recent authentication")
 		}
-		if w := nativeAuthorize(h, base, runtime.endpoint.Origin, challenge, cookie); w.Code != http.StatusForbidden {
+		if w := nativeAuthorize(h, base, runtime.Endpoint.Origin, challenge, cookie); w.Code != http.StatusForbidden {
 			t.Fatalf("second ticket without passkey=%d", w.Code)
 		}
 
@@ -181,10 +182,10 @@ func TestNativeHandoffRequiresFreshPasskeyPerTicket(t *testing.T) {
 				t.Fatalf("%s approval page=%d %v", method, w.Code, w.Header())
 			}
 		}
-		if !runtime.sessions.HasRecentAuth(freshPrincipal) || len(runtime.nativeTickets.byHash) != 1 {
+		if !runtime.Sessions.HasRecentAuth(freshPrincipal) || len(runtime.NativeTickets.ByHash) != 1 {
 			t.Fatal("viewing the approval page changed authorization state")
 		}
-		if w := nativeRequest(h, http.MethodPost, base+"/auth/native/"+challenge, "{}", runtime.endpoint.Origin, fresh); w.Code != http.StatusMethodNotAllowed {
+		if w := nativeRequest(h, http.MethodPost, base+"/auth/native/"+challenge, "{}", runtime.Endpoint.Origin, fresh); w.Code != http.StatusMethodNotAllowed {
 			t.Fatalf("POST to approval page=%d", w.Code)
 		}
 	}
@@ -197,53 +198,35 @@ func TestNativeHandoffPKCE(t *testing.T) {
 		authorize := func() string {
 			t.Helper()
 			cookie, _ := nativeSession(t, runtime, cookieName, true)
-			return nativeCode(t, nativeAuthorize(h, base, runtime.endpoint.Origin, challenge, cookie), challenge)
+			return nativeCode(t, nativeAuthorize(h, base, runtime.Endpoint.Origin, challenge, cookie), challenge)
 		}
 		// Every mismatched verifier fails and burns the ticket, so a stolen code
 		// cannot be brute forced.
 		for _, verifier := range []string{"", "short", nativeTestVerifier + "x", strings.Repeat("a", 43), strings.Repeat("!", 43), challenge} {
-			code, ok := runtime.nativeTickets.issue(passkeyauth.Principal{SessionID: "s", CredentialRecordID: "credential"}, challenge, "scope")
+			code, ok := runtime.NativeTickets.Issue(passkeyauth.Principal{SessionID: "s", CredentialRecordID: "credential"}, challenge, "scope")
 			if !ok {
 				t.Fatal("issue failed")
 			}
-			if _, ok := runtime.nativeTickets.consume(code, verifier, "scope"); ok {
+			if _, ok := runtime.NativeTickets.Consume(code, verifier, "scope"); ok {
 				t.Fatalf("verifier %q accepted", verifier)
 			}
-			if _, ok := runtime.nativeTickets.consume(code, nativeTestVerifier, "scope"); ok {
+			if _, ok := runtime.NativeTickets.Consume(code, nativeTestVerifier, "scope"); ok {
 				t.Fatalf("ticket survived wrong verifier %q", verifier)
 			}
 		}
 		code := authorize()
-		if w := nativeRedeem(h, base, runtime.endpoint.Origin, code, strings.Repeat("a", 43)); w.Code != http.StatusUnauthorized || w.Header().Get("Set-Cookie") != "" {
+		if w := nativeRedeem(h, base, runtime.Endpoint.Origin, code, strings.Repeat("a", 43)); w.Code != http.StatusUnauthorized || w.Header().Get("Set-Cookie") != "" {
 			t.Fatalf("wrong verifier redeemed over HTTP: %d", w.Code)
 		}
-		if w := nativeRedeem(h, base, runtime.endpoint.Origin, code, nativeTestVerifier); w.Code != http.StatusUnauthorized {
+		if w := nativeRedeem(h, base, runtime.Endpoint.Origin, code, nativeTestVerifier); w.Code != http.StatusUnauthorized {
 			t.Fatalf("ticket survived a wrong HTTP verifier: %d", w.Code)
 		}
-		if w := nativeRedeem(h, base, runtime.endpoint.Origin, authorize(), nativeTestVerifier); w.Code != http.StatusOK {
+		if w := nativeRedeem(h, base, runtime.Endpoint.Origin, authorize(), nativeTestVerifier); w.Code != http.StatusOK {
 			t.Fatalf("correct verifier=%d %s", w.Code, w.Body.String())
 		}
 		body, _ := json.Marshal(map[string]string{"code": authorize()})
-		if w := nativeRequest(h, http.MethodPost, base+"/api/auth/native/redeem", string(body), runtime.endpoint.Origin, nil); w.Code != http.StatusUnauthorized {
+		if w := nativeRequest(h, http.MethodPost, base+"/api/auth/native/redeem", string(body), runtime.Endpoint.Origin, nil); w.Code != http.StatusUnauthorized {
 			t.Fatalf("redeem without verifier=%d", w.Code)
-		}
-	}
-}
-
-func TestNativeVerifierGrammar(t *testing.T) {
-	for value, want := range map[string]bool{
-		strings.Repeat("a", 42):            false,
-		strings.Repeat("a", 43):            true,
-		strings.Repeat("a", 128):           true,
-		strings.Repeat("a", 129):           false,
-		strings.Repeat("-._~", 11):         true,
-		strings.Repeat("a", 42) + "+":      false,
-		strings.Repeat("a", 42) + "é":      false,
-		strings.Repeat("a", 42) + " ":      false,
-		strings.Repeat("A1z9", 10) + "_Z~": true,
-	} {
-		if got := validNativeVerifier(value); got != want {
-			t.Errorf("validNativeVerifier(%q)=%v want %v", value, got, want)
 		}
 	}
 }
@@ -257,7 +240,7 @@ func TestNativeHandoffSetupRedirect(t *testing.T) {
 		s := newTestPasskeyHub(t, base)
 		var h http.Handler = s.handler()
 		if web {
-			h = (&serveServer{cfg: serveServerConfig{ui: true, requireAuth: true, basePath: base}, browserAuth: newWebPasskeyHandler(s.passkey)}).httpHandler()
+			h = (&serveServer{cfg: serveServerConfig{ui: true, requireAuth: true, basePath: base}, browserAuth: browserauth.NewWebHandler(s.passkey)}).httpHandler()
 		}
 		path := base + "/auth/native/" + nativeChallenge()
 		for _, method := range []string{http.MethodGet, http.MethodHead} {
@@ -273,35 +256,35 @@ func TestNativeHandoffSetupRedirect(t *testing.T) {
 func TestNativeHandoffLoginGrantIsBoundToChallenge(t *testing.T) {
 	h, runtime, base, cookieName := nativeTestServer(t, false)
 	cookie, principal := nativeSession(t, runtime, cookieName, false)
-	if err := runtime.sessions.GrantNativeApproval(principal, nativeChallenge()); err != nil {
+	if err := runtime.Sessions.GrantNativeApproval(principal, nativeChallenge()); err != nil {
 		t.Fatal(err)
 	}
-	other := nativeChallengeFor(nativeTestVerifier + "-other")
-	if w := nativeAuthorize(h, base, runtime.endpoint.Origin, other, cookie); w.Code != http.StatusForbidden {
+	other := browserauth.NativeChallengeFor(nativeTestVerifier + "-other")
+	if w := nativeAuthorize(h, base, runtime.Endpoint.Origin, other, cookie); w.Code != http.StatusForbidden {
 		t.Fatalf("grant approved a different challenge: %d %s", w.Code, w.Body.String())
 	}
 	// The mismatched attempt discarded the grant.
-	if w := nativeAuthorize(h, base, runtime.endpoint.Origin, nativeChallenge(), cookie); w.Code != http.StatusForbidden {
+	if w := nativeAuthorize(h, base, runtime.Endpoint.Origin, nativeChallenge(), cookie); w.Code != http.StatusForbidden {
 		t.Fatalf("grant survived a mismatched approval: %d", w.Code)
 	}
-	if err := runtime.sessions.GrantNativeApproval(principal, nativeChallenge()); err != nil {
+	if err := runtime.Sessions.GrantNativeApproval(principal, nativeChallenge()); err != nil {
 		t.Fatal(err)
 	}
-	_ = nativeCode(t, nativeAuthorize(h, base, runtime.endpoint.Origin, nativeChallenge(), cookie), nativeChallenge())
+	_ = nativeCode(t, nativeAuthorize(h, base, runtime.Endpoint.Origin, nativeChallenge(), cookie), nativeChallenge())
 }
 
 // Tickets are redeemable only through the mount that approved them, even when
 // Hub and Web handlers share one passkey runtime; a wrong-mount attempt burns it.
 func TestNativeHandoffTicketBoundToMount(t *testing.T) {
 	hub := newTestPasskeyHub(t, "/hub")
-	web := (&serveServer{cfg: serveServerConfig{ui: true, requireAuth: true, basePath: "/hub"}, browserAuth: newWebPasskeyHandler(hub.passkey)}).httpHandler()
+	web := (&serveServer{cfg: serveServerConfig{ui: true, requireAuth: true, basePath: "/hub"}, browserAuth: browserauth.NewWebHandler(hub.passkey)}).httpHandler()
 	runtime := hub.passkey
-	cookie, _ := nativeSession(t, runtime, hubSessionCookieName, true)
-	code := nativeCode(t, nativeAuthorize(hub.handler(), "/hub", runtime.endpoint.Origin, nativeChallenge(), cookie), nativeChallenge())
-	if w := nativeRedeem(web, "/hub", runtime.endpoint.Origin, code, nativeTestVerifier); w.Code != http.StatusUnauthorized || w.Header().Get("Set-Cookie") != "" {
+	cookie, _ := nativeSession(t, runtime, browserauth.SessionCookieName, true)
+	code := nativeCode(t, nativeAuthorize(hub.handler(), "/hub", runtime.Endpoint.Origin, nativeChallenge(), cookie), nativeChallenge())
+	if w := nativeRedeem(web, "/hub", runtime.Endpoint.Origin, code, nativeTestVerifier); w.Code != http.StatusUnauthorized || w.Header().Get("Set-Cookie") != "" {
 		t.Fatalf("ticket redeemed through another mount: %d %s", w.Code, w.Body.String())
 	}
-	if w := nativeRedeem(hub.handler(), "/hub", runtime.endpoint.Origin, code, nativeTestVerifier); w.Code != http.StatusUnauthorized {
+	if w := nativeRedeem(hub.handler(), "/hub", runtime.Endpoint.Origin, code, nativeTestVerifier); w.Code != http.StatusUnauthorized {
 		t.Fatalf("ticket survived a wrong-mount redemption: %d", w.Code)
 	}
 }
@@ -312,19 +295,19 @@ func TestNativeHandoffAuthorizeRateLimit(t *testing.T) {
 	h, runtime, base, cookieName := nativeTestServer(t, false)
 	cookie, principal := nativeSession(t, runtime, cookieName, false)
 	for i := range 8 {
-		if w := nativeAuthorize(h, base, runtime.endpoint.Origin, nativeChallenge(), cookie); w.Code != http.StatusForbidden {
+		if w := nativeAuthorize(h, base, runtime.Endpoint.Origin, nativeChallenge(), cookie); w.Code != http.StatusForbidden {
 			t.Fatalf("approval without passkey %d=%d", i, w.Code)
 		}
-		if err := runtime.sessions.GrantRecentAuth(principal); err != nil {
+		if err := runtime.Sessions.GrantRecentAuth(principal); err != nil {
 			t.Fatal(err)
 		}
-		if w := nativeAuthorize(h, base, runtime.endpoint.Origin, nativeChallenge(), cookie); w.Code != http.StatusOK {
+		if w := nativeAuthorize(h, base, runtime.Endpoint.Origin, nativeChallenge(), cookie); w.Code != http.StatusOK {
 			t.Fatalf("successful approval %d=%d", i, w.Code)
 		}
 	}
 	limited := false
 	for range 8 {
-		w := nativeAuthorize(h, base, runtime.endpoint.Origin, "not-a-challenge", cookie)
+		w := nativeAuthorize(h, base, runtime.Endpoint.Origin, "not-a-challenge", cookie)
 		if w.Code == http.StatusTooManyRequests {
 			limited = true
 			break
@@ -342,7 +325,7 @@ func TestNativeHandoffAfterPasskeyLogin(t *testing.T) {
 	for _, web := range []bool{false, true} {
 		h, runtime, base, cookieName := nativeTestServer(t, web)
 		key, credential := hubTestAssertionCredential(t)
-		if _, err := runtime.store.CommitFirstCredential(credential, "Local key"); err != nil {
+		if _, err := runtime.Store.CommitFirstCredential(credential, "Local key"); err != nil {
 			t.Fatal(err)
 		}
 		challenge := nativeChallenge()
@@ -354,7 +337,7 @@ func TestNativeHandoffAfterPasskeyLogin(t *testing.T) {
 		passkeyLogin := func(returnPath string) *http.Cookie {
 			t.Helper()
 			beginBody, _ := json.Marshal(map[string]string{"return_path": returnPath})
-			begin := nativeRequest(h, http.MethodPost, base+"/api/auth/login/begin", string(beginBody), runtime.endpoint.Origin, nil)
+			begin := nativeRequest(h, http.MethodPost, base+"/api/auth/login/begin", string(beginBody), runtime.Endpoint.Origin, nil)
 			if begin.Code != http.StatusOK {
 				t.Fatalf("login begin=%d %s", begin.Code, begin.Body.String())
 			}
@@ -366,8 +349,8 @@ func TestNativeHandoffAfterPasskeyLogin(t *testing.T) {
 			if err := json.Unmarshal(begin.Body.Bytes(), &options); err != nil {
 				t.Fatal(err)
 			}
-			assertion := hubTestAssertionBody(t, key, credential, options.PublicKey.Challenge, runtime.endpoint.Origin, runtime.endpoint.RPID)
-			finish := nativeRequest(h, http.MethodPost, base+"/api/auth/login/finish", assertion, runtime.endpoint.Origin, begin.Result().Cookies()[0])
+			assertion := hubTestAssertionBody(t, key, credential, options.PublicKey.Challenge, runtime.Endpoint.Origin, runtime.Endpoint.RPID)
+			finish := nativeRequest(h, http.MethodPost, base+"/api/auth/login/finish", assertion, runtime.Endpoint.Origin, begin.Result().Cookies()[0])
 			if finish.Code != http.StatusOK {
 				t.Fatalf("login finish=%d %s", finish.Code, finish.Body.String())
 			}
@@ -388,12 +371,12 @@ func TestNativeHandoffAfterPasskeyLogin(t *testing.T) {
 
 		// An ordinary login is not recent authentication for native approval.
 		ordinary := passkeyLogin(base + "/")
-		if w := nativeAuthorize(h, base, runtime.endpoint.Origin, challenge, ordinary); w.Code != http.StatusForbidden {
+		if w := nativeAuthorize(h, base, runtime.Endpoint.Origin, challenge, ordinary); w.Code != http.StatusForbidden {
 			t.Fatalf("ordinary login authorized native handoff: %d", w.Code)
 		}
 		// The extra login and rejected approval above spent this peer's auth
 		// burst; the flow below is what a real client performs.
-		runtime.limiter = newHubAuthLimiter(nil)
+		runtime.Limiter = browserauth.NewAuthLimiter(nil)
 		// A login returning to the handoff counts, avoiding a second prompt,
 		// but still needs the explicit approval POST.
 		session := passkeyLogin(path + "?code=not-retained")
@@ -407,8 +390,8 @@ func TestNativeHandoffAfterPasskeyLogin(t *testing.T) {
 		if w := nativeRequest(h, http.MethodGet, base+"/api/auth/session", "", "", session); w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &state) != nil || state.Recent {
 			t.Fatalf("native login widened recent auth: %d %s", w.Code, w.Body.String())
 		}
-		code := nativeCode(t, nativeAuthorize(h, base, runtime.endpoint.Origin, challenge, session), challenge)
-		if w := nativeRedeem(h, base, runtime.endpoint.Origin, code, nativeTestVerifier); w.Code != http.StatusOK {
+		code := nativeCode(t, nativeAuthorize(h, base, runtime.Endpoint.Origin, challenge, session), challenge)
+		if w := nativeRedeem(h, base, runtime.Endpoint.Origin, code, nativeTestVerifier); w.Code != http.StatusOK {
 			t.Fatalf("redeem after login=%d %s", w.Code, w.Body.String())
 		}
 	}
@@ -430,18 +413,18 @@ func TestNativeHandoffUnauthenticatedAndInvalidChallenge(t *testing.T) {
 				t.Fatalf("bad challenge %q: %d %v", bad, w.Code, w.Header())
 			}
 		}
-		if w := nativeAuthorize(h, base, runtime.endpoint.Origin, challenge, nil); w.Code != http.StatusUnauthorized {
+		if w := nativeAuthorize(h, base, runtime.Endpoint.Origin, challenge, nil); w.Code != http.StatusUnauthorized {
 			t.Fatalf("unauthenticated authorize=%d", w.Code)
 		}
 		cookie, principal := nativeSession(t, runtime, cookieName, true)
-		if w := nativeAuthorize(h, base, runtime.endpoint.Origin, "short", cookie); w.Code != http.StatusBadRequest {
+		if w := nativeAuthorize(h, base, runtime.Endpoint.Origin, "short", cookie); w.Code != http.StatusBadRequest {
 			t.Fatalf("bad authorize challenge=%d", w.Code)
 		}
-		code := nativeCode(t, nativeAuthorize(h, base, runtime.endpoint.Origin, challenge, cookie), challenge)
-		if err := runtime.sessions.Logout(principal); err != nil {
+		code := nativeCode(t, nativeAuthorize(h, base, runtime.Endpoint.Origin, challenge, cookie), challenge)
+		if err := runtime.Sessions.Logout(principal); err != nil {
 			t.Fatal(err)
 		}
-		if w := nativeRedeem(h, base, runtime.endpoint.Origin, code, nativeTestVerifier); w.Code != http.StatusUnauthorized || w.Header().Get("Set-Cookie") != "" {
+		if w := nativeRedeem(h, base, runtime.Endpoint.Origin, code, nativeTestVerifier); w.Code != http.StatusUnauthorized || w.Header().Get("Set-Cookie") != "" {
 			t.Fatalf("revoked principal redeemed=%d %v", w.Code, w.Header())
 		}
 	}
@@ -450,25 +433,25 @@ func TestNativeHandoffUnauthenticatedAndInvalidChallenge(t *testing.T) {
 func TestNativeHandoffTicketExpiryAndConcurrency(t *testing.T) {
 	h, runtime, base, cookieName := nativeTestServer(t, false)
 	now := time.Now()
-	runtime.nativeTickets.now = func() time.Time { return now }
+	runtime.NativeTickets.Now = func() time.Time { return now }
 	challenge := nativeChallenge()
 	cookie, principal := nativeSession(t, runtime, cookieName, true)
-	code := nativeCode(t, nativeAuthorize(h, base, runtime.endpoint.Origin, challenge, cookie), challenge)
-	now = now.Add(nativeTicketLifetime)
-	if w := nativeRedeem(h, base, runtime.endpoint.Origin, code, nativeTestVerifier); w.Code != http.StatusUnauthorized {
+	code := nativeCode(t, nativeAuthorize(h, base, runtime.Endpoint.Origin, challenge, cookie), challenge)
+	now = now.Add(browserauth.NativeTicketLifetime)
+	if w := nativeRedeem(h, base, runtime.Endpoint.Origin, code, nativeTestVerifier); w.Code != http.StatusUnauthorized {
 		t.Fatalf("expired code=%d", w.Code)
 	}
-	if err := runtime.sessions.GrantRecentAuth(principal); err != nil {
+	if err := runtime.Sessions.GrantRecentAuth(principal); err != nil {
 		t.Fatal(err)
 	}
-	code = nativeCode(t, nativeAuthorize(h, base, runtime.endpoint.Origin, challenge, cookie), challenge)
+	code = nativeCode(t, nativeAuthorize(h, base, runtime.Endpoint.Origin, challenge, cookie), challenge)
 	var wg sync.WaitGroup
 	statuses := make(chan int, 16)
 	for range 16 {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			statuses <- nativeRedeem(h, base, runtime.endpoint.Origin, code, nativeTestVerifier).Code
+			statuses <- nativeRedeem(h, base, runtime.Endpoint.Origin, code, nativeTestVerifier).Code
 		}()
 	}
 	wg.Wait()
@@ -486,35 +469,16 @@ func TestNativeHandoffTicketExpiryAndConcurrency(t *testing.T) {
 	}
 }
 
-func TestNativeHandoffTicketCapacity(t *testing.T) {
-	var tickets nativeHandoffTickets
-	now := time.Now()
-	tickets.now = func() time.Time { return now }
-	tickets.byHash = make(map[[32]byte]nativeHandoffTicket)
-	for i := range nativeTicketCapacity {
-		var hash [32]byte
-		hash[0], hash[1] = byte(i>>8), byte(i)
-		tickets.byHash[hash] = nativeHandoffTicket{expiresAt: now.Add(nativeTicketLifetime)}
-	}
-	if _, ok := tickets.issue(passkeyauth.Principal{SessionID: "test"}, nativeChallenge(), "scope"); ok || len(tickets.byHash) != nativeTicketCapacity {
-		t.Fatal("issued beyond bounded capacity")
-	}
-	now = now.Add(nativeTicketLifetime)
-	if _, ok := tickets.issue(passkeyauth.Principal{SessionID: "test"}, nativeChallenge(), "scope"); !ok || len(tickets.byHash) != 1 {
-		t.Fatal("expired tickets did not release capacity")
-	}
-}
-
 func TestNativeHandoffRejectsBearerAndBadRedeemRequests(t *testing.T) {
 	s := newTestPasskeyHub(t, "/hub")
 	s.token = "legacy-token"
-	s.passkey.bootstrap, _ = passkeyauth.NewGrants(passkeyauth.GrantBootstrap, nil, nil, nil)
+	s.passkey.Bootstrap, _ = passkeyauth.NewGrants(passkeyauth.GrantBootstrap, nil, nil, nil)
 	h := s.handler()
 	body, _ := json.Marshal(map[string]string{"challenge": nativeChallenge()})
 	r := httptest.NewRequest(http.MethodPost, "http://localhost:8090/hub/api/auth/native/authorize", strings.NewReader(string(body)))
 	r.Header.Set("Authorization", "Bearer legacy-token")
 	r.Header.Set("Content-Type", "application/json")
-	r.Header.Set("Origin", s.passkey.endpoint.Origin)
+	r.Header.Set("Origin", s.passkey.Endpoint.Origin)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
 	if w.Code != http.StatusUnauthorized || strings.Contains(w.Body.String(), "termllm-auth") {
@@ -531,7 +495,7 @@ func TestNativeHandoffRejectsBearerAndBadRedeemRequests(t *testing.T) {
 	} {
 		r := httptest.NewRequest(tc.method, "http://localhost:8090/hub/api/auth/native/redeem", strings.NewReader(tc.body))
 		r.Header.Set("Content-Type", tc.contentType)
-		r.Header.Set("Origin", s.passkey.endpoint.Origin)
+		r.Header.Set("Origin", s.passkey.Endpoint.Origin)
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, r)
 		if w.Code != tc.want || w.Header().Get("Set-Cookie") != "" {
@@ -551,16 +515,16 @@ func TestNativeHandoffAfterFirstPasskeySetup(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newTestPasskeyHub(t, "")
 			h := s.handler()
-			verify := nativeRequest(h, http.MethodPost, "/api/auth/bootstrap/verify", `{"code":"abcdefghijklmnopqrst"}`, s.passkey.endpoint.Origin, nil)
+			verify := nativeRequest(h, http.MethodPost, "/api/auth/bootstrap/verify", `{"code":"abcdefghijklmnopqrst"}`, s.passkey.Endpoint.Origin, nil)
 			if verify.Code != http.StatusOK {
 				t.Fatalf("verify=%d %s", verify.Code, verify.Body.String())
 			}
 			grant := verify.Result().Cookies()[0]
 			challenge, ceremony := beginHubTestBootstrapRegistration(t, s, grant, "Primary", "192.0.2.1:1234")
 			_, credential := hubTestAssertionCredential(t)
-			body := hubTestRegistrationBody(t, credential, challenge, s.passkey.endpoint.Origin, s.passkey.endpoint.RPID)
+			body := hubTestRegistrationBody(t, credential, challenge, s.passkey.Endpoint.Origin, s.passkey.Endpoint.RPID)
 			r := httptest.NewRequest(http.MethodPost, "http://localhost:8090/api/auth/bootstrap/register/finish?return="+url.QueryEscape(tc.returnPath), strings.NewReader(body))
-			r.Header.Set("Origin", s.passkey.endpoint.Origin)
+			r.Header.Set("Origin", s.passkey.Endpoint.Origin)
 			r.Header.Set("Content-Type", "application/json")
 			r.AddCookie(grant)
 			r.AddCookie(ceremony)
@@ -574,14 +538,14 @@ func TestNativeHandoffAfterFirstPasskeySetup(t *testing.T) {
 			}
 			var session *http.Cookie
 			for _, c := range w.Result().Cookies() {
-				if c.Name == hubSessionCookieName {
+				if c.Name == browserauth.SessionCookieName {
 					session = c
 				}
 			}
 			if session == nil {
 				t.Fatalf("no session cookie: %v", w.Result().Cookies())
 			}
-			authorized := nativeAuthorize(h, "", s.passkey.endpoint.Origin, nativeChallenge(), session)
+			authorized := nativeAuthorize(h, "", s.passkey.Endpoint.Origin, nativeChallenge(), session)
 			if tc.name != "native" {
 				if authorized.Code != http.StatusForbidden {
 					t.Fatalf("setup without native return approved a handoff: %d", authorized.Code)
@@ -589,7 +553,7 @@ func TestNativeHandoffAfterFirstPasskeySetup(t *testing.T) {
 				return
 			}
 			code := nativeCode(t, authorized, nativeChallenge())
-			if w := nativeRedeem(h, "", s.passkey.endpoint.Origin, code, nativeTestVerifier); w.Code != http.StatusOK {
+			if w := nativeRedeem(h, "", s.passkey.Endpoint.Origin, code, nativeTestVerifier); w.Code != http.StatusOK {
 				t.Fatalf("redeem after setup=%d %s", w.Code, w.Body.String())
 			}
 		})

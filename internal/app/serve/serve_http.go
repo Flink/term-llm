@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/term-llm/term-llm/internal/app/serve/browserauth"
 	appserver "github.com/term-llm/term-llm/internal/app/serve/server"
 	"github.com/term-llm/term-llm/internal/usage"
 )
@@ -40,9 +41,7 @@ func (s *serveServer) Start() (startErr error) {
 	s.skillsCacheMu.Lock()
 	s.skillsByDir = nil
 	s.skillsCacheMu.Unlock()
-	s.mentionsCacheMu.Lock()
-	s.mentionsByRoot = nil
-	s.mentionsCacheMu.Unlock()
+	s.mentionSearch.Reset()
 	if s.cfg.ui {
 		s.providerCreds.Warm(s.cfgRef)
 	}
@@ -101,10 +100,10 @@ func (s *serveServer) httpHandler() http.Handler {
 	// so handlers see /v1/..., /images/..., / etc. without the prefix.
 	inner := http.NewServeMux()
 	if s.browserAuth != nil {
-		s.browserAuth.registerPasskeyRoutes(inner)
-		inner.HandleFunc("/auth/security", s.browserAuth.handleSecurityPage)
-		inner.HandleFunc("/dist/hub.js", handleBrowserAuthAsset)
-		inner.HandleFunc("/dist/hub.css", handleBrowserAuthAsset)
+		s.browserAuth.RegisterRoutes(inner)
+		inner.HandleFunc("/auth/security", s.browserAuth.HandleSecurityPage)
+		inner.HandleFunc("/dist/hub.js", browserauth.HandleAsset)
+		inner.HandleFunc("/dist/hub.css", browserauth.HandleAsset)
 	}
 
 	inner.HandleFunc("/healthz", s.handleHealth)
@@ -114,7 +113,9 @@ func (s *serveServer) httpHandler() http.Handler {
 		inner.HandleFunc("/v1/linked-devices/", s.auth(s.cors(s.linkedDevices.Handler().ServeHTTP)))
 	}
 	inner.HandleFunc("/v1/models", s.auth(s.cors(s.handleModels)))
-	inner.HandleFunc("/v1/mentions/search", s.auth(s.cors(s.handleMentionSearch)))
+	inner.HandleFunc("/v1/mentions/search", s.auth(s.cors(func(w http.ResponseWriter, r *http.Request) {
+		s.mentionSearch.Handle(s, resolveRequestSessionID(r), isFirstPartyUIResponseRequest(r), w, r)
+	})))
 	inner.HandleFunc("/v1/skills", s.auth(s.cors(s.handleDraftSkills)))
 	inner.HandleFunc("/v1/agents", s.auth(s.cors(s.handleAgentCatalog)))
 	inner.HandleFunc("/v1/responses", s.auth(s.cors(s.handleResponses)))
@@ -126,10 +127,18 @@ func (s *serveServer) httpHandler() http.Handler {
 	inner.HandleFunc("/v1/live/sessions", s.auth(s.cors(s.handleLiveSessions)))
 	inner.HandleFunc("/v1/live/sessions/", s.auth(s.cors(s.handleLiveSessionByID)))
 	if s.jobsV2 != nil {
-		inner.HandleFunc("/v2/jobs", s.auth(s.cors(s.handleJobsV2)))
-		inner.HandleFunc("/v2/jobs/", s.auth(s.cors(s.handleJobV2ByID)))
-		inner.HandleFunc("/v2/runs", s.auth(s.cors(s.handleRunsV2)))
-		inner.HandleFunc("/v2/runs/", s.auth(s.cors(s.handleRunV2ByID)))
+		inner.HandleFunc("/v2/jobs", s.auth(s.cors(func(w http.ResponseWriter, r *http.Request) {
+			s.jobsHTTP().Jobs(w, r)
+		})))
+		inner.HandleFunc("/v2/jobs/", s.auth(s.cors(func(w http.ResponseWriter, r *http.Request) {
+			s.jobsHTTP().JobByID(w, r)
+		})))
+		inner.HandleFunc("/v2/runs", s.auth(s.cors(func(w http.ResponseWriter, r *http.Request) {
+			s.jobsHTTP().Runs(w, r)
+		})))
+		inner.HandleFunc("/v2/runs/", s.auth(s.cors(func(w http.ResponseWriter, r *http.Request) {
+			s.jobsHTTP().RunByID(w, r)
+		})))
 	}
 
 	inner.HandleFunc("/images/", s.auth(s.cors(s.handleImage)))
@@ -141,14 +150,16 @@ func (s *serveServer) httpHandler() http.Handler {
 	if s.cfg.filesDir != "" {
 		inner.HandleFunc("/files/", s.auth(s.cors(s.handleFile)))
 	}
-	if s.widgetsMgr != nil {
+	if s.widgetEndpoints.Manager != nil {
 		s.registerWidgetRoutes(inner)
 	}
 	if s.extensions != nil {
 		s.registerExtensionRoutes(inner)
 	}
 	inner.HandleFunc("/v1/capabilities", s.auth(s.cors(s.handleCapabilities)))
-	inner.HandleFunc("/v1/sharing/capabilities", s.auth(s.cors(s.handleSharingCapabilities)))
+	inner.HandleFunc("/v1/sharing/capabilities", s.auth(s.cors(func(w http.ResponseWriter, r *http.Request) {
+		s.sharing.HandleCapabilities(s, w, r)
+	})))
 	inner.HandleFunc("/v1/project-directories", s.auth(s.cors(s.handleProjectDirectories)))
 	inner.HandleFunc("/v1/projects", s.auth(s.cors(s.handleProjects)))
 	inner.HandleFunc("/v1/projects/order", s.auth(s.cors(s.handleProjectsOrder)))
@@ -156,13 +167,24 @@ func (s *serveServer) httpHandler() http.Handler {
 	inner.HandleFunc("/v1/sidebar", s.auth(s.cors(s.handleSidebar)))
 	inner.HandleFunc("/v1/events", s.auth(s.cors(s.handleEvents)))
 	inner.HandleFunc("/v1/events/poll", s.auth(s.cors(s.handleEventPoll)))
-	inner.HandleFunc("/v1/mcp/oauth/flows/", s.auth(s.cors(s.handleMCPOAuthFlow)))
-	inner.HandleFunc("/v1/mcp/catalogue", s.auth(s.cors(s.handleMCPCatalogue)))
-	inner.HandleFunc("/v1/mcp/servers", s.auth(s.cors(s.handleMCPServers)))
-	inner.HandleFunc("/v1/mcp/servers/", s.auth(s.cors(s.handleMCPServerByName)))
+	inner.HandleFunc("/v1/mcp/oauth/flows/", s.auth(s.cors(func(w http.ResponseWriter, r *http.Request) {
+		s.mcpHTTP().OAuthFlow(w, r)
+	})))
+	inner.HandleFunc("/v1/mcp/catalogue", s.auth(s.cors(func(w http.ResponseWriter, r *http.Request) {
+		s.mcpHTTP().Handler.Catalogue(w, r)
+	})))
+	inner.HandleFunc("/v1/mcp/servers", s.auth(s.cors(func(w http.ResponseWriter, r *http.Request) {
+		s.mcpHTTP().Handler.Servers(w, r)
+	})))
+	inner.HandleFunc("/v1/mcp/servers/", s.auth(s.cors(func(w http.ResponseWriter, r *http.Request) {
+		s.mcpHTTP().Handler.ServerByName(w, r)
+	})))
+
 	// OAuth callbacks cannot carry the serve bearer token. A high-entropy,
 	// single-use SDK state value is the capability checked by this handler.
-	inner.HandleFunc("/v1/mcp/oauth/callback", s.handleMCPOAuthCallback)
+	inner.HandleFunc("/v1/mcp/oauth/callback", func(w http.ResponseWriter, r *http.Request) {
+		s.mcpHTTP().OAuthCallback(w, r)
+	})
 	inner.HandleFunc("/v1/sessions/status", s.auth(s.cors(s.handleSessionsStatus)))
 	inner.HandleFunc("/v1/attention", s.auth(s.cors(s.handleAttention)))
 	inner.HandleFunc("/v1/sessions/search", s.auth(s.cors(s.handleSessionsSearch)))
@@ -176,7 +198,9 @@ func (s *serveServer) httpHandler() http.Handler {
 	inner.HandleFunc("/v1/sessions/", s.auth(s.cors(s.handleSessionByID)))
 	inner.HandleFunc("/api/sessions/", s.auth(s.cors(s.handleSideQuestion)))
 	inner.HandleFunc("/v1/push/subscribe", s.auth(s.cors(s.handlePushSubscribe)))
-	inner.HandleFunc("/v1/push/presence", s.auth(s.cors(s.handleNotificationPresence)))
+	inner.HandleFunc("/v1/push/presence", s.auth(s.cors(func(w http.ResponseWriter, r *http.Request) {
+		s.notifications.HandlePresence(s, w, r)
+	})))
 
 	inner.HandleFunc("/v1/sessions", s.auth(s.cors(s.handleSessions)))
 	if registerServeBrowserFixtureRoutes != nil {
@@ -202,7 +226,7 @@ func (s *serveServer) httpHandler() http.Handler {
 	mux := http.NewServeMux()
 	var handler http.Handler = inner
 	if s.browserAuth != nil {
-		handler = s.browserAuth.passkeyAuth(handler)
+		handler = s.browserAuth.Auth(handler)
 	}
 	mux.Handle(prefix+"/", http.StripPrefix(prefix, handler))
 

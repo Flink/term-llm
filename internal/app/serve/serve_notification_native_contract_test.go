@@ -18,6 +18,7 @@ import (
 	"time"
 
 	appnotify "github.com/term-llm/term-llm/internal/app/notify"
+	"github.com/term-llm/term-llm/internal/app/serve/notification"
 	"github.com/term-llm/term-llm/internal/llm/engine"
 	"github.com/term-llm/term-llm/internal/llm/mockprovider"
 	"github.com/term-llm/term-llm/internal/session"
@@ -151,7 +152,7 @@ func postNotificationNativePresence(t *testing.T, s *serveServer, origin session
 	r := httptest.NewRequest(http.MethodPost, "/v1/push/presence", bytes.NewReader(body))
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
-	s.handleNotificationPresence(w, r)
+	s.notifications.HandlePresence(s, w, r)
 	return w
 }
 
@@ -160,11 +161,11 @@ func notificationNativeRequest(origin session.NotificationOrigin, path, body str
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set(requestSessionIDHeader, "wake-parent")
 	r.Header.Set("X-Term-LLM-UI-Version", "test")
-	r.Header.Set(requestNotificationVersionHeader, "2")
+	r.Header.Set(notification.VersionHeader, "2")
 	r.Header.Set(requestPushSubscriptionHeader, origin.SubscriptionID)
-	r.Header.Set(requestNotificationWindowHeader, origin.WindowID)
-	r.Header.Set(requestNotificationDocumentHeader, origin.DocumentID)
-	r.Header.Set(requestNotificationSourceHeader, origin.Source)
+	r.Header.Set(notification.WindowHeader, origin.WindowID)
+	r.Header.Set(notification.DocumentHeader, origin.DocumentID)
+	r.Header.Set(notification.SourceHeader, origin.Source)
 	return r
 }
 

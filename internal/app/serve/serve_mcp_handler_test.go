@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -16,6 +15,7 @@ import (
 	"time"
 
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/term-llm/term-llm/internal/app/serve/mcpweb"
 	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/llm/engine"
@@ -100,9 +100,9 @@ func newServeMCPHandlerTestServer(t *testing.T, store session.Store) (*serveServ
 	return &serveServer{sessionMgr: mgr, store: store}, &created
 }
 
-func decodeServeMCPResponse(t *testing.T, rr *httptest.ResponseRecorder) serveMCPSessionResponse {
+func decodeServeMCPResponse(t *testing.T, rr *httptest.ResponseRecorder) mcpweb.SessionResponse {
 	t.Helper()
-	var resp serveMCPSessionResponse
+	var resp mcpweb.SessionResponse
 	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode response %q: %v", rr.Body.String(), err)
 	}
@@ -639,7 +639,7 @@ func TestHandleSessionMCPPatchKeepsAuthRequiredSelection(t *testing.T) {
 			if !reflect.DeepEqual(resp.Enabled, selection) {
 				t.Fatalf("enabled = %v, want %v", resp.Enabled, selection)
 			}
-			var authView *serveMCPServerView
+			var authView *mcpweb.ServerView
 			for i := range resp.Servers {
 				if resp.Servers[i].Name == "protected" {
 					authView = &resp.Servers[i]

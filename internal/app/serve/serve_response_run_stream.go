@@ -281,7 +281,7 @@ func (s *serveServer) handleResponseByID(w http.ResponseWriter, r *http.Request)
 	}
 	run, ok := mgr.get(runID)
 	if !ok {
-		if len(parts) == 2 && parts[1] == "cancel" && r.Method == http.MethodPost && s.cancelNotificationTurn(w, r, runID) {
+		if len(parts) == 2 && parts[1] == "cancel" && r.Method == http.MethodPost && s.notifications.CancelTurn(s, w, r, runID) {
 			return
 		}
 		writeOpenAIError(w, http.StatusNotFound, "invalid_request_error", "response not found")
@@ -314,7 +314,7 @@ func (s *serveServer) handleResponseByID(w http.ResponseWriter, r *http.Request)
 			writeOpenAIError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method not allowed")
 			return
 		}
-		after, err := parseNonNegativeIntQuery(r, "after", 0)
+		after, err := wire.NonNegativeIntQuery(r, "after", 0)
 		if err != nil {
 			writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
 			return
@@ -341,7 +341,7 @@ func (s *serveServer) handleResponseByID(w http.ResponseWriter, r *http.Request)
 			}
 		}
 
-		if !s.retireNotificationTurn(r.Context(), runID) {
+		if !s.notifications.RetireTurn(s, r.Context(), runID) {
 			writeOpenAIError(w, 500, "server_error", "failed to cancel notification turn")
 			return
 		}
@@ -775,7 +775,7 @@ func (s *serveServer) startResponseRun(runtime *serveRuntime, stateful bool, rep
 		}
 		return createdRun, nil
 	}
-	if s.commitActiveForSession(context.Background(), sessionID) {
+	if s.commitFeature().ActiveForSession(context.Background(), sessionID) {
 		cancel()
 		mgr.delete(respID)
 		if options.onDone != nil {

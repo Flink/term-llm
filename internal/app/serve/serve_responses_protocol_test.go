@@ -25,6 +25,7 @@ import (
 
 	webpush "github.com/SherClockHolmes/webpush-go"
 	appnotify "github.com/term-llm/term-llm/internal/app/notify"
+	appserver "github.com/term-llm/term-llm/internal/app/serve/server"
 	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/llm"
 	"github.com/term-llm/term-llm/internal/llm/core"
@@ -3910,7 +3911,7 @@ func TestResolveServeToken(t *testing.T) {
 			requireAuth: false,
 			generate:    gen,
 			wantToken:   "",
-			wantSource:  tokenSourceNone,
+			wantSource:  appserver.TokenSourceNone,
 		},
 		{
 			name:        "flag wins over env",
@@ -3919,7 +3920,7 @@ func TestResolveServeToken(t *testing.T) {
 			requireAuth: true,
 			generate:    gen,
 			wantToken:   "flag-token",
-			wantSource:  tokenSourceFlag,
+			wantSource:  appserver.TokenSourceFlag,
 		},
 		{
 			name:        "env used when no flag",
@@ -3928,7 +3929,7 @@ func TestResolveServeToken(t *testing.T) {
 			requireAuth: true,
 			generate:    gen,
 			wantToken:   "env-token",
-			wantSource:  tokenSourceEnv,
+			wantSource:  appserver.TokenSourceEnv,
 		},
 		{
 			name:        "env whitespace trimmed",
@@ -3937,7 +3938,7 @@ func TestResolveServeToken(t *testing.T) {
 			requireAuth: true,
 			generate:    gen,
 			wantToken:   "env-token",
-			wantSource:  tokenSourceEnv,
+			wantSource:  appserver.TokenSourceEnv,
 		},
 		{
 			name:        "flag whitespace falls back to env",
@@ -3946,7 +3947,7 @@ func TestResolveServeToken(t *testing.T) {
 			requireAuth: true,
 			generate:    gen,
 			wantToken:   "env-token",
-			wantSource:  tokenSourceEnv,
+			wantSource:  appserver.TokenSourceEnv,
 		},
 		{
 			name:        "auto-generated when nothing set",
@@ -3955,7 +3956,7 @@ func TestResolveServeToken(t *testing.T) {
 			requireAuth: true,
 			generate:    gen,
 			wantToken:   "generated-token",
-			wantSource:  tokenSourceGenerated,
+			wantSource:  appserver.TokenSourceGenerated,
 		},
 		{
 			name:        "generate error propagates",
@@ -3969,7 +3970,7 @@ func TestResolveServeToken(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			tok, source, err := resolveServeToken(tc.flag, tc.env, tc.requireAuth, tc.generate)
+			tok, source, err := appserver.ResolveToken(tc.flag, tc.env, tc.requireAuth, tc.generate)
 			if tc.wantErr {
 				if err == nil {
 					t.Fatal("expected error, got nil")
