@@ -30,6 +30,22 @@ import { readJSON } from '../platform/storage';
 import * as clipboard from '../platform/clipboard';
 import type { MentionSearchResponse } from '../domain/completions';
 
+// jsdom uses a native interval for its animation-frame and focus-fixup loop.
+// If that interval starts under fake timers, restoring real timers can discard
+// it while jsdom still thinks it is running, hanging later frame callbacks.
+vi.setConfig({
+  fakeTimers: {
+    toFake: [
+      'Date',
+      'performance',
+      'setTimeout',
+      'clearTimeout',
+      'requestAnimationFrame',
+      'cancelAnimationFrame',
+    ],
+  },
+});
+
 const config: AppConfig = {
   prefix: '/ui',
   version: 'v1',
@@ -2848,11 +2864,6 @@ describe('Preact-owned chat surfaces', () => {
     } finally {
       if (descriptor) Object.defineProperty(navigator, 'clipboard', descriptor);
       else Object.defineProperty(navigator, 'clipboard', { configurable: true, value: undefined });
-      // jsdom starts its rendering-update interval lazily (focus fixup runs when
-      // the focused fullscreen button unmounts). Under fake timers that interval
-      // is fake; dropping it would leave jsdom believing the loop still runs, so
-      // later requestAnimationFrame callbacks never fire. Let it stop itself.
-      vi.runOnlyPendingTimers();
       vi.useRealTimers();
     }
   });
