@@ -192,6 +192,17 @@ func TestChildBarrierWaitsForGrandchildAndReportsFinalResponse(t *testing.T) {
 		output: "grandchild secret output",
 	}
 	f := newChildBarrierFixture(t, mock, grandchild)
+	firstTurnText := make(chan struct{})
+	var firstTurnOnce sync.Once
+	var firstTurnBuf strings.Builder
+	f.onEvent = func(event core.Event) {
+		if event.Type == core.EventTextDelta {
+			firstTurnBuf.WriteString(event.Text)
+			if strings.Contains(firstTurnBuf.String(), "moving on without waiting") {
+				firstTurnOnce.Do(func() { close(firstTurnText) })
+			}
+		}
+	}
 
 	type outcome struct {
 		result runpkg.Result
@@ -204,6 +215,11 @@ func TestChildBarrierWaitsForGrandchildAndReportsFinalResponse(t *testing.T) {
 	}()
 
 	<-grandchild.entered
+	select {
+	case <-firstTurnText:
+	case <-time.After(5 * time.Second):
+		t.Fatal("child did not finish its initial turn")
+	}
 	// The child's own turn is finished; the run must still be alive because a
 	// grandchild it never waited for is running.
 	select {
@@ -543,12 +559,13 @@ func TestHostedChildBarrierResetsStructuredOutputCapture(t *testing.T) {
 	sink := &barrierChildSink{handle: handle}
 	runner := newCmdRunner(f.env.cfg, cmdRunnerOptions{Store: f.store, Tools: "spawn_agent", ToolsSet: true}).(*cmdRunner)
 	outputTool := &runpkg.HostOutputTool{Name: "set_output", Param: "content", Description: "Report the final result", Schema: map[string]any{"type": "object"}}
+	mock := mockprovider.NewMockProvider("mock").
+		AddToolCall("call-output", "set_output", map[string]any{"content": "stale_structured_report"}).
+		AddTextResponse("fresh lifecycle report")
 	env, err := runner.prepare(ctx, runpkg.Request{
 		Platform: runpkg.PlatformWeb, SessionID: childID, ParentSessionID: f.parent.ID, IsSubagent: true, Persist: true,
-		Cwd: t.TempDir(), Provider: "debug", Model: "fast", AgentName: "drill-child",
-		// The debug provider's DSL turns this prompt into a call of the agent's
-		// finishing output tool, exactly as a real child captures structured output.
-		Prompt:         "call set_output content=stale_structured_report",
+		Cwd: t.TempDir(), ProviderInstance: mock, AgentName: "drill-child",
+		Prompt:         "report structured output",
 		HostOutputTool: outputTool,
 	}, sink)
 	if err != nil {
@@ -568,7 +585,7 @@ func TestHostedChildBarrierResetsStructuredOutputCapture(t *testing.T) {
 	if strings.Contains(reported, "stale_structured_report") {
 		t.Fatalf("lifecycle turn reported the previous turn's capture: %q", reported)
 	}
-	if !strings.Contains(reported, "Debug Provider Output") {
+	if !strings.Contains(reported, "fresh lifecycle report") {
 		t.Fatalf("reported child output = %q, want the lifecycle turn's own report", reported)
 	}
 	if record := agentRunRecord(t, f.store, pending.ID); record.NotifiedAt.IsZero() {
@@ -613,9 +630,12 @@ func TestHostedChildBarrierRetainsRuntimeAndDeliversPendingResults(t *testing.T)
 	}).(*childRunHandle)
 	sink := &barrierChildSink{handle: handle}
 	runner := newCmdRunner(f.env.cfg, cmdRunnerOptions{Store: f.store, Tools: "spawn_agent", ToolsSet: true}).(*cmdRunner)
+	mock := mockprovider.NewMockProvider("mock").
+		AddTextResponse("hosted child own turn").
+		AddTextResponse("hosted child lifecycle report")
 	env, err := runner.prepare(ctx, runpkg.Request{
 		Platform: runpkg.PlatformWeb, SessionID: childID, ParentSessionID: f.parent.ID, IsSubagent: true,
-		Persist: true, Cwd: t.TempDir(), Provider: "debug", Model: "fast",
+		Persist: true, Cwd: t.TempDir(), ProviderInstance: mock,
 	}, sink)
 	if err != nil {
 		t.Fatal(err)

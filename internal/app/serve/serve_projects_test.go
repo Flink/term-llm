@@ -39,12 +39,7 @@ func newServeProjectTestServer(t *testing.T) (*serveServer, *session.SQLiteStore
 
 func initGitProject(t *testing.T) string {
 	t.Helper()
-	dir := t.TempDir()
-	cmd := exec.Command("git", "init", "-q", dir)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Skipf("git init unavailable: %v: %s", err, out)
-	}
-	return dir
+	return newEmptyGitRepoForTest(t)
 }
 
 func TestResolveServeProjectsRequestedTriStateAndWebScope(t *testing.T) {
@@ -70,6 +65,7 @@ func TestResolveServeProjectsRequestedTriStateAndWebScope(t *testing.T) {
 }
 
 func TestResolveProjectPathValidationAndGitNormalization(t *testing.T) {
+	t.Parallel()
 	nonGit := t.TempDir()
 	resolved, err := resolveProjectPath(nonGit)
 	if err != nil || resolved.Git || !sameServePath(resolved.CanonicalDir, nonGit) {
@@ -192,6 +188,7 @@ func TestCanonicalProjectStoragePathUsesWindowsCaseIdentity(t *testing.T) {
 }
 
 func TestProjectCreateClaimsMatchingHistoricalSessions(t *testing.T) {
+	t.Parallel()
 	srv, store := newServeProjectTestServer(t)
 	projectDir := t.TempDir()
 	otherDir := t.TempDir()
@@ -223,6 +220,7 @@ func TestProjectCreateClaimsMatchingHistoricalSessions(t *testing.T) {
 }
 
 func TestProjectPatchRestoreClaimsSessionsCreatedWhileArchived(t *testing.T) {
+	t.Parallel()
 	srv, store := newServeProjectTestServer(t)
 	ctx := context.Background()
 	root := t.TempDir()
@@ -254,6 +252,7 @@ func TestProjectPatchRestoreClaimsSessionsCreatedWhileArchived(t *testing.T) {
 }
 
 func TestProjectHandlersDryRunCreateDuplicateArchiveRestore(t *testing.T) {
+	t.Parallel()
 	srv, _ := newServeProjectTestServer(t)
 	projectDir := t.TempDir()
 	request := func(method, target, body string) *httptest.ResponseRecorder {
@@ -341,6 +340,7 @@ func TestKeepCachedProjectStatusPrefersFreshDetailAndNewerResults(t *testing.T) 
 }
 
 func TestResolveWorkspacePolicyAndImmutableBinding(t *testing.T) {
+	t.Parallel()
 	srv, store := newServeProjectTestServer(t)
 	ctx := context.Background()
 	root := t.TempDir()
@@ -448,7 +448,6 @@ func TestProjectWorkspaceRejectsCrossProjectAndFallsBackOnlyAfterManagedWorktree
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = worktree.Remove(context.Background(), managedA.Dir, worktree.RemoveOptions{Force: true}) })
 	var typed *serveWorkspaceError
 	if _, err := srv.resolveWorkspace(ctx, serveWorkspaceRequest{ProjectID: projectB.ID, WorktreeDir: managedA.Dir, FirstPartyUI: true, FreshConversation: true}); !errors.As(err, &typed) || typed.Code != "workspace_conflict" {
 		t.Fatalf("cross-project worktree error = %#v", err)
@@ -459,7 +458,6 @@ func TestProjectWorkspaceRejectsCrossProjectAndFallsBackOnlyAfterManagedWorktree
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("create external worktree: %v: %s", err, out)
 	}
-	t.Cleanup(func() { _ = exec.Command("git", "-C", repoA, "worktree", "remove", "--force", externalDir).Run() })
 	if _, err := srv.resolveWorkspace(ctx, serveWorkspaceRequest{ProjectID: projectA.ID, WorktreeDir: externalDir, FirstPartyUI: true, FreshConversation: true}); !errors.As(err, &typed) || typed.Code != "workspace_conflict" {
 		t.Fatalf("external worktree error = %#v", err)
 	}
@@ -681,6 +679,7 @@ func TestReadOnlyCurrentSchemaRestoresProjectSessionThroughProjectReader(t *test
 }
 
 func TestProjectDiscoveryRevalidatesCanonicalIdentity(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("symlink replacement requires platform privileges")
 	}
@@ -1034,7 +1033,6 @@ func TestEvictedProjectRuntimeRecreatesExactWorkspaceBeforeResponse(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = worktree.Remove(context.Background(), managed.Dir, worktree.RemoveOptions{Force: true}) })
 	now := time.Now()
 	persisted := &session.Session{ID: "evicted-project-runtime", Provider: "mock", Model: "mock-model", Origin: session.OriginWeb, CreatedAt: now, UpdatedAt: now, Status: session.StatusComplete}
 	if err := store.Create(ctx, persisted); err != nil {
@@ -1101,7 +1099,6 @@ func TestFirstPartyResponseBindsProjectAndManagedWorktreeBeforeProvider(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = worktree.Remove(context.Background(), managed.Dir, worktree.RemoveOptions{Force: true}) })
 
 	var provider *mockprovider.MockProvider
 	var manager *tools.ToolManager
@@ -1700,7 +1697,6 @@ func TestProjectWorktreeSwitchMovesExistingConversation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = worktree.Remove(context.Background(), wt.Dir, worktree.RemoveOptions{Force: true}) })
 	now := time.Now()
 	sess := &session.Session{ID: "switch-session", Provider: "mock", Model: "mock", Origin: session.OriginWeb, CreatedAt: now, UpdatedAt: now, Status: session.StatusActive}
 	if err := store.Create(context.Background(), sess); err != nil {
@@ -1807,8 +1803,6 @@ func TestProjectScopedWorktreesUseIndependentRepositoriesAndLegacyAlias(t *testi
 			t.Fatalf("decode project %s worktree: %#v, %v", project.Name, payload, err)
 		}
 		createdDirs[project.ID] = payload.Worktree.Dir
-		dir := payload.Worktree.Dir
-		t.Cleanup(func() { _ = worktree.Remove(context.Background(), dir, worktree.RemoveOptions{Force: true}) })
 	}
 	listA := httptest.NewRecorder()
 	srv.handleProjectByID(listA, httptest.NewRequest(http.MethodGet, "/v1/projects/"+projectA.ID+"/worktrees", nil))
@@ -1869,7 +1863,6 @@ func TestBootstrapMatchingRulesAreConservative(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = worktree.Remove(context.Background(), managed.Dir, worktree.RemoveOptions{Force: true}) })
 	gitProject := resolvedProjectPath{CanonicalDir: gitRoot, Git: true}
 	for _, tc := range []struct {
 		name string
@@ -1921,7 +1914,6 @@ func TestInitializeServeProjectsBootstrapsAndBackfillsOnlyOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = worktree.Remove(context.Background(), managed.Dir, worktree.RemoveOptions{Force: true}) })
 	other := t.TempDir()
 	createHistorical := func(id, cwd, worktreeDir string) {
 		now := time.Now()

@@ -39,7 +39,7 @@ func TestOwnedCommandConnSendsSIGTERMAfterEOF(t *testing.T) {
 		t.Fatal(err)
 	}
 	pid := waitMCPPID(t, pidPath)
-	conn := &ownedCommandConn{Connection: fakeMCPConnection{}, cmd: owned, terminate: time.Second}
+	conn := &ownedCommandConn{Connection: fakeMCPConnection{}, cmd: owned, terminate: 100 * time.Millisecond}
 	done := make(chan error, 1)
 	go func() { done <- conn.Close() }()
 	select {

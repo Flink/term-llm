@@ -14,11 +14,13 @@ import (
 )
 
 func TestProxyReleaseContextChecksumsAndStaticContract(t *testing.T) {
+	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("release preparation uses POSIX shell tools")
 	}
 	for _, mode := range []string{"valid", "bad-checksum", "dynamic"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			dir := t.TempDir()
 			fixtures := filepath.Join(dir, "fixtures")
 			bin := filepath.Join(dir, "bin")

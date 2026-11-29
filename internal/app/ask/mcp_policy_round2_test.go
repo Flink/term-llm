@@ -36,7 +36,7 @@ func TestMCPPolicyAskLegacyResumePreservesStateDuringLoadFailure(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			db := filepath.Join(t.TempDir(), "sessions.db")
+			db := seedAskSessionDB(t, filepath.Join(t.TempDir(), "sessions.db"))
 			body := fmt.Sprintf("default_provider: mock\nproviders: {mock: {model: mock-model}}\nsessions: {enabled: true, path: %q}\nskills: {enabled: false}\nagents: {search_paths: [%q]}\n", db, search)
 			if err := os.WriteFile(filepath.Join(root, "config.yaml"), []byte(body), 0600); err != nil {
 				t.Fatal(err)

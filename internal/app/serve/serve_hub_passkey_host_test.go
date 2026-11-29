@@ -27,11 +27,22 @@ func configureTestPasskeyHub(t *testing.T, s *hubServer, base string) *hubServer
 	if err := os.Mkdir(authDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	store, err := passkeyauth.OpenStore(passkeyauth.StoreOptions{Path: filepath.Join(authDir, "auth.json"), RPID: endpoint.RPID, UserName: hubPasskeyUserName})
+	store, err := passkeyauth.OpenStore(passkeyauth.StoreOptions{
+		Path:      filepath.Join(authDir, "auth.json"),
+		RPID:      endpoint.RPID,
+		UserName:  hubPasskeyUserName,
+		WriteFile: os.WriteFile,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	sessions, err := passkeyauth.OpenSessions(passkeyauth.SessionsOptions{Path: filepath.Join(authDir, "sessions.json"), RPID: endpoint.RPID, UserID: store.User().ID, ValidCredential: func(string) bool { return true }})
+	sessions, err := passkeyauth.OpenSessions(passkeyauth.SessionsOptions{
+		Path:            filepath.Join(authDir, "sessions.json"),
+		RPID:            endpoint.RPID,
+		UserID:          store.User().ID,
+		ValidCredential: func(string) bool { return true },
+		WriteFile:       os.WriteFile,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

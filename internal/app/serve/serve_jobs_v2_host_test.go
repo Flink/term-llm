@@ -50,8 +50,7 @@ func TestJobsV2OnceProgramRunLifecycle(t *testing.T) {
 		t.Fatalf("missing job id")
 	}
 
-	deadline := time.Now().Add(8 * time.Second)
-	for {
+	waitForServeCondition(t, 8*time.Second, func() bool {
 		listReq := httptest.NewRequest(http.MethodGet, "/v2/runs?job_id="+created.ID, nil)
 		listRR := httptest.NewRecorder()
 		srv.handleRunsV2(listRR, listReq)
@@ -71,15 +70,11 @@ func TestJobsV2OnceProgramRunLifecycle(t *testing.T) {
 				if !strings.Contains(run.Stdout, "hello-jobs-v2") {
 					t.Fatalf("stdout = %q, want contains hello-jobs-v2", run.Stdout)
 				}
-				break
+				return true
 			}
 		}
-
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for one-off job run")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return false
+	}, "one-off job run to succeed")
 
 	jobReq := httptest.NewRequest(http.MethodGet, "/v2/jobs/"+created.ID, nil)
 	jobRR := httptest.NewRecorder()
@@ -237,17 +232,10 @@ func TestJobsV2ManualTriggerAndCancel(t *testing.T) {
 		t.Fatalf("decode run: %v", err)
 	}
 
-	deadline := time.Now().Add(3 * time.Second)
-	for {
+	waitForServeCondition(t, 3*time.Second, func() bool {
 		current, err := mgr.GetRun(run.ID)
-		if err == nil && (current.Status == jobsV2RunRunning || current.Status == jobsV2RunClaimed) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("run did not start in time")
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		return err == nil && (current.Status == jobsV2RunRunning || current.Status == jobsV2RunClaimed)
+	}, "run to start")
 
 	cancelReq := httptest.NewRequest(http.MethodPost, "/v2/runs/"+run.ID+"/cancel", nil)
 	cancelRR := httptest.NewRecorder()
@@ -258,18 +246,10 @@ func TestJobsV2ManualTriggerAndCancel(t *testing.T) {
 
 	// Allow generous time for: SIGKILL delivery → process exit → WaitDelay pipe
 	// drain → cmd.Output() return → ctx.Err() check → finishRun DB write → poll.
-	deadline = time.Now().Add(10 * time.Second)
-	for {
+	waitForServeCondition(t, 10*time.Second, func() bool {
 		current, err := mgr.GetRun(run.ID)
-		if err == nil && current.Status == jobsV2RunCancelled {
-			break
-		}
-		if time.Now().After(deadline) {
-			current, _ := mgr.GetRun(run.ID)
-			t.Fatalf("run did not cancel in time, last status=%s", current.Status)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		return err == nil && current.Status == jobsV2RunCancelled
+	}, "run to cancel")
 }
 
 func TestJobsV2CreateDefaultsEnabledWhenOmitted(t *testing.T) {
@@ -453,17 +433,10 @@ func TestJobsV2RunEventsEndpoint(t *testing.T) {
 		t.Fatalf("decode run: %v", err)
 	}
 
-	deadline := time.Now().Add(5 * time.Second)
-	for {
+	waitForServeCondition(t, 5*time.Second, func() bool {
 		current, err := mgr.GetRun(run.ID)
-		if err == nil && current.Status == jobsV2RunSucceeded {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for run success")
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		return err == nil && current.Status == jobsV2RunSucceeded
+	}, "run success")
 
 	eventsReq := httptest.NewRequest(http.MethodGet, "/v2/runs/"+run.ID+"/events", nil)
 	eventsRR := httptest.NewRecorder()
@@ -552,18 +525,14 @@ func TestJobsV2LLMProgressiveRunStoresEnvelopeAndProgressEvents(t *testing.T) {
 		t.Fatalf("TriggerJob failed: %v", err)
 	}
 
-	deadline := time.Now().Add(5 * time.Second)
-	for {
+	waitForServeCondition(t, 5*time.Second, func() bool {
 		current, err := mgr.GetRun(run.ID)
 		if err == nil && current.Status == jobsV2RunSucceeded {
 			run = current
-			break
+			return true
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for progressive llm run")
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		return false
+	}, "progressive llm run")
 
 	// Response should be the human-readable output from progressiveOutputText.
 	// With no FinalResponse or FallbackText, it falls back to JSON-marshaled progress state.
@@ -639,18 +608,14 @@ func TestJobsV2_ProgressiveLLM_FinalResponseProse(t *testing.T) {
 		t.Fatalf("TriggerJob failed: %v", err)
 	}
 
-	deadline := time.Now().Add(5 * time.Second)
-	for {
+	waitForServeCondition(t, 5*time.Second, func() bool {
 		current, err := mgr.GetRun(run.ID)
 		if err == nil && current.Status == jobsV2RunTimedOut {
 			run = current
-			break
+			return true
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for progressive prose run")
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		return false
+	}, "progressive prose run")
 
 	// When FinalResponse is set, Response should be the prose, not JSON.
 	expected := "Here are the top 10 sci-fi audiobooks released in the past year."

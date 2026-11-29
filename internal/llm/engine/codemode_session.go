@@ -22,8 +22,9 @@ const codeModeCancelGrace = 2 * time.Second
 // codeModeSessions owns bounded per-session live and terminal cells. Actual
 // external effects retain their session place until the native call returns.
 type codeModeSessions struct {
-	engine *Engine
-	store  *codeModeStore
+	engine       *Engine
+	store        *codeModeStore
+	outputSettle time.Duration // zero uses codeModeOutputSettle
 
 	mu       sync.Mutex // per-engine admission/reset lock, never a process-wide web-session lock
 	sessions map[string]*codeModeSessionCells
@@ -315,6 +316,13 @@ func resolveOutputTokens(requested int) int {
 
 const codeModeOutputSettle = 20 * time.Millisecond
 
+func (a *codeModeAsyncCell) outputSettleDuration() time.Duration {
+	if a.sessions != nil && a.sessions.outputSettle > 0 {
+		return a.sessions.outputSettle
+	}
+	return codeModeOutputSettle
+}
+
 func (a *codeModeAsyncCell) observe(ctx context.Context, yield time.Duration, waitForOutput bool, maxOutputTokens int) core.CodeModeCallResult {
 	maxOutputTokens = resolveOutputTokens(maxOutputTokens)
 	budget := codeModeOutputBudget{tokens: maxOutputTokens, chars: a.sessions.engine.codeModeOutputLimit(), callID: core.CallIDFromContext(ctx)}
@@ -327,6 +335,7 @@ func (a *codeModeAsyncCell) observe(ctx context.Context, yield time.Duration, wa
 		a.mu.Unlock()
 		return result
 	}
+	settleDelay := a.outputSettleDuration()
 	timer := time.NewTimer(yield)
 	defer timer.Stop()
 	var settle *time.Timer
@@ -338,7 +347,7 @@ func (a *codeModeAsyncCell) observe(ctx context.Context, yield time.Duration, wa
 	}()
 	resetSettle := func() {
 		if settle == nil {
-			settle = time.NewTimer(codeModeOutputSettle)
+			settle = time.NewTimer(settleDelay)
 		} else {
 			if !settle.Stop() {
 				select {
@@ -346,7 +355,7 @@ func (a *codeModeAsyncCell) observe(ctx context.Context, yield time.Duration, wa
 				default:
 				}
 			}
-			settle.Reset(codeModeOutputSettle)
+			settle.Reset(settleDelay)
 		}
 		settleC = settle.C
 	}

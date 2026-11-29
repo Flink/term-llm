@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -2892,21 +2893,31 @@ func TestHandleSessionsSearch_DoesNotDropOlderMatchesOutsideRecent2000ListWindow
 		t.Fatalf("AddMessage matching session: %v", err)
 	}
 
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open sqlite: %v", err)
+	}
+	defer db.Close()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin tx: %v", err)
+	}
+	defer tx.Rollback()
+	stmt, err := tx.PrepareContext(ctx, `INSERT INTO sessions (id, number, name, summary, provider, model, mode, origin, cwd, created_at, updated_at, status) VALUES (?, ?, '', ?, 'mock', 'mock-model', ?, ?, '', ?, ?, ?)`)
+	if err != nil {
+		t.Fatalf("prepare insert: %v", err)
+	}
 	for i := 0; i < 2000; i++ {
 		createdAt := base.Add(time.Duration(i+1) * time.Second)
-		sess := &session.Session{
-			ID:        fmt.Sprintf("newer-%04d", i),
-			Provider:  "mock",
-			Model:     "mock-model",
-			Mode:      session.ModeChat,
-			Summary:   fmt.Sprintf("newer session %d", i),
-			CreatedAt: createdAt,
-			UpdatedAt: createdAt,
-			Status:    session.StatusActive,
-		}
-		if err := store.Create(ctx, sess); err != nil {
+		if _, err := stmt.ExecContext(ctx, fmt.Sprintf("newer-%04d", i), i+2, fmt.Sprintf("newer session %d", i), string(session.ModeChat), string(session.OriginTUI), createdAt, createdAt, string(session.StatusActive)); err != nil {
 			t.Fatalf("Create newer session %d: %v", i, err)
 		}
+	}
+	if err := stmt.Close(); err != nil {
+		t.Fatalf("close stmt: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit tx: %v", err)
 	}
 
 	srv := &serveServer{store: store}

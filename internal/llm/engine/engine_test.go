@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -575,59 +576,61 @@ func TestEngineDedupesToolCallsByID(t *testing.T) {
 
 func TestEngineExecutesServerToolsSequentiallyWhenParallelToolCallsDisabled(t *testing.T) {
 	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
 
-	tool := &overlapDetectTool{}
-	registry := NewToolRegistry()
-	registry.Register(tool)
+		tool := &overlapDetectTool{}
+		registry := NewToolRegistry()
+		registry.Register(tool)
 
-	provider := &fakeProvider{
-		script: func(call int, req core.Request) []core.Event {
-			switch call {
-			case 0:
-				return []core.Event{
-					{Type: core.EventToolCall, Tool: &core.ToolCall{ID: "call-1", Name: "overlap_tool", Arguments: json.RawMessage(`{}`)}},
-					{Type: core.EventToolCall, Tool: &core.ToolCall{ID: "call-2", Name: "overlap_tool", Arguments: json.RawMessage(`{}`)}},
-					{Type: core.EventDone},
+		provider := &fakeProvider{
+			script: func(call int, req core.Request) []core.Event {
+				switch call {
+				case 0:
+					return []core.Event{
+						{Type: core.EventToolCall, Tool: &core.ToolCall{ID: "call-1", Name: "overlap_tool", Arguments: json.RawMessage(`{}`)}},
+						{Type: core.EventToolCall, Tool: &core.ToolCall{ID: "call-2", Name: "overlap_tool", Arguments: json.RawMessage(`{}`)}},
+						{Type: core.EventDone},
+					}
+				default:
+					return []core.Event{
+						{Type: core.EventTextDelta, Text: "done"},
+						{Type: core.EventDone},
+					}
 				}
-			default:
-				return []core.Event{
-					{Type: core.EventTextDelta, Text: "done"},
-					{Type: core.EventDone},
-				}
-			}
-		},
-	}
-
-	engine := NewEngine(provider, registry)
-	req := core.Request{
-		Messages:          []core.Message{core.UserText("run tools")},
-		Tools:             []core.ToolSpec{tool.Spec()},
-		ToolChoice:        core.ToolChoice{Mode: core.ToolChoiceAuto},
-		ParallelToolCalls: false,
-	}
-
-	stream, err := engine.Stream(context.Background(), req)
-	if err != nil {
-		t.Fatalf("stream error: %v", err)
-	}
-	defer stream.Close()
-
-	for {
-		event, err := stream.Recv()
-		if err == io.EOF {
-			break
+			},
 		}
+
+		engine := NewEngine(provider, registry)
+		req := core.Request{
+			Messages:          []core.Message{core.UserText("run tools")},
+			Tools:             []core.ToolSpec{tool.Spec()},
+			ToolChoice:        core.ToolChoice{Mode: core.ToolChoiceAuto},
+			ParallelToolCalls: false,
+		}
+
+		stream, err := engine.Stream(context.Background(), req)
 		if err != nil {
-			t.Fatalf("recv error: %v", err)
+			t.Fatalf("stream error: %v", err)
 		}
-		if event.Type == core.EventError && event.Err != nil {
-			t.Fatalf("event error: %v", event.Err)
-		}
-	}
+		defer stream.Close()
 
-	if tool.maxActive.Load() != 1 {
-		t.Fatalf("expected server-executed tools to run sequentially when parallel_tool_calls=false, got max concurrency %d", tool.maxActive.Load())
-	}
+		for {
+			event, err := stream.Recv()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Fatalf("recv error: %v", err)
+			}
+			if event.Type == core.EventError && event.Err != nil {
+				t.Fatalf("event error: %v", event.Err)
+			}
+		}
+
+		if tool.maxActive.Load() != 1 {
+			t.Fatalf("expected server-executed tools to run sequentially when parallel_tool_calls=false, got max concurrency %d", tool.maxActive.Load())
+		}
+	})
 }
 
 func TestEngineToolTimeoutOutputMarksToolEndNonSuccessButContinuesLoop(t *testing.T) {

@@ -75,19 +75,11 @@ func TestSpawnRunnerWaitClosesRunAdmission(t *testing.T) {
 		close(waitDone)
 	}()
 
-	deadline := time.Now().Add(time.Second)
-	for {
+	waitForServeCondition(t, time.Second, func() bool {
 		runner.runMu.Lock()
-		draining := runner.draining
-		runner.runMu.Unlock()
-		if draining {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("Wait() did not close run admission")
-		}
-		time.Sleep(time.Millisecond)
-	}
+		defer runner.runMu.Unlock()
+		return runner.draining
+	}, "Wait() to close run admission")
 	select {
 	case <-waitDone:
 		t.Fatal("Wait() returned while a run was active")
@@ -242,7 +234,7 @@ func TestCompleteChildAgentUsesOutputToolAndRunsHookInChildDirectory(t *testing.
 func TestSpawnRunnerChildUsesRequestedCWD(t *testing.T) {
 	fixture := newChildRunFixture(t, false)
 	childDir := t.TempDir()
-	result, err := fixture.env.runtime.spawnRunner.RunAgentWithCallbackAndOptions(fixture.ctx, "drill-child", "Say hello", 0, "cwd-child", nil, tools.SpawnAgentRunOptions{BaseDir: childDir})
+	result, err := fixture.env.runtime.spawnRunner.RunAgentWithCallbackAndOptions(fixture.ctx, "drill-child", shortDebugChildPrompt, 0, "cwd-child", nil, tools.SpawnAgentRunOptions{BaseDir: childDir})
 	if err != nil {
 		t.Fatal(err)
 	}

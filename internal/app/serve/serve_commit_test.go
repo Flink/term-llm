@@ -27,15 +27,7 @@ func commitAPIGit(t *testing.T, dir string, args ...string) {
 }
 func commitAPIServer(t *testing.T) (*serveServer, session.Store, string) {
 	t.Helper()
-	dir := t.TempDir()
-	commitAPIGit(t, dir, "init", "-q")
-	commitAPIGit(t, dir, "config", "user.name", "Test")
-	commitAPIGit(t, dir, "config", "user.email", "test@example.com")
-	if err := os.WriteFile(filepath.Join(dir, "base.txt"), []byte("base\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	commitAPIGit(t, dir, "add", "-A")
-	commitAPIGit(t, dir, "commit", "-qm", "base")
+	dir := newCommitRepoForTest(t)
 	store, err := session.NewSQLiteStore(session.Config{Enabled: true, Path: filepath.Join(t.TempDir(), "sessions.db")})
 	if err != nil {
 		t.Fatal(err)
@@ -57,6 +49,7 @@ func decodeBody[T any](t *testing.T, rr *httptest.ResponseRecorder) T {
 }
 
 func TestCommitStatusStageAndIdempotentOperation(t *testing.T) {
+	t.Parallel()
 	srv, _, dir := commitAPIServer(t)
 	if err := os.WriteFile(filepath.Join(dir, "base.txt"), []byte("changed\n"), 0644); err != nil {
 		t.Fatal(err)
@@ -93,17 +86,10 @@ func TestCommitStatusStageAndIdempotentOperation(t *testing.T) {
 		t.Fatalf("operation %d: %s", first.Code, first.Body.String())
 	}
 	created := decodeBody[serveCommitOperation](t, first)
-	deadline := time.Now().Add(5 * time.Second)
-	var finished serveCommitOperation
-	for time.Now().Before(deadline) {
-		get := httptest.NewRecorder()
-		srv.handleGetCommitOperation(get, httptest.NewRequest(http.MethodGet, "/", nil), "commit-session", created.ID)
-		finished = decodeBody[serveCommitOperation](t, get)
-		if finished.Status == "succeeded" {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitForCommitOperations(t, srv)
+	get := httptest.NewRecorder()
+	srv.handleGetCommitOperation(get, httptest.NewRequest(http.MethodGet, "/", nil), "commit-session", created.ID)
+	finished := decodeBody[serveCommitOperation](t, get)
 	if finished.Status != "succeeded" || finished.Result == nil {
 		t.Fatalf("finished=%+v", finished)
 	}
@@ -119,6 +105,7 @@ func TestCommitStatusStageAndIdempotentOperation(t *testing.T) {
 }
 
 func TestCommitOperationRejectsStaleFingerprint(t *testing.T) {
+	t.Parallel()
 	srv, _, dir := commitAPIServer(t)
 	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a"), 0644); err != nil {
 		t.Fatal(err)
@@ -137,19 +124,23 @@ func TestCommitOperationRejectsStaleFingerprint(t *testing.T) {
 	rr := httptest.NewRecorder()
 	srv.handleCreateCommitOperation(rr, req, "commit-session")
 	created := decodeBody[serveCommitOperation](t, rr)
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		get := httptest.NewRecorder()
-		srv.handleGetCommitOperation(get, httptest.NewRequest(http.MethodGet, "/", nil), "commit-session", created.ID)
-		op := decodeBody[serveCommitOperation](t, get)
-		if op.Status == "failed" {
-			if op.ErrorKind != gitcommit.ErrStale {
-				t.Fatalf("op=%+v", op)
-			}
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
+	waitForCommitOperations(t, srv)
+	get := httptest.NewRecorder()
+	srv.handleGetCommitOperation(get, httptest.NewRequest(http.MethodGet, "/", nil), "commit-session", created.ID)
+	op := decodeBody[serveCommitOperation](t, get)
+	if op.Status != "failed" || op.ErrorKind != gitcommit.ErrStale {
+		t.Fatalf("op=%+v", op)
 	}
-	t.Fatal("stale operation did not finish")
 }
 func commitTestJSON(v any) string { data, _ := json.Marshal(v); return string(data) }
+
+func waitForCommitOperations(t *testing.T, srv *serveServer) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { srv.commitOperationsWG.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("commit operations did not finish")
+	}
+}

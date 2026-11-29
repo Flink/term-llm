@@ -8,6 +8,7 @@ import (
 )
 
 func TestStagedDeletionIsSupportedAndIntentToAddIsBlocked(t *testing.T) {
+	t.Parallel()
 	r := repoTest(t)
 	if err := os.Remove(filepath.Join(r.root, "base.txt")); err != nil {
 		t.Fatal(err)

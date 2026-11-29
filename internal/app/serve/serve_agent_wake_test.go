@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,7 +21,40 @@ import (
 	"github.com/term-llm/term-llm/internal/tools"
 )
 
+type gatedFirstTurnProvider struct {
+	*mockprovider.MockProvider
+	entered     chan struct{}
+	release     chan struct{}
+	enteredOnce sync.Once
+	gateUsed    atomic.Bool
+}
+
+func newGatedFirstTurnProvider(mock *mockprovider.MockProvider) *gatedFirstTurnProvider {
+	return &gatedFirstTurnProvider{
+		MockProvider: mock,
+		entered:      make(chan struct{}),
+		release:      make(chan struct{}),
+	}
+}
+
+func (p *gatedFirstTurnProvider) Stream(ctx context.Context, req core.Request) (core.Stream, error) {
+	if p.gateUsed.CompareAndSwap(false, true) {
+		p.enteredOnce.Do(func() { close(p.entered) })
+		select {
+		case <-p.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return p.MockProvider.Stream(ctx, req)
+}
+
 func newAgentWakeFixture(t *testing.T, provider *mockprovider.MockProvider) (*serveServer, *session.SQLiteStore, *serveRuntime) {
+	t.Helper()
+	return newAgentWakeFixtureWithProvider(t, provider)
+}
+
+func newAgentWakeFixtureWithProvider(t *testing.T, provider core.Provider) (*serveServer, *session.SQLiteStore, *serveRuntime) {
 	t.Helper()
 	store, err := session.NewSQLiteStore(session.Config{Enabled: true, Path: filepath.Join(t.TempDir(), "session.db")})
 	if err != nil {
@@ -36,7 +70,14 @@ func newAgentWakeFixture(t *testing.T, provider *mockprovider.MockProvider) (*se
 	rt := &serveRuntime{provider: provider, providerKey: "debug", engine: engine.NewEngine(provider, registry), store: store, defaultModel: "fast", platform: "web", sessionMeta: parent}
 	mgr := newServeSessionManager(time.Minute, 10, func(context.Context) (*serveRuntime, error) { return rt, nil })
 	putTestSession(mgr, parent.ID, rt)
-	srv := &serveServer{cfg: serveServerConfig{ui: true}, store: store, sessionMgr: mgr, responseRuns: newServeResponseRunManager(), cfgRef: &config.Config{Providers: map[string]config.ProviderConfig{"debug": {Model: "fast"}}}}
+	srv := &serveServer{
+		cfg:                  serveServerConfig{ui: true},
+		store:                store,
+		sessionMgr:           mgr,
+		responseRuns:         newServeResponseRunManager(),
+		cfgRef:               &config.Config{Providers: map[string]config.ProviderConfig{"debug": {Model: "fast"}}},
+		agentWakeRetryDelays: []time.Duration{time.Millisecond},
+	}
 	// These tests drive reconciliation explicitly; shutdown only bounds worker
 	// cleanup, not a second periodic lifecycle scanner racing the assertions.
 	srv.responseLifecycleOnce.Do(func() {})
@@ -125,13 +166,24 @@ func TestAgentCompletionWakesParentLoopAndExecutesFollowOnTool(t *testing.T) {
 }
 
 func TestAgentWakeCoalescesCompletionsBehindBusyParent(t *testing.T) {
-	provider := mockprovider.NewMockProvider("debug").AddTurn(mockprovider.MockTurn{Text: "initial answer", Delay: 80 * time.Millisecond}).AddTextResponse("combined results")
-	srv, store, rt := newAgentWakeFixture(t, provider)
+	mock := mockprovider.NewMockProvider("debug").AddTextResponse("initial answer").AddTextResponse("combined results")
+	provider := newGatedFirstTurnProvider(mock)
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(provider.release) }) }
+	t.Cleanup(unblock)
+	srv, store, rt := newAgentWakeFixtureWithProvider(t, provider)
 	initial, err := srv.startResponseRun(rt, true, false, []core.Message{core.UserText("initial task")}, core.Request{SessionID: "wake-parent", Model: "fast"}, "wake-parent", startResponseRunOptions{uiSession: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitForServeCondition(t, time.Second, func() bool { return srv.responseRuns.activeRunID("wake-parent") == initial.id }, "parent to own turn")
+	select {
+	case <-provider.entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("initial parent turn did not reach provider")
+	}
+	if srv.responseRuns.activeRunID("wake-parent") != initial.id {
+		t.Fatalf("activeRunID = %q, want %q", srv.responseRuns.activeRunID("wake-parent"), initial.id)
+	}
 	first := putWakeRun(t, store, "completed")
 	second := first
 	second.ID = "wake-child-two"
@@ -141,13 +193,14 @@ func TestAgentWakeCoalescesCompletionsBehindBusyParent(t *testing.T) {
 	}
 	srv.wakeAgentParent("wake-parent")
 	srv.wakeAgentParent("wake-parent")
+	unblock()
 	waitForServeCondition(t, 3*time.Second, func() bool {
 		one, e1 := store.GetAgentRun(context.Background(), first.ID)
 		two, e2 := store.GetAgentRun(context.Background(), second.ID)
 		return e1 == nil && e2 == nil && !one.NotifiedAt.IsZero() && !two.NotifiedAt.IsZero()
 	}, "coalesced parent continuation")
 	srv.agentWakeWG.Wait()
-	if requests := provider.RecordedRequests(); len(requests) != 2 {
+	if requests := mock.RecordedRequests(); len(requests) != 2 {
 		t.Fatalf("parent turns=%d, want initial + one wake", len(requests))
 	} else {
 		text := core.MessageText(requests[1].Messages[len(requests[1].Messages)-1])

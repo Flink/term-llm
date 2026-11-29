@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/term-llm/term-llm/internal/llm/core"
@@ -1222,73 +1223,77 @@ func TestSpawnAgentTool_Preview(t *testing.T) {
 }
 
 func TestSpawnAgentTool_ContextCancellation(t *testing.T) {
-	config := SpawnConfig{
-		MaxParallel:    3,
-		MaxDepth:       5,
-		DefaultTimeout: 300,
-	}
-	tool := NewSpawnAgentTool(config, 0)
+	synctest.Test(t, func(t *testing.T) {
+		config := SpawnConfig{
+			MaxParallel:    3,
+			MaxDepth:       5,
+			DefaultTimeout: 300,
+		}
+		tool := NewSpawnAgentTool(config, 0)
 
-	// Runner that takes a while
-	runner := newMockRunner().SetDelay(5 * time.Second)
-	tool.SetRunner(runner)
+		// Runner that takes a while
+		runner := newMockRunner().SetDelay(5 * time.Second)
+		tool.SetRunner(runner)
 
-	// Detaching needs a parent session: session-less spawns stay synchronous.
-	ctx, cancel := context.WithCancel(core.ContextWithSessionID(context.Background(), "parent"))
-	args := makeSpawnArgs("test-agent", "do something", 60)
+		// Detaching needs a parent session: session-less spawns stay synchronous.
+		ctx, cancel := context.WithCancel(core.ContextWithSessionID(context.Background(), "parent"))
+		args := makeSpawnArgs("test-agent", "do something", 60)
 
-	// Cancel after a short delay
-	go func() {
-		time.Sleep(50 * time.Millisecond)
-		cancel()
-	}()
+		// Cancel after a short delay
+		go func() {
+			time.Sleep(50 * time.Millisecond)
+			cancel()
+		}()
 
-	result, err := tool.Execute(ctx, args)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+		result, err := tool.Execute(ctx, args)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 
-	r := parseResult(t, result.Content)
-	if r.Status != "running" {
-		t.Fatalf("parent cancellation should detach, not kill child: %+v", r)
-	}
-	if err := tool.Shutdown(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+		r := parseResult(t, result.Content)
+		if r.Status != "running" {
+			t.Fatalf("parent cancellation should detach, not kill child: %+v", r)
+		}
+		if err := tool.Shutdown(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestSpawnAgentTool_ContextTimeout(t *testing.T) {
-	config := SpawnConfig{
-		MaxParallel:    3,
-		MaxDepth:       5,
-		DefaultTimeout: 300,
-	}
-	tool := NewSpawnAgentTool(config, 0)
+	synctest.Test(t, func(t *testing.T) {
+		config := SpawnConfig{
+			MaxParallel:    3,
+			MaxDepth:       5,
+			DefaultTimeout: 300,
+		}
+		tool := NewSpawnAgentTool(config, 0)
 
-	// Runner that takes longer than the timeout
-	runner := newMockRunner().SetDelay(5 * time.Second)
-	tool.SetRunner(runner)
+		// Runner that takes longer than the timeout
+		runner := newMockRunner().SetDelay(5 * time.Second)
+		tool.SetRunner(runner)
 
-	// Detaching needs a parent session: session-less spawns stay synchronous.
-	ctx := core.ContextWithSessionID(context.Background(), "parent")
-	// Use minimum timeout of 10 seconds, but we'll use a pre-expired context
-	ctx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
-	defer cancel()
+		// Detaching needs a parent session: session-less spawns stay synchronous.
+		ctx := core.ContextWithSessionID(context.Background(), "parent")
+		// Use minimum timeout of 10 seconds, but we'll use a pre-expired context
+		ctx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+		defer cancel()
 
-	args := makeSpawnArgs("test-agent", "do something", 10)
+		args := makeSpawnArgs("test-agent", "do something", 10)
 
-	result, err := tool.Execute(ctx, args)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+		result, err := tool.Execute(ctx, args)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
 
-	r := parseResult(t, result.Content)
-	if r.Status != "running" {
-		t.Fatalf("parent deadline should detach, not kill child: %+v", r)
-	}
-	if err := tool.Shutdown(context.Background()); err != nil {
-		t.Fatal(err)
-	}
+		r := parseResult(t, result.Content)
+		if r.Status != "running" {
+			t.Fatalf("parent deadline should detach, not kill child: %+v", r)
+		}
+		if err := tool.Shutdown(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestSpawnAgentTool_SemaphoreLimiting(t *testing.T) {

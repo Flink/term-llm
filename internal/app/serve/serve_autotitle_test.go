@@ -2,7 +2,6 @@ package serve
 
 import (
 	"context"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -14,7 +13,7 @@ import (
 
 func newServeAutoTitleTestStore(t *testing.T, id string) *session.SQLiteStore {
 	t.Helper()
-	store, err := session.NewSQLiteStore(session.Config{Enabled: true, Path: filepath.Join(t.TempDir(), "sessions.db")})
+	store, err := session.NewSQLiteStore(session.Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,37 +156,15 @@ func TestServeAutoTitleCapsFailedAttempts(t *testing.T) {
 func TestServeAutoTitleStopCancelsAndDrainsWorker(t *testing.T) {
 	const sessionID = "web-auto-title-stop"
 	store := newServeAutoTitleTestStore(t, sessionID)
-	provider := mockprovider.NewMockProvider("title")
-	provider.AddTurn(mockprovider.MockTurn{Text: `{"short_title":"Late Generated Title","long_title":"A title that should be cancelled during shutdown","confidence":0.95}`, Delay: 5 * time.Second})
-	server := &serveServer{
-		cfgRef:                   &config.Config{Serve: config.ServeConfig{AutoTitle: true}},
-		store:                    store,
-		autoTitleProviderFactory: func(string) (core.Provider, error) { return provider, nil },
-	}
-
-	server.scheduleAutoTitle(sessionID, "mock")
-	deadline := time.Now().Add(time.Second)
-	for provider.CurrentTurn() == 0 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	started := time.Now()
-	server.stopAutoTitles()
-	if elapsed := time.Since(started); elapsed > time.Second {
-		t.Fatalf("stopAutoTitles took %v after cancellation", elapsed)
-	}
-	server.scheduleAutoTitle(sessionID, "mock")
-	if provider.CurrentTurn() != 1 {
-		t.Fatalf("provider turns after stop = %d, want 1", provider.CurrentTurn())
-	}
-}
-
-func TestServeAutoTitleManualRenameWinsInFlight(t *testing.T) {
-	const sessionID = "web-auto-title-race"
-	store := newServeAutoTitleTestStore(t, sessionID)
-	provider := mockprovider.NewMockProvider("title")
-	provider.AddTurn(mockprovider.MockTurn{
-		Text:  `{"short_title":"Generated Cache Title","long_title":"Generated detail about stale dependency caching","confidence":0.95}`,
-		Delay: 100 * time.Millisecond,
+	mock := mockprovider.NewMockProvider("title")
+	mock.AddTurn(mockprovider.MockTurn{Text: `{"short_title":"Late Generated Title","long_title":"A title that should be cancelled during shutdown","confidence":0.95}`})
+	provider := newGatedFirstTurnProvider(mock)
+	t.Cleanup(func() {
+		select {
+		case <-provider.release:
+		default:
+			close(provider.release)
+		}
 	})
 	server := &serveServer{
 		cfgRef:                   &config.Config{Serve: config.ServeConfig{AutoTitle: true}},
@@ -196,9 +173,48 @@ func TestServeAutoTitleManualRenameWinsInFlight(t *testing.T) {
 	}
 
 	server.scheduleAutoTitle(sessionID, "mock")
-	deadline := time.Now().Add(time.Second)
-	for provider.CurrentTurn() == 0 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
+	select {
+	case <-provider.entered:
+	case <-time.After(time.Second):
+		t.Fatal("auto-title worker did not reach provider")
+	}
+	started := time.Now()
+	server.stopAutoTitles()
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("stopAutoTitles took %v after cancellation", elapsed)
+	}
+	server.scheduleAutoTitle(sessionID, "mock")
+	if !provider.gateUsed.Load() || mock.CurrentTurn() != 0 {
+		t.Fatalf("unexpected provider turns after stop: gateUsed=%v turns=%d", provider.gateUsed.Load(), mock.CurrentTurn())
+	}
+}
+
+func TestServeAutoTitleManualRenameWinsInFlight(t *testing.T) {
+	const sessionID = "web-auto-title-race"
+	store := newServeAutoTitleTestStore(t, sessionID)
+	mock := mockprovider.NewMockProvider("title")
+	mock.AddTurn(mockprovider.MockTurn{
+		Text: `{"short_title":"Generated Cache Title","long_title":"Generated detail about stale dependency caching","confidence":0.95}`,
+	})
+	provider := newGatedFirstTurnProvider(mock)
+	t.Cleanup(func() {
+		select {
+		case <-provider.release:
+		default:
+			close(provider.release)
+		}
+	})
+	server := &serveServer{
+		cfgRef:                   &config.Config{Serve: config.ServeConfig{AutoTitle: true}},
+		store:                    store,
+		autoTitleProviderFactory: func(string) (core.Provider, error) { return provider, nil },
+	}
+
+	server.scheduleAutoTitle(sessionID, "mock")
+	select {
+	case <-provider.entered:
+	case <-time.After(time.Second):
+		t.Fatal("auto-title worker did not reach provider")
 	}
 	sess, _ := store.Get(context.Background(), sessionID)
 	sess.Name = "Manual cache investigation"
@@ -206,6 +222,7 @@ func TestServeAutoTitleManualRenameWinsInFlight(t *testing.T) {
 	if err := store.Update(context.Background(), sess); err != nil {
 		t.Fatal(err)
 	}
+	close(provider.release)
 	server.autoTitleWG.Wait()
 
 	got, _ := store.Get(context.Background(), sessionID)

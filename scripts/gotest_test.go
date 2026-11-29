@@ -10,6 +10,7 @@ import (
 )
 
 func TestGoTestWrapperPreservesRunAndIsolation(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	script, err := filepath.Abs("gotest.sh")
 	if err != nil {

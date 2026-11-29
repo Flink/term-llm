@@ -285,7 +285,7 @@ func TestServeStatsActualWebRunnerSpawnWiring(t *testing.T) {
 		t.Fatal("spawn not enabled")
 	}
 	ctx := core.ContextWithCallID(core.ContextWithSessionID(context.Background(), "stats-parent"), "child")
-	output, err := spawn.Execute(ctx, json.RawMessage(`{"agent_name":"stats-child","prompt":"Say hello","model":"debug:fast"}`))
+	output, err := spawn.Execute(ctx, json.RawMessage(`{"agent_name":"stats-child","prompt":"`+shortDebugChildPrompt+`","model":"debug:fast"}`))
 	if err != nil {
 		t.Fatal(err)
 	}

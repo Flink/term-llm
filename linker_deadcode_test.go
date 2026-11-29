@@ -23,6 +23,7 @@ import (
 // symbols the linker marked <ReflectMethod>. It reuses the build cache, so it
 // costs little more than a link.
 func TestLinkerKeepsMethodDeadCodeElimination(t *testing.T) {
+	t.Parallel()
 	if testing.Short() {
 		t.Skip("relinks the binary")
 	}

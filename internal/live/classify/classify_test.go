@@ -136,8 +136,12 @@ func TestClassifierRejectsNonFiniteAnswerValues(t *testing.T) {
 }
 
 func TestClassifierHonorsTypeSafeTimeout(t *testing.T) {
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		time.Sleep(200 * time.Millisecond)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+			return
+		case <-time.After(200 * time.Millisecond):
+		}
 		_, _ = w.Write([]byte(validResponse(IntentSteer, 1, 0, 0)))
 	}))
 	defer server.Close()

@@ -69,7 +69,7 @@ func waitCodeModeSlotIdle(t *testing.T, e *Engine) {
 		if time.Now().After(deadline) {
 			t.Fatal("code-mode actual-effect lease never released")
 		}
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 }
 
@@ -644,7 +644,7 @@ func waitAsyncCellDone(t *testing.T, e *Engine, cellID, sessionID string) {
 		if time.Now().After(deadline) {
 			t.Fatal("async cell never finished")
 		}
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/term-llm/term-llm/internal/clipboard"
@@ -433,50 +434,52 @@ func TestStreamingCanonicalCopyExecutesLocally(t *testing.T) {
 }
 
 func TestCopyCommandRegistryPrefixAndStreamingGate(t *testing.T) {
-	var copied string
-	installCopyBackend(t, func(text string) (clipboard.CopyMethod, error) {
-		copied = text
-		return clipboard.CopyMethodNative, nil
-	})
-	var found bool
-	for _, command := range AllCommands() {
-		if command.Name == "copy" {
-			found = true
-			if command.Usage != "/copy [N]" || command.ArgumentHint != "[N]" {
-				t.Fatalf("copy command = %+v", command)
+	synctest.Test(t, func(t *testing.T) {
+		var copied string
+		installCopyBackend(t, func(text string) (clipboard.CopyMethod, error) {
+			copied = text
+			return clipboard.CopyMethodNative, nil
+		})
+		var found bool
+		for _, command := range AllCommands() {
+			if command.Name == "copy" {
+				found = true
+				if command.Usage != "/copy [N]" || command.ArgumentHint != "[N]" {
+					t.Fatalf("copy command = %+v", command)
+				}
 			}
 		}
-	}
-	if !found {
-		t.Fatal("copy command not registered")
-	}
+		if !found {
+			t.Fatal("copy command not registered")
+		}
 
-	matches := FilterCommands("co")
-	var copyMatch, compactMatch bool
-	for _, match := range matches {
-		copyMatch = copyMatch || match.Name == "copy"
-		compactMatch = compactMatch || match.Name == "compact"
-	}
-	if !copyMatch || !compactMatch {
-		t.Fatalf("/co matches = %+v", matches)
-	}
+		matches := FilterCommands("co")
+		var copyMatch, compactMatch bool
+		for _, match := range matches {
+			copyMatch = copyMatch || match.Name == "copy"
+			compactMatch = compactMatch || match.Name == "compact"
+		}
+		if !copyMatch || !compactMatch {
+			t.Fatalf("/co matches = %+v", matches)
+		}
 
-	m := newTestChatModel(true)
-	m.messages = []session.Message{assistantCopyMessage("one", "prefix response")}
-	updated, cmd := m.ExecuteCommand("/cop")
-	m = runCopyCommandResult(t, updated.(*Model), cmd)
-	if copied != "prefix response" || !strings.Contains(m.copyStatus, "Copied latest response") {
-		t.Fatalf("/cop payload=%q status=%q", copied, m.copyStatus)
-	}
-	_, cmd = m.ExecuteCommand("/co")
-	if cmd == nil {
-		t.Fatal("ambiguous /co did not report candidate commands")
-	}
-	if _, ok := cmd().(copyResultMsg); ok {
-		t.Fatal("ambiguous /co unexpectedly executed /copy")
-	}
+		m := newTestChatModel(true)
+		m.messages = []session.Message{assistantCopyMessage("one", "prefix response")}
+		updated, cmd := m.ExecuteCommand("/cop")
+		m = runCopyCommandResult(t, updated.(*Model), cmd)
+		if copied != "prefix response" || !strings.Contains(m.copyStatus, "Copied latest response") {
+			t.Fatalf("/cop payload=%q status=%q", copied, m.copyStatus)
+		}
+		_, cmd = m.ExecuteCommand("/co")
+		if cmd == nil {
+			t.Fatal("ambiguous /co did not report candidate commands")
+		}
+		if _, ok := cmd().(copyResultMsg); ok {
+			t.Fatal("ambiguous /co unexpectedly executed /copy")
+		}
 
-	if !isStreamingLocalSlashCommand("/copy") || isStreamingLocalSlashCommand("/cop") {
-		t.Fatal("streaming gate must accept only canonical /copy")
-	}
+		if !isStreamingLocalSlashCommand("/copy") || isStreamingLocalSlashCommand("/cop") {
+			t.Fatal("streaming gate must accept only canonical /copy")
+		}
+	})
 }

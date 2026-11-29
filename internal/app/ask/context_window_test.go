@@ -42,7 +42,7 @@ func TestAskReportedContextAcrossReopen(t *testing.T) {
 			if err := os.MkdirAll(dir, 0700); err != nil {
 				t.Fatal(err)
 			}
-			db := session.Config{Enabled: true, Path: filepath.Join(t.TempDir(), "sessions.db")}
+			db := session.Config{Enabled: true, Path: seedAskSessionDB(t, filepath.Join(t.TempDir(), "sessions.db"))}
 			yaml := fmt.Sprintf("default_provider: %s\nproviders: {%s: {model: %q}}\nsessions: {enabled: true, path: %q}\nskills: {enabled: false}\n", tc.provider, tc.provider, tc.model, db.Path)
 			if err := os.WriteFile(filepath.Join(dir, "config.yaml"), []byte(yaml), 0600); err != nil {
 				t.Fatal(err)

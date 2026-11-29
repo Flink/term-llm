@@ -9,6 +9,8 @@ import (
 	"github.com/term-llm/term-llm/internal/config"
 )
 
+var chatTestFixtureRoot string
+
 func TestMain(m *testing.M) {
 	// Project resolution canonicalizes symlinks. On macOS, keep temporary
 	// project fixtures in /private/var rather than its /var alias.
@@ -35,6 +37,7 @@ func TestMain(m *testing.M) {
 		}
 	}
 	providerHasLocalCredentials = func(string) bool { return false }
+	chatTestFixtureRoot = filepath.Join(dataHome, "git-fixtures")
 	code := m.Run()
 	_ = os.RemoveAll(dataHome)
 	os.Exit(code)

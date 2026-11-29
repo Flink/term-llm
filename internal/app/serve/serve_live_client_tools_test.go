@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/term-llm/term-llm/internal/config"
@@ -44,7 +45,7 @@ func requestedToolCalls(record *liveSession) []liveSessionEvent {
 func waitForRequestedToolCalls(t *testing.T, record *liveSession, count int) []liveSessionEvent {
 	t.Helper()
 	var requested []liveSessionEvent
-	waitForLiveCondition(t, fmt.Sprintf("%d live.tool_calls_requested events", count), func() bool {
+	waitForClientLiveCondition(t, fmt.Sprintf("%d live.tool_calls_requested events", count), func() bool {
 		requested = requestedToolCalls(record)
 		return len(requested) >= count
 	})
@@ -298,7 +299,7 @@ func TestLiveDelegationRunsPageToolsOnTheClientAndSpeaksTheContinuation(t *testi
 	}
 
 	waitForDelegationState(t, record, "item_ping", string(live.DelegationDone))
-	waitForLiveCondition(t, "the spoken continuation", func() bool {
+	waitForClientLiveCondition(t, "the spoken continuation", func() bool {
 		harness.session.mu.Lock()
 		defer harness.session.mu.Unlock()
 		return slices.ContainsFunc(harness.session.delegated, func(chunk live.DelegationChunk) bool {
@@ -449,44 +450,58 @@ func TestLiveDelegationInlinePageToolFailureIsAToolError(t *testing.T) {
 // Parallel inline calls reach the page one round at a time, as a passthrough
 // batch is run in order, never as overlapping rounds.
 func TestLiveDelegationRunsParallelInlinePageToolsOneRoundAtATime(t *testing.T) {
-	srv, record, provider, delegator := newPageToolDelegation(t, "inline-parallel-session", pageToolDefinition("webmcp__ping"))
-	provider.WithCapabilities(core.Capabilities{ToolCalls: true, InlineToolLoop: true, OrderedInlineToolEvents: true})
-	provider.AddTurn(mockprovider.MockTurn{
-		ToolCalls:   []core.ToolCall{pageToolCall("call_a"), pageToolCall("call_b")},
-		InlineTools: true, InlineParallel: true, InlineText: "Both answered.",
-	})
+	synctest.Test(t, func(t *testing.T) {
+		srv, record, provider, delegator := newPageToolDelegation(t, "inline-parallel-session", pageToolDefinition("webmcp__ping"))
+		t.Cleanup(func() {
+			if srv.responseRuns != nil {
+				srv.responseRuns.Close()
+			}
+			srv.sessionMgr.Close()
+		})
+		provider.WithCapabilities(core.Capabilities{ToolCalls: true, InlineToolLoop: true, OrderedInlineToolEvents: true})
+		provider.AddTurn(mockprovider.MockTurn{
+			ToolCalls:   []core.ToolCall{pageToolCall("call_a"), pageToolCall("call_b")},
+			InlineTools: true, InlineParallel: true, InlineText: "Both answered.",
+		})
 
-	done, _ := runPageToolDelegation(context.Background(), delegator, "ping twice")
-	answered := map[string]string{}
-	for round := 1; round <= 2; round++ {
-		requestID, calls := requestedCalls(t, waitForRequestedToolCalls(t, record, round)[round-1])
-		if len(calls) != 1 {
-			t.Fatalf("round %d calls = %+v", round, calls)
-		}
-		if round == 1 {
-			// The other call waits for this round instead of being published
-			// alongside it.
-			time.Sleep(100 * time.Millisecond)
-			if got := len(requestedToolCalls(record)); got != 1 {
-				t.Fatalf("rounds published before the first was answered = %d, want 1", got)
+		done, _ := runPageToolDelegation(context.Background(), delegator, "ping twice")
+		answered := map[string]string{}
+		for round := 1; round <= 2; round++ {
+			synctest.Wait()
+			requested := requestedToolCalls(record)
+			if len(requested) < round {
+				t.Fatalf("round %d: published %d requests, want at least %d", round, len(requested), round)
+			}
+			requestID, calls := requestedCalls(t, requested[round-1])
+			if len(calls) != 1 {
+				t.Fatalf("round %d calls = %+v", round, calls)
+			}
+			if round == 1 {
+				// The other call waits for this round instead of being published
+				// alongside it.
+				time.Sleep(100 * time.Millisecond)
+				synctest.Wait()
+				if got := len(requestedToolCalls(record)); got != 1 {
+					t.Fatalf("rounds published before the first was answered = %d, want 1", got)
+				}
+			}
+			output := "out_" + calls[0].CallID
+			answered[calls[0].CallID] = output
+			body := `{"outputs":[{"call_id":"` + calls[0].CallID + `","output":"` + output + `"}]}`
+			if status, _ := postLiveToolResult(t, srv, record.id, requestID, body); status != http.StatusOK {
+				t.Fatalf("round %d status = %d", round, status)
 			}
 		}
-		output := "out_" + calls[0].CallID
-		answered[calls[0].CallID] = output
-		body := `{"outputs":[{"call_id":"` + calls[0].CallID + `","output":"` + output + `"}]}`
-		if status, _ := postLiveToolResult(t, srv, record.id, requestID, body); status != http.StatusOK {
-			t.Fatalf("round %d status = %d", round, status)
+		if err := waitForDelegationRun(t, done); err != nil {
+			t.Fatalf("Run = %v", err)
 		}
-	}
-	if err := waitForDelegationRun(t, done); err != nil {
-		t.Fatalf("Run = %v", err)
-	}
-	for _, id := range []string{"call_a", "call_b"} {
-		result, ok := provider.InlineToolResult(id)
-		if !ok || result.Err != nil || result.Result.Content != answered[id] {
-			t.Fatalf("%s result = %+v (answered %v), want %q", id, result, ok, answered[id])
+		for _, id := range []string{"call_a", "call_b"} {
+			result, ok := provider.InlineToolResult(id)
+			if !ok || result.Err != nil || result.Result.Content != answered[id] {
+				t.Fatalf("%s result = %+v (answered %v), want %q", id, result, ok, answered[id])
+			}
 		}
-	}
+	})
 }
 
 // inlineRunnerHarness drives the inline runner directly, with a response
@@ -742,6 +757,7 @@ func TestLivePageToolRoundFailurePaths(t *testing.T) {
 	}
 
 	t.Run("client error", func(t *testing.T) {
+		t.Parallel()
 		srv, record, delegator := start(t, "client-error-session")
 		done, _ := runPageToolDelegation(context.Background(), delegator, "ping my phone")
 		requestID, _ := requestedCalls(t, waitForRequestedToolCalls(t, record, 1)[0])
@@ -754,6 +770,7 @@ func TestLivePageToolRoundFailurePaths(t *testing.T) {
 	})
 
 	t.Run("timeout", func(t *testing.T) {
+		t.Parallel()
 		_, record, delegator := start(t, "timeout-tools-session")
 		delegator.toolTimeout = 20 * time.Millisecond
 		done, _ := runPageToolDelegation(context.Background(), delegator, "ping my phone")
@@ -777,6 +794,7 @@ func TestLivePageToolRoundFailurePaths(t *testing.T) {
 	})
 
 	t.Run("resends while pending", func(t *testing.T) {
+		t.Parallel()
 		_, record, delegator := start(t, "resend-tools-session")
 		delegator.toolResendInterval = 5 * time.Millisecond
 		ctx, cancel := context.WithCancel(context.Background())
@@ -801,6 +819,7 @@ func TestLivePageToolRoundFailurePaths(t *testing.T) {
 	})
 
 	t.Run("call ended", func(t *testing.T) {
+		t.Parallel()
 		srv, record, delegator := start(t, "ended-tools-session")
 		done, _ := runPageToolDelegation(context.Background(), delegator, "ping my phone")
 		requestID, _ := requestedCalls(t, waitForRequestedToolCalls(t, record, 1)[0])

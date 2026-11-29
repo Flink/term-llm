@@ -64,6 +64,7 @@ func TestLinkedToolContinuationOwnership(t *testing.T) {
 func TestLinkedToolContinuationAfterEvictionAndRestart(t *testing.T) {
 	for _, mode := range []string{"retained", "evicted", "reopened", "owner-origin"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			provider := mockprovider.NewMockProvider("debug").
 				AddTurn(mockprovider.MockTurn{ToolCalls: []core.ToolCall{pendingTestCall("call-alpha", "webmcp__ping"), pendingTestCall("call-beta", "webmcp__ping")}}).
 				AddTextResponse("incorporated linked results")

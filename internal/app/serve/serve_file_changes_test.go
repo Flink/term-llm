@@ -19,7 +19,7 @@ import (
 
 func newFileChangesTestServer(t *testing.T) (*serveServer, *filetrack.Store) {
 	t.Helper()
-	store, err := filetrack.Open(filepath.Join(t.TempDir(), "file_history.db"), filetrack.Options{})
+	store, err := filetrack.Open(":memory:", filetrack.Options{})
 	if err != nil {
 		t.Fatal(err)
 	}

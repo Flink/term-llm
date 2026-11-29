@@ -27,7 +27,7 @@ func TestOpenAISidebandUsesPublicURLAndBearerAuth(t *testing.T) {
 			"type":  "conversation.item.input_audio_transcription.delta",
 			"delta": "hello",
 		})
-		<-time.After(100 * time.Millisecond)
+		_, _, _ = conn.ReadMessage()
 	}))
 	defer server.Close()
 
@@ -72,7 +72,7 @@ func TestOpenAILiveSidebandUsesAttachURLBearerAuthAndLiveParser(t *testing.T) {
 			"start_ms": 10,
 			"end_ms":   20,
 		})
-		<-time.After(100 * time.Millisecond)
+		_, _, _ = conn.ReadMessage()
 	}))
 	defer server.Close()
 
@@ -125,9 +125,10 @@ func TestOpenAISidebandReconnectsAndSends(t *testing.T) {
 	defer server.Close()
 
 	channel, err := dialOpenAISideband(context.Background(), openAISidebandConfig{
-		BaseURL: server.URL,
-		CallID:  "rtc_1",
-		APIKey:  "key",
+		BaseURL:        server.URL,
+		CallID:         "rtc_1",
+		APIKey:         "key",
+		InitialBackoff: 5 * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -142,7 +143,7 @@ func TestOpenAISidebandReconnectsAndSends(t *testing.T) {
 		select {
 		case <-ctx.Done():
 			t.Fatal("sideband did not reconnect")
-		case <-time.After(10 * time.Millisecond):
+		case <-time.After(time.Millisecond):
 		}
 	}
 	if err := channel.Send(ctx, openAIClientEvent{Type: "response.create"}); err != nil {

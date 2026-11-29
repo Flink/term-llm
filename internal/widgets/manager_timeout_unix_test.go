@@ -16,6 +16,9 @@ import (
 )
 
 func TestWidgetStartupTimeoutKillsProcessGroup(t *testing.T) {
+	original := startupTimeout
+	startupTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { startupTimeout = original })
 	dir := t.TempDir()
 	pidFile := filepath.Join(dir, "child.pid")
 	script := fmt.Sprintf("sleep 60 & echo $! > %s; sleep 60", pidFile)

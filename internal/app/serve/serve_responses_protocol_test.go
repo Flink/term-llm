@@ -20,6 +20,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	webpush "github.com/SherClockHolmes/webpush-go"
@@ -261,22 +262,15 @@ func TestResponsesCompletedRunExpiresAfterRetention(t *testing.T) {
 		t.Fatalf("status code = %d, want 200 (body=%s)", statusResp.StatusCode, string(statusBody))
 	}
 
-	deadline := time.Now().Add(2 * time.Second)
-	for {
+	waitForServeCondition(t, 2*time.Second, func() bool {
 		expireResp, err := ts.Client().Get(ts.URL + "/v1/responses/" + responseID)
 		if err != nil {
 			t.Fatalf("get expired response failed: %v", err)
 		}
 		_, _ = io.Copy(io.Discard, expireResp.Body)
 		expireResp.Body.Close()
-		if expireResp.StatusCode == http.StatusNotFound {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("response %s still present after retention window; status=%d", responseID, expireResp.StatusCode)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		return expireResp.StatusCode == http.StatusNotFound
+	}, "response to expire after retention window")
 }
 
 func TestHandleResponseCancelDiscardsPendingSteering(t *testing.T) {
@@ -989,8 +983,7 @@ func TestResponsesCompactedRunRequiresSnapshotRecovery(t *testing.T) {
 		t.Fatal("missing response id")
 	}
 
-	deadline := time.Now().Add(5 * time.Second)
-	for {
+	waitForServeCondition(t, 5*time.Second, func() bool {
 		statusResp, err := ts.Client().Get(ts.URL + "/v1/responses/" + responseID)
 		if err != nil {
 			t.Fatalf("get response status failed: %v", err)
@@ -1001,14 +994,8 @@ func TestResponsesCompactedRunRequiresSnapshotRecovery(t *testing.T) {
 			t.Fatalf("decode response status: %v", err)
 		}
 		statusResp.Body.Close()
-		if statusPayload["status"] == "completed" {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("response %s did not complete in time", responseID)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+		return statusPayload["status"] == "completed"
+	}, "response to complete")
 
 	replayResp, err := ts.Client().Get(ts.URL + "/v1/responses/" + responseID + "/events?after=0")
 	if err != nil {
@@ -1091,8 +1078,12 @@ func TestResponseToSessionMap_CleanedOnEviction(t *testing.T) {
 		t.Fatalf("responseToSession should contain %q after request", respID)
 	}
 
-	// Wait for TTL expiry, then evict explicitly.
-	time.Sleep(75 * time.Millisecond)
+	// Backdate last-used past TTL, then evict explicitly.
+	rt, ok := mgr.Get("evict-test")
+	if !ok {
+		t.Fatal("evict-test runtime missing before eviction")
+	}
+	rt.lastUsedUnixNano.Store(time.Now().Add(-time.Second).UnixNano())
 	mgr.evictExpired()
 
 	// Mapping should be cleaned up
@@ -1575,65 +1566,68 @@ func TestRegisterResponseID_CapsAtMax(t *testing.T) {
 }
 
 func TestResponseRunManagerCloseWaitsForDetachedRunShutdown(t *testing.T) {
-	provider := newShutdownBlockingProvider()
-	rt := &serveRuntime{
-		provider:     provider,
-		engine:       engine.NewEngine(provider, nil),
-		defaultModel: "mock-model",
-	}
-	rt.Touch()
+	synctest.Test(t, func(t *testing.T) {
+		provider := newShutdownBlockingProvider()
+		rt := &serveRuntime{
+			provider:     provider,
+			engine:       engine.NewEngine(provider, nil),
+			defaultModel: "mock-model",
+		}
+		rt.Touch()
 
-	srv := &serveServer{responseRuns: newServeResponseRunManager()}
+		srv := &serveServer{responseRuns: newServeResponseRunManager()}
 
-	if _, err := srv.startResponseRun(rt, false, true, []core.Message{
-		core.UserText("hi"),
-	}, core.Request{Model: "mock-model"}, "", startResponseRunOptions{}); err != nil {
-		t.Fatalf("startResponseRun: %v", err)
-	}
+		if _, err := srv.startResponseRun(rt, false, true, []core.Message{
+			core.UserText("hi"),
+		}, core.Request{Model: "mock-model"}, "", startResponseRunOptions{}); err != nil {
+			t.Fatalf("startResponseRun: %v", err)
+		}
 
-	select {
-	case <-provider.started:
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for response run to start streaming")
-	}
+		select {
+		case <-provider.started:
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for response run to start streaming")
+		}
 
-	closeDone := make(chan struct{})
-	go func() {
-		srv.responseRuns.Close()
-		close(closeDone)
-	}()
+		closeDone := make(chan struct{})
+		go func() {
+			srv.responseRuns.Close()
+			close(closeDone)
+		}()
 
-	select {
-	case <-provider.cancelled:
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for response run cancellation")
-	}
+		select {
+		case <-provider.cancelled:
+		case <-time.After(time.Second):
+			t.Fatal("timed out waiting for response run cancellation")
+		}
 
-	select {
-	case <-closeDone:
-		t.Fatal("Close returned before detached response run finished unwinding")
-	case <-time.After(100 * time.Millisecond):
-	}
+		synctest.Wait()
+		select {
+		case <-closeDone:
+			t.Fatal("Close returned before detached response run finished unwinding")
+		default:
+		}
 
-	select {
-	case <-provider.cleanupDone:
-		t.Fatal("stateless runtime cleanup completed before blocked run was released")
-	default:
-	}
+		select {
+		case <-provider.cleanupDone:
+			t.Fatal("stateless runtime cleanup completed before blocked run was released")
+		default:
+		}
 
-	close(provider.release)
+		close(provider.release)
 
-	select {
-	case <-closeDone:
-	case <-time.After(time.Second):
-		t.Fatal("Close did not wait for detached response run goroutine to finish")
-	}
+		select {
+		case <-closeDone:
+		case <-time.After(time.Second):
+			t.Fatal("Close did not wait for detached response run goroutine to finish")
+		}
 
-	select {
-	case <-provider.cleanupDone:
-	default:
-		t.Fatal("stateless runtime cleanup was not finished when Close returned")
-	}
+		select {
+		case <-provider.cleanupDone:
+		default:
+			t.Fatal("stateless runtime cleanup was not finished when Close returned")
+		}
+	})
 }
 
 func TestStartResponseRun_StatelessCleanupRemovesResponseIDMapping(t *testing.T) {
@@ -1811,8 +1805,10 @@ func TestServeSessionManager_Get_MissingSession(t *testing.T) {
 
 func TestServeSessionManager_GetOrCreate_RespectsContextCancel(t *testing.T) {
 	// Factory blocks until told to proceed.
+	started := make(chan struct{})
 	proceed := make(chan struct{})
 	factory := func(ctx context.Context) (*serveRuntime, error) {
+		close(started)
 		<-proceed
 		rt := &serveRuntime{}
 		rt.Touch()
@@ -1825,8 +1821,8 @@ func TestServeSessionManager_GetOrCreate_RespectsContextCancel(t *testing.T) {
 	go func() {
 		_, _ = mgr.GetOrCreate(context.Background(), "slow-sess")
 	}()
-	// Give time for in-flight to be registered.
-	time.Sleep(20 * time.Millisecond)
+	// Wait until in-flight creation is registered and factory has started.
+	<-started
 
 	// Second call with a cancelled context should return immediately.
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1954,8 +1950,8 @@ func TestServeSessionManager_EvictionCallbackCleansResponseIDs(t *testing.T) {
 		t.Fatal("resp_b should exist before eviction")
 	}
 
-	// Wait for TTL, then evict explicitly.
-	time.Sleep(75 * time.Millisecond)
+	// Backdate last-used past TTL, then evict explicitly.
+	rt.lastUsedUnixNano.Store(time.Now().Add(-time.Second).UnixNano())
 	mgr.evictExpired()
 
 	// Mappings should be cleaned up.
@@ -1968,51 +1964,65 @@ func TestServeSessionManager_EvictionCallbackCleansResponseIDs(t *testing.T) {
 }
 
 func TestServeSessionManager_GetOrCreate_ConcurrentDedup(t *testing.T) {
-	var factoryCalls atomic.Int32
-	factory := func(ctx context.Context) (*serveRuntime, error) {
-		factoryCalls.Add(1)
-		time.Sleep(30 * time.Millisecond)
-		rt := &serveRuntime{}
-		rt.Touch()
-		return rt, nil
-	}
-	mgr := newServeSessionManager(time.Minute, 10, factory)
-	defer mgr.Close()
-
-	const workers = 20
-	runtimes := make([]*serveRuntime, workers)
-	errs := make([]error, workers)
-
-	var wg sync.WaitGroup
-	wg.Add(workers)
-	for i := 0; i < workers; i++ {
-		go func(idx int) {
-			defer wg.Done()
-			rt, err := mgr.GetOrCreate(context.Background(), "dedup-id")
-			runtimes[idx] = rt
-			errs[idx] = err
-		}(i)
-	}
-	wg.Wait()
-
-	for i, err := range errs {
-		if err != nil {
-			t.Fatalf("worker %d error: %v", i, err)
+	synctest.Test(t, func(t *testing.T) {
+		var factoryCalls atomic.Int32
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		factory := func(ctx context.Context) (*serveRuntime, error) {
+			if factoryCalls.Add(1) == 1 {
+				close(entered)
+			}
+			<-release
+			rt := &serveRuntime{}
+			rt.Touch()
+			return rt, nil
 		}
-	}
+		mgr := newServeSessionManager(time.Minute, 10, factory)
+		defer mgr.Close()
 
-	// All workers should get the same runtime.
-	first := runtimes[0]
-	for i := 1; i < workers; i++ {
-		if runtimes[i] != first {
-			t.Fatalf("worker %d got different runtime pointer", i)
+		const workers = 20
+		runtimes := make([]*serveRuntime, workers)
+		errs := make([]error, workers)
+		started := make(chan struct{}, workers)
+
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for i := 0; i < workers; i++ {
+			go func(idx int) {
+				defer wg.Done()
+				started <- struct{}{}
+				rt, err := mgr.GetOrCreate(context.Background(), "dedup-id")
+				runtimes[idx] = rt
+				errs[idx] = err
+			}(i)
 		}
-	}
+		for i := 0; i < workers; i++ {
+			<-started
+		}
+		<-entered
+		synctest.Wait() // All concurrent callers are now blocked behind creation.
+		close(release)
+		wg.Wait()
 
-	// Factory should only have been called once.
-	if got := factoryCalls.Load(); got != 1 {
-		t.Fatalf("factory called %d times, want 1", got)
-	}
+		for i, err := range errs {
+			if err != nil {
+				t.Fatalf("worker %d error: %v", i, err)
+			}
+		}
+
+		// All workers should get the same runtime.
+		first := runtimes[0]
+		for i := 1; i < workers; i++ {
+			if runtimes[i] != first {
+				t.Fatalf("worker %d got different runtime pointer", i)
+			}
+		}
+
+		// Factory should only have been called once.
+		if got := factoryCalls.Load(); got != 1 {
+			t.Fatalf("factory called %d times, want 1", got)
+		}
+	})
 }
 
 func TestHandlePushSubscribe(t *testing.T) {
@@ -2711,62 +2721,76 @@ func TestHandleResponses_PreservesClientDefinedPassthroughTools(t *testing.T) {
 }
 
 func TestSessionManager_GetOrCreateWithDeduplication(t *testing.T) {
-	var calls int32
-	manager := newServeSessionManager(time.Minute, 10, func(ctx context.Context) (*serveRuntime, error) {
-		return &serveRuntime{providerKey: "default"}, nil
-	})
-	defer manager.Close()
+	synctest.Test(t, func(t *testing.T) {
+		var calls int32
+		manager := newServeSessionManager(time.Minute, 10, func(ctx context.Context) (*serveRuntime, error) {
+			return &serveRuntime{providerKey: "default"}, nil
+		})
+		defer manager.Close()
 
-	const workers = 12
-	results := make(chan *serveRuntime, workers)
-	errs := make(chan error, workers)
+		const workers = 12
+		results := make(chan *serveRuntime, workers)
+		errs := make(chan error, workers)
+		entered := make(chan struct{})
+		release := make(chan struct{})
+		started := make(chan struct{}, workers)
 
-	customFactory := func(ctx context.Context) (*serveRuntime, error) {
-		atomic.AddInt32(&calls, 1)
-		time.Sleep(25 * time.Millisecond)
-		rt := &serveRuntime{providerKey: "custom"}
-		rt.Touch()
-		return rt, nil
-	}
-
-	var wg sync.WaitGroup
-	wg.Add(workers)
-	for i := 0; i < workers; i++ {
-		go func() {
-			defer wg.Done()
-			rt, err := manager.GetOrCreateWith(context.Background(), "same-id", customFactory)
-			if err != nil {
-				errs <- err
-				return
+		customFactory := func(ctx context.Context) (*serveRuntime, error) {
+			if atomic.AddInt32(&calls, 1) == 1 {
+				close(entered)
 			}
-			results <- rt
-		}()
-	}
-	wg.Wait()
-	close(results)
-	close(errs)
-
-	for err := range errs {
-		t.Fatalf("GetOrCreateWith error: %v", err)
-	}
-
-	var first *serveRuntime
-	for rt := range results {
-		if first == nil {
-			first = rt
-			continue
+			<-release
+			rt := &serveRuntime{providerKey: "custom"}
+			rt.Touch()
+			return rt, nil
 		}
-		if rt != first {
-			t.Fatalf("expected all calls to return same runtime pointer")
-		}
-	}
 
-	if got := atomic.LoadInt32(&calls); got != 1 {
-		t.Fatalf("factory calls = %d, want 1", got)
-	}
-	if first.providerKey != "custom" {
-		t.Fatalf("providerKey = %q, want custom", first.providerKey)
-	}
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for i := 0; i < workers; i++ {
+			go func() {
+				defer wg.Done()
+				started <- struct{}{}
+				rt, err := manager.GetOrCreateWith(context.Background(), "same-id", customFactory)
+				if err != nil {
+					errs <- err
+					return
+				}
+				results <- rt
+			}()
+		}
+		for i := 0; i < workers; i++ {
+			<-started
+		}
+		<-entered
+		synctest.Wait() // All concurrent callers are now blocked behind creation.
+		close(release)
+		wg.Wait()
+		close(results)
+		close(errs)
+
+		for err := range errs {
+			t.Fatalf("GetOrCreateWith error: %v", err)
+		}
+
+		var first *serveRuntime
+		for rt := range results {
+			if first == nil {
+				first = rt
+				continue
+			}
+			if rt != first {
+				t.Fatalf("expected all calls to return same runtime pointer")
+			}
+		}
+
+		if got := atomic.LoadInt32(&calls); got != 1 {
+			t.Fatalf("factory calls = %d, want 1", got)
+		}
+		if first.providerKey != "custom" {
+			t.Fatalf("providerKey = %q, want custom", first.providerKey)
+		}
+	})
 }
 
 // ---------------------------------------------------------------------------

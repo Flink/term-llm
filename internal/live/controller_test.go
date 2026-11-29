@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -359,31 +360,33 @@ func TestControllerDefersMetadataOnlyDelegationUntilTranscriptAndDeduplicates(t 
 	}
 }
 func TestControllerRunsDelegationsOneAtATime(t *testing.T) {
-	session := newFakeSession()
-	var concurrent, peak atomic.Int32
-	delegator := &fakeDelegator{run: func(_ int, emit func(DelegationChunk)) error {
-		current := concurrent.Add(1)
-		for {
-			previous := peak.Load()
-			if current <= previous || peak.CompareAndSwap(previous, current) {
-				break
+	synctest.Test(t, func(t *testing.T) {
+		session := newFakeSession()
+		var concurrent, peak atomic.Int32
+		delegator := &fakeDelegator{run: func(_ int, emit func(DelegationChunk)) error {
+			current := concurrent.Add(1)
+			for {
+				previous := peak.Load()
+				if current <= previous || peak.CompareAndSwap(previous, current) {
+					break
+				}
 			}
+			time.Sleep(20 * time.Millisecond)
+			emit(DelegationChunk{Channel: ChannelSpeakable, Text: "ok"})
+			concurrent.Add(-1)
+			return nil
+		}}
+		startController(t, session, delegator, &updateRecorder{})
+
+		session.emit(Event{Kind: EventDelegationCreated, DelegationID: "item_1", Text: "first"})
+		session.emit(Event{Kind: EventDelegationCreated, DelegationID: "item_2", Text: "second"})
+
+		waitFor(t, "both delegations", func() bool { return delegator.count() == 2 })
+		waitFor(t, "the second answer", func() bool { return session.speakable() == "okok" })
+		if peak.Load() != 1 {
+			t.Fatalf("delegations overlapped: peak concurrency = %d", peak.Load())
 		}
-		time.Sleep(20 * time.Millisecond)
-		emit(DelegationChunk{Channel: ChannelSpeakable, Text: "ok"})
-		concurrent.Add(-1)
-		return nil
-	}}
-	startController(t, session, delegator, &updateRecorder{})
-
-	session.emit(Event{Kind: EventDelegationCreated, DelegationID: "item_1", Text: "first"})
-	session.emit(Event{Kind: EventDelegationCreated, DelegationID: "item_2", Text: "second"})
-
-	waitFor(t, "both delegations", func() bool { return delegator.count() == 2 })
-	waitFor(t, "the second answer", func() bool { return session.speakable() == "okok" })
-	if peak.Load() != 1 {
-		t.Fatalf("delegations overlapped: peak concurrency = %d", peak.Load())
-	}
+	})
 }
 
 func TestControllerSpeaksDelegationFailures(t *testing.T) {
@@ -419,46 +422,48 @@ func TestControllerSpeaksDelegationFailures(t *testing.T) {
 // arrival, so a request stuck behind a twenty-minute task looked exactly like one
 // being worked on.
 func TestControllerKeepsAWaitingDelegationQueuedUntilItRuns(t *testing.T) {
-	session := newFakeSession()
-	started := make(chan struct{})
-	release := make(chan struct{})
-	var releaseOnce sync.Once
-	releaseAll := func() { releaseOnce.Do(func() { close(release) }) }
-	delegator := &fakeDelegator{run: func(attempt int, emit func(DelegationChunk)) error {
-		if attempt == 1 {
-			close(started)
-			<-release
+	synctest.Test(t, func(t *testing.T) {
+		session := newFakeSession()
+		started := make(chan struct{})
+		release := make(chan struct{})
+		var releaseOnce sync.Once
+		releaseAll := func() { releaseOnce.Do(func() { close(release) }) }
+		delegator := &fakeDelegator{run: func(attempt int, emit func(DelegationChunk)) error {
+			if attempt == 1 {
+				close(started)
+				<-release
+			}
+			emit(DelegationChunk{Channel: ChannelSpeakable, Text: "done"})
+			return nil
+		}}
+		recorder := &updateRecorder{}
+		startController(t, session, delegator, recorder)
+		// Registered after the controller's own cleanup so a failed assertion still
+		// releases the blocked run before Close waits for the delegation loop.
+		t.Cleanup(releaseAll)
+
+		session.emit(Event{Kind: EventDelegationCreated, DelegationID: "task", Text: "the long one"})
+		select {
+		case <-started:
+		case <-time.After(time.Second):
+			t.Fatal("the first delegation never started")
 		}
-		emit(DelegationChunk{Channel: ChannelSpeakable, Text: "done"})
-		return nil
-	}}
-	recorder := &updateRecorder{}
-	startController(t, session, delegator, recorder)
-	// Registered after the controller's own cleanup so a failed assertion still
-	// releases the blocked run before Close waits for the delegation loop.
-	t.Cleanup(releaseAll)
 
-	session.emit(Event{Kind: EventDelegationCreated, DelegationID: "task", Text: "the long one"})
-	select {
-	case <-started:
-	case <-time.After(time.Second):
-		t.Fatal("the first delegation never started")
-	}
+		session.emit(Event{Kind: EventDelegationCreated, DelegationID: "waiting", Text: "the next one"})
+		waitFor(t, "the waiting delegation to be accepted", func() bool {
+			return len(recorder.statesFor("waiting")) > 0
+		})
+		// Give the route worker room to publish anything further it was going to.
+		time.Sleep(20 * time.Millisecond)
+		if states := recorder.statesFor("waiting"); len(states) != 1 || states[0] != DelegationQueued {
+			t.Fatalf("a delegation waiting behind a running task reported %v, want only [queued]", states)
+		}
 
-	session.emit(Event{Kind: EventDelegationCreated, DelegationID: "waiting", Text: "the next one"})
-	waitFor(t, "the waiting delegation to be accepted", func() bool {
-		return len(recorder.statesFor("waiting")) > 0
-	})
-	// Give the route worker room to publish anything further it was going to.
-	time.Sleep(20 * time.Millisecond)
-	if states := recorder.statesFor("waiting"); len(states) != 1 || states[0] != DelegationQueued {
-		t.Fatalf("a delegation waiting behind a running task reported %v, want only [queued]", states)
-	}
-
-	releaseAll()
-	waitFor(t, "the waiting delegation to run", func() bool {
-		states := recorder.statesFor("waiting")
-		return len(states) == 3 && states[0] == DelegationQueued && states[1] == DelegationRunning && states[2] == DelegationDone
+		releaseAll()
+		waitFor(t, "the waiting delegation to run", func() bool {
+			states := recorder.statesFor("waiting")
+			return len(states) == 3 && states[0] == DelegationQueued && states[1] == DelegationRunning && states[2] == DelegationDone
+		})
 	})
 }
 

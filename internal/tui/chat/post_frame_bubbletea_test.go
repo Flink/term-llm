@@ -44,14 +44,23 @@ type (
 	probeRetryImagesMsg   struct{}
 	probeQuitMsg          struct{}
 	probePanicMsg         struct{}
+	probeFrameRenderedMsg struct {
+		serial int
+		frame  string
+		result tea.Msg
+	}
 )
 
 type postFramePipelineProbe struct {
-	model   *Model
-	path    string
-	frame   string
-	script  tea.Cmd
-	onRetry func()
+	model              *Model
+	path               string
+	frame              string
+	script             tea.Cmd
+	onRetry            func()
+	t                  *testing.T
+	frames             chan probeFrameRenderedMsg
+	frameSerial        int
+	acknowledgedSerial int
 	// afterInitialResize runs once, after Bubble Tea's asynchronous startup
 	// WindowSizeMsg has been applied. Tests that count placement attempts use
 	// it so a late startup resize cannot start a second image generation.
@@ -61,6 +70,25 @@ type postFramePipelineProbe struct {
 func (p *postFramePipelineProbe) Init() tea.Cmd { return p.script }
 
 func (p *postFramePipelineProbe) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	if rendered, ok := msg.(probeFrameRenderedMsg); ok {
+		fresh := rendered.serial > p.acknowledgedSerial
+		p.acknowledgedSerial = max(p.acknowledgedSerial, rendered.serial)
+		var cmd tea.Cmd
+		if rendered.result != nil {
+			updated, next := p.model.Update(rendered.result)
+			p.model, cmd = updated.(*Model), next
+		}
+		if fresh {
+			p.frames <- rendered
+		}
+		return p, cmd
+	}
+	switch msg.(type) {
+	case probeActivateImageMsg, probeStableFrameMsg, probeScrollTopMsg, probeScrollBottomMsg,
+		tea.WindowSizeMsg, probeResizeSettledMsg, probeShellStartMsg, probeShellExitedMsg,
+		probeRetryImagesMsg, probeQuitMsg:
+		p.frameSerial++
+	}
 	switch msg := msg.(type) {
 	case probeActivateImageMsg:
 		p.model.tracker = ui.NewToolTracker()
@@ -107,7 +135,7 @@ func (p *postFramePipelineProbe) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case probeShellExitedMsg:
 		p.model.setShellTerminalHandoff(false)
 		p.frame = probeShellRestored
-		return p, delayedProbeMsg(60*time.Millisecond, probeQuitMsg{})
+		return p, afterProbeFrame(p, probeShellRestored, probeQuitMsg{})
 	case probeRetryImagesMsg:
 		if p.onRetry != nil {
 			p.onRetry()
@@ -115,7 +143,7 @@ func (p *postFramePipelineProbe) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		p.model.resetImageUploadState()
 		p.model.invalidateImageViewportContent()
 		p.frame = probeRetryFrame
-		return p, delayedProbeMsg(80*time.Millisecond, probeQuitMsg{})
+		return p, afterProbeFrame(p, probeRetryFrame, probeQuitMsg{})
 	case probeQuitMsg:
 		p.frame = probeQuitFrame
 		return p, p.model.quitCmd()
@@ -131,13 +159,36 @@ func (p *postFramePipelineProbe) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (p *postFramePipelineProbe) View() tea.View {
 	view := p.model.View()
 	view.WindowTitle = p.frame
+	// Observe the real renderer boundary, including successful no-op frames.
+	// Preserve the model's result so image acknowledgments still drive state.
+	if p.frameSerial > p.acknowledgedSerial {
+		serial, frame, original := p.frameSerial, p.frame, view.PostFrameMsg
+		view.PostFrameMsg = func(err error) tea.Msg {
+			var result tea.Msg
+			if original != nil {
+				result = original(err)
+			}
+			return probeFrameRenderedMsg{serial: serial, frame: frame, result: result}
+		}
+	}
 	return view
 }
 
-func delayedProbeMsg(delay time.Duration, msg tea.Msg) tea.Cmd {
+func afterProbeFrame(p *postFramePipelineProbe, frame string, msg tea.Msg) tea.Cmd {
 	return func() tea.Msg {
-		time.Sleep(delay)
-		return msg
+		timer := time.NewTimer(3 * time.Second)
+		defer timer.Stop()
+		for {
+			select {
+			case rendered := <-p.frames:
+				if rendered.frame == frame {
+					return msg
+				}
+			case <-timer.C:
+				p.t.Errorf("timed out waiting for rendered frame %q", frame)
+				return tea.Quit()
+			}
+		}
 	}
 }
 
@@ -186,7 +237,8 @@ func newImagePipelineProbe(t *testing.T, frame string) *postFramePipelineProbe {
 	model.width = 60
 	model.height = 18
 	model.syncAltScreenViewportHeight(model.buildFooterLayout().height)
-	return &postFramePipelineProbe{model: model, path: writeChatTestPNG(t), frame: frame}
+	return &postFramePipelineProbe{model: model, path: writeChatTestPNG(t), frame: frame,
+		t: t, frames: make(chan probeFrameRenderedMsg, 64), acknowledgedSerial: -1}
 }
 
 func TestRealBubbleTeaPostFramePipelineLifecycleOrdering(t *testing.T) {
@@ -195,17 +247,20 @@ func TestRealBubbleTeaPostFramePipelineLifecycleOrdering(t *testing.T) {
 	termimage.ClearCache()
 
 	probe := newImagePipelineProbe(t, "<blank-frame>")
-	probe.script = tea.Sequence(
-		tea.Raw(probeRawMarker),
-		tea.Println(probeScrollbackMarker),
-		delayedProbeMsg(15*time.Millisecond, probeActivateImageMsg{}),
-		delayedProbeMsg(15*time.Millisecond, probeStableFrameMsg{}),
-		delayedProbeMsg(15*time.Millisecond, probeScrollTopMsg{}),
-		delayedProbeMsg(15*time.Millisecond, probeScrollBottomMsg{}),
-		delayedProbeMsg(15*time.Millisecond, tea.WindowSizeMsg{Width: 48, Height: 16}),
-		delayedProbeMsg(90*time.Millisecond, probeResizeSettledMsg{}),
-		delayedProbeMsg(20*time.Millisecond, probeQuitMsg{}),
-	)
+	probe.afterInitialResize = func(p *postFramePipelineProbe) tea.Cmd {
+		p.frame = "<blank-frame>"
+		return tea.Sequence(
+			tea.Raw(probeRawMarker),
+			tea.Println(probeScrollbackMarker),
+			func() tea.Msg { return probeActivateImageMsg{} },
+			afterProbeFrame(p, probeImageFrame, probeStableFrameMsg{}),
+			afterProbeFrame(p, probeImageFrame, probeScrollTopMsg{}),
+			afterProbeFrame(p, probeScrollFrame, probeScrollBottomMsg{}),
+			afterProbeFrame(p, probeBottomFrame, tea.WindowSizeMsg{Width: 48, Height: 16}),
+			afterProbeFrame(p, probeResizeFrame, probeResizeSettledMsg{}),
+			afterProbeFrame(p, probeResizeSettled, probeQuitMsg{}),
+		)
+	}
 	capture := testutil.NewByteCapture()
 	if err := runPostFramePipelineProbe(t, probe, capture); err != nil {
 		t.Fatalf("Bubble Tea Run() error = %v", err)
@@ -279,7 +334,10 @@ func TestRealBubbleTeaPostFramePipelineExecProcessHandoff(t *testing.T) {
 	probe.model.tracker.AddImageSegment(probe.path)
 	probe.model.streaming = true
 	probe.model.bumpContentVersion()
-	probe.script = delayedProbeMsg(60*time.Millisecond, probeShellStartMsg{})
+	probe.afterInitialResize = func(p *postFramePipelineProbe) tea.Cmd {
+		p.frame = probeShellInitial
+		return afterProbeFrame(p, probeShellInitial, probeShellStartMsg{})
+	}
 	capture := testutil.NewByteCapture()
 	if err := runPostFramePipelineProbe(t, probe, capture); err != nil {
 		t.Fatalf("Bubble Tea Run() error = %v", err)
@@ -432,7 +490,10 @@ func TestRealBubbleTeaPersistentPostFrameFailurePausesUntilNextGeneration(t *tes
 		p.model.scrollToBottom = true
 		p.model.viewCache.lastSetContentAt = time.Time{}
 		p.model.bumpContentVersion()
-		return delayedProbeMsg(180*time.Millisecond, probeRetryImagesMsg{})
+		return tea.Sequence(
+			afterProbeFrame(p, probeImageFrame, probeStableFrameMsg{}),
+			afterProbeFrame(p, probeImageFrame, probeRetryImagesMsg{}),
+		)
 	}
 
 	postFrameErr := errors.New("injected persistent post-frame failure")

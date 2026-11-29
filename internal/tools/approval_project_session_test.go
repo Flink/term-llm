@@ -35,34 +35,45 @@ func checkProjectSessionPath(t *testing.T, mgr *ApprovalManager, path string, is
 }
 
 func TestApprovalProjectUIRepoGrantSessionBoundaries(t *testing.T) {
+	// Reuse immutable Git metadata; approval state stays in each subtest's
+	// isolated config directory and each mutable nested checkout is unique.
+	root := t.TempDir()
+	root, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runGitTestCommand(t, root, "init", "-q")
+	runGitTestCommand(t, root, "commit", "--allow-empty", "-q", "-m", "init")
+	linked := filepath.Join(t.TempDir(), "linked")
+	runGitTestCommand(t, root, "worktree", "add", "--detach", linked, "HEAD")
+	bare := filepath.Join(root, "bare-store")
+	runGitTestCommand(t, root, "init", "--bare", "-q", bare)
+	separate := filepath.Join(root, "admin-store")
+	runGitTestCommand(t, root, "init", "-q", "--separate-git-dir", separate, filepath.Join(t.TempDir(), "checkout"))
+	source := filepath.Join(root, "src", "main.go")
+	otherSource := filepath.Join(root, "src", "other.go")
+	linkedSource := filepath.Join(linked, "src", "main.go")
+	hook := filepath.Join(root, ".git", "hooks", "pre-commit")
+	for _, path := range []string{source, otherSource, linkedSource, hook} {
+		writeProjectSessionFixture(t, path)
+	}
+
 	for _, isWrite := range []bool{false, true} {
 		for _, ignore := range []bool{false, true} {
 			for _, storage := range []string{"normal", "load_error", "save_error"} {
 				t.Run(fmt.Sprintf("write=%v/ignore=%v/%s", isWrite, ignore, storage), func(t *testing.T) {
 					config := t.TempDir()
 					t.Setenv("XDG_CONFIG_HOME", config)
-					root := t.TempDir()
-					root, err := filepath.EvalSymlinks(root)
-					if err != nil {
-						t.Fatal(err)
-					}
-					runGitTestCommand(t, root, "init", "-q")
-					runGitTestCommand(t, root, "commit", "--allow-empty", "-q", "-m", "init")
-					linked := filepath.Join(t.TempDir(), "linked")
-					runGitTestCommand(t, root, "worktree", "add", "--detach", linked, "HEAD")
-					bare := filepath.Join(root, "bare-store")
-					runGitTestCommand(t, root, "init", "--bare", "-q", bare)
-					separate := filepath.Join(root, "admin-store")
-					runGitTestCommand(t, root, "init", "-q", "--separate-git-dir", separate, filepath.Join(t.TempDir(), "checkout"))
-					source := filepath.Join(root, "src", "main.go")
-					otherSource := filepath.Join(root, "src", "other.go")
-					linkedSource := filepath.Join(linked, "src", "main.go")
-					nested := filepath.Join(root, "nested")
+					// Only this subtest changes its nested repository membership. The
+					// parent/worktree/admin fixture is otherwise shared and immutable.
+					nested := filepath.Join(root, fmt.Sprintf("nested-%v-%v-%s", isWrite, ignore, storage))
 					nestedSource := filepath.Join(nested, "main.go")
-					hook := filepath.Join(root, ".git", "hooks", "pre-commit")
-					for _, path := range []string{source, otherSource, linkedSource, nestedSource, hook} {
-						writeProjectSessionFixture(t, path)
-					}
+					writeProjectSessionFixture(t, nestedSource)
+					t.Cleanup(func() {
+						if err := os.RemoveAll(nested); err != nil {
+							t.Error(err)
+						}
+					})
 					if ignore && storage == "normal" {
 						// Disk grants must not be promoted into the explicit session
 						// grant. In particular a RepoRead choice must not enable writes.

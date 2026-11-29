@@ -17,7 +17,7 @@ import (
 
 func newUndoRedoSQLiteStore(t *testing.T) (*SQLiteStore, string) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "sessions.db")
+	path := seedSessionTestDB(t, filepath.Join(t.TempDir(), "sessions.db"))
 	store, err := NewSQLiteStore(Config{Enabled: true, Path: path})
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)

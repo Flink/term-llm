@@ -56,10 +56,9 @@ func TestServeIsolatedSkillAtExhaustedParentBudget(t *testing.T) {
 			if rr.Code != http.StatusAccepted {
 				t.Fatalf("skill child not started: status=%d body=%s", rr.Code, rr.Body.String())
 			}
-			deadline := time.Now().Add(time.Second)
-			for child.requestSnapshot().RunID == "" && time.Now().Before(deadline) {
-				time.Sleep(time.Millisecond)
-			}
+			waitForServeCondition(t, time.Second, func() bool {
+				return child.requestSnapshot().RunID != ""
+			}, "skill child request was not recorded")
 			request := child.requestSnapshot()
 			if request.Kind != runpkg.ChildRunIsolatedSkill || request.RemainingDepth == nil || *request.RemainingDepth != 0 || request.Depth != tc.wantDepth {
 				t.Fatalf("child request depth/budget = %d/%v, want %d/0", request.Depth, request.RemainingDepth, tc.wantDepth)

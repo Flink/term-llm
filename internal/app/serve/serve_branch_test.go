@@ -172,9 +172,17 @@ func TestPrepareBranchPathNoteOnceSurvivesCancellationAndDeduplicates(t *testing
 		t.Fatal(err)
 	}
 	messages, _ := store.GetMessages(ctx, sourceID, 0, 0)
-	provider := mockprovider.NewMockProvider("mock").AddTurn(mockprovider.MockTurn{
-		Text: "- Keep the later finding.", Delay: 100 * time.Millisecond,
+	mock := mockprovider.NewMockProvider("mock").AddTurn(mockprovider.MockTurn{
+		Text:  "- Keep the later finding.",
 		Usage: core.Usage{InputTokens: 11, OutputTokens: 4},
+	})
+	provider := newGatedFirstTurnProvider(mock)
+	t.Cleanup(func() {
+		select {
+		case <-provider.release:
+		default:
+			close(provider.release)
+		}
 	})
 	srv := &serveServer{
 		store: store,
@@ -196,14 +204,21 @@ func TestPrepareBranchPathNoteOnceSurvivesCancellationAndDeduplicates(t *testing
 	requestCtx, cancelRequest := context.WithCancel(ctx)
 	ownerDone := make(chan result, 1)
 	go func() { ownerDone <- call(requestCtx) }()
-	waitForServeCondition(t, time.Second, func() bool { return provider.CurrentTurn() == 1 }, "path-note helper to start")
+	select {
+	case <-provider.entered:
+	case <-time.After(time.Second):
+		t.Fatal("path-note helper did not start")
+	}
 	_, mismatchStatus, _, _, mismatchRelease := srv.prepareBranchPathNoteOnce(ctx, sourceID, messages[0].ID, "same-request", &responsesBranchContextRequest{Mode: "focused", Focus: "different"})
 	mismatchRelease()
 	if mismatchStatus != http.StatusConflict {
 		t.Fatalf("mismatched in-flight request status = %d, want conflict", mismatchStatus)
 	}
 	cancelRequest()
-	waiter := call(ctx)
+	waiterDone := make(chan result, 1)
+	go func() { waiterDone <- call(ctx) }()
+	close(provider.release)
+	waiter := <-waiterDone
 	owner := <-ownerDone
 	defer owner.release()
 	defer waiter.release()
@@ -211,7 +226,7 @@ func TestPrepareBranchPathNoteOnceSurvivesCancellationAndDeduplicates(t *testing
 	if owner.status != 0 || waiter.status != 0 || owner.note == nil || waiter.note == nil || owner.note.Text != waiter.note.Text {
 		t.Fatalf("shared results owner=%#v waiter=%#v", owner, waiter)
 	}
-	if got := len(provider.RecordedRequests()); got != 1 {
+	if got := len(mock.RecordedRequests()); got != 1 {
 		t.Fatalf("provider requests = %d, want one shared helper call", got)
 	}
 	updated, err := store.Get(ctx, sourceID)

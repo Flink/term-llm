@@ -6,6 +6,7 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -89,51 +90,53 @@ func assertBarrierLeaseActive(t *testing.T, store *session.SQLiteStore) {
 func TestAgentBarrierRetriesOnlyAcknowledgement(t *testing.T) {
 	for _, invalidation := range []string{"none", "collected", "new_generation", "suppressed"} {
 		t.Run(invalidation, func(t *testing.T) {
-			m, store, manager, c := barrierFixture(t)
-			row := putBarrierChild(t, store, m.SessionID(), "child", "completed")
-			other := putBarrierChild(t, store, m.SessionID(), "other", "completed")
-			retry := &barrierRetryStore{SQLiteStore: store, kind: "ack", failed: make(chan struct{}), recover: make(chan struct{})}
-			retry.onFailure = func(ctx context.Context) error {
-				switch invalidation {
-				case "collected":
-					return store.CollectAgentRunGeneration(ctx, row.ID, row.RunGeneration, time.Now())
-				case "new_generation":
-					row.RunGeneration++
-					return store.PutAgentRun(ctx, row)
-				case "suppressed":
-					return store.SuppressAgentEvents(ctx, []session.AgentRun{row})
+			synctest.Test(t, func(t *testing.T) {
+				m, store, manager, c := barrierFixture(t)
+				row := putBarrierChild(t, store, m.SessionID(), "child", "completed")
+				other := putBarrierChild(t, store, m.SessionID(), "other", "completed")
+				retry := &barrierRetryStore{SQLiteStore: store, kind: "ack", failed: make(chan struct{}), recover: make(chan struct{})}
+				retry.onFailure = func(ctx context.Context) error {
+					switch invalidation {
+					case "collected":
+						return store.CollectAgentRunGeneration(ctx, row.ID, row.RunGeneration, time.Now())
+					case "new_generation":
+						row.RunGeneration++
+						return store.PutAgentRun(ctx, row)
+					case "suppressed":
+						return store.SuppressAgentEvents(ctx, []session.AgentRun{row})
+					}
+					return nil
 				}
-				return nil
-			}
-			m.store = retry
-			runner := &barrierTestRunner{requests: make(chan runpkg.Request, 2)}
-			m.SetRunner(runner)
-			visible := newTestChatModel(false)
-			driveBarrierCommands(t, visible, c.checkCmd(manager))
-			receiveBarrierRequest(t, runner)
-			waitBarrierSignal(t, retry.failed)
-			if !manager.HasActive(m.SessionID()) {
-				t.Fatal("ACK failure settled execution instead of retrying ACK")
-			}
-			assertBarrierLeaseActive(t, store)
-			driveBarrierCommands(t, visible, func() tea.Msg { return AgentBarrierMsg{manager: manager} })
-			close(retry.recover)
-			waitBarrierRun(t, manager, m.SessionID())
-			if len(runner.requests) != 0 || manager.runs[m.SessionID()].err != nil {
-				t.Fatal("ACK retry repeated inference or failed the successful turn")
-			}
-			got, err := store.GetAgentRun(t.Context(), other.ID)
-			if err != nil || got.NotifiedAt.IsZero() {
-				t.Fatalf("remaining offered event was not acknowledged: %+v %v", got, err)
-			}
-			pending, err := tools.PendingAgentBarrier(t.Context(), store, m.SessionID())
-			want := 0
-			if invalidation == "new_generation" {
-				want = 1
-			}
-			if err != nil || len(pending) != want {
-				t.Fatalf("concurrent invalidation stolen/lost: %+v %v", pending, err)
-			}
+				m.store = retry
+				runner := &barrierTestRunner{requests: make(chan runpkg.Request, 2)}
+				m.SetRunner(runner)
+				visible := newTestChatModel(false)
+				driveBarrierCommands(t, visible, c.checkCmd(manager))
+				receiveBarrierRequest(t, runner)
+				waitBarrierSignal(t, retry.failed)
+				if !manager.HasActive(m.SessionID()) {
+					t.Fatal("ACK failure settled execution instead of retrying ACK")
+				}
+				assertBarrierLeaseActive(t, store)
+				driveBarrierCommands(t, visible, func() tea.Msg { return AgentBarrierMsg{manager: manager} })
+				close(retry.recover)
+				waitBarrierRun(t, manager, m.SessionID())
+				if len(runner.requests) != 0 || manager.runs[m.SessionID()].err != nil {
+					t.Fatal("ACK retry repeated inference or failed the successful turn")
+				}
+				got, err := store.GetAgentRun(t.Context(), other.ID)
+				if err != nil || got.NotifiedAt.IsZero() {
+					t.Fatalf("remaining offered event was not acknowledged: %+v %v", got, err)
+				}
+				pending, err := tools.PendingAgentBarrier(t.Context(), store, m.SessionID())
+				want := 0
+				if invalidation == "new_generation" {
+					want = 1
+				}
+				if err != nil || len(pending) != want {
+					t.Fatalf("concurrent invalidation stolen/lost: %+v %v", pending, err)
+				}
+			})
 		})
 	}
 }

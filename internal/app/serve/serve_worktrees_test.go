@@ -26,6 +26,7 @@ func worktreeRootForTest(repo string) func() (string, error) {
 }
 
 func TestServeWorktreeCreateCleanLeavesRootChangesInPlace(t *testing.T) {
+	t.Parallel()
 	repo := newGitRepoForBindingTest(t)
 	if err := os.WriteFile(filepath.Join(repo, "file.txt"), []byte("keep this change\n"), 0o644); err != nil {
 		t.Fatalf("write dirty root file: %v", err)
@@ -44,9 +45,7 @@ func TestServeWorktreeCreateCleanLeavesRootChangesInPlace(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 		t.Fatalf("decode create response: %v", err)
 	}
-	t.Cleanup(func() {
-		_ = worktree.Remove(context.Background(), response.Worktree.Dir, worktree.RemoveOptions{Force: true})
-	})
+	t.Cleanup(func() { _ = os.RemoveAll(response.Worktree.Dir) })
 
 	rootContents, err := os.ReadFile(filepath.Join(repo, "file.txt"))
 	if err != nil || string(rootContents) != "keep this change\n" {
@@ -59,6 +58,7 @@ func TestServeWorktreeCreateCleanLeavesRootChangesInPlace(t *testing.T) {
 }
 
 func TestServeWorktreeCreateCleanIsNotBlockedByActiveRootRun(t *testing.T) {
+	t.Parallel()
 	repo := newGitRepoForBindingTest(t)
 	releaseRun, err := processRootCheckoutLeases.acquireRun(context.Background(), repo)
 	if err != nil {
@@ -79,9 +79,7 @@ func TestServeWorktreeCreateCleanIsNotBlockedByActiveRootRun(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		_ = worktree.Remove(context.Background(), response.Worktree.Dir, worktree.RemoveOptions{Force: true})
-	})
+	t.Cleanup(func() { _ = os.RemoveAll(response.Worktree.Dir) })
 
 	moveReq := httptest.NewRequest(http.MethodPost, "/v1/worktrees", bytes.NewBufferString(`{"name":"move-during-run","clean":false}`))
 	moveRec := httptest.NewRecorder()
@@ -92,6 +90,7 @@ func TestServeWorktreeCreateCleanIsNotBlockedByActiveRootRun(t *testing.T) {
 }
 
 func TestServeWorktreeHandlersCreateListDiffDelete(t *testing.T) {
+	t.Parallel()
 	repo := newGitRepoForBindingTest(t)
 	if err := os.WriteFile(filepath.Join(repo, "file.txt"), []byte("dirty before API create\n"), 0o644); err != nil {
 		t.Fatalf("write dirty root file: %v", err)
@@ -184,17 +183,18 @@ func (s *countingWorktreeListStore) List(ctx context.Context, opts session.ListO
 }
 
 func TestServeWorktreeListBatchesSessionUsage(t *testing.T) {
+	t.Parallel()
 	repo := newGitRepoForBindingTest(t)
 	wt1, err := worktree.Create(context.Background(), repo, worktree.CreateOptions{Name: "batched-one"})
 	if err != nil {
 		t.Fatalf("Create wt1: %v", err)
 	}
-	t.Cleanup(func() { _ = worktree.Remove(context.Background(), wt1.Dir, worktree.RemoveOptions{Force: true}) })
+	t.Cleanup(func() { _ = os.RemoveAll(wt1.Dir) })
 	wt2, err := worktree.Create(context.Background(), repo, worktree.CreateOptions{Name: "batched-two"})
 	if err != nil {
 		t.Fatalf("Create wt2: %v", err)
 	}
-	t.Cleanup(func() { _ = worktree.Remove(context.Background(), wt2.Dir, worktree.RemoveOptions{Force: true}) })
+	t.Cleanup(func() { _ = os.RemoveAll(wt2.Dir) })
 
 	updatedAt := time.Now().UTC().Add(-2 * time.Hour).Truncate(time.Second)
 	store := &countingWorktreeListStore{summaries: []session.SessionSummary{
@@ -246,6 +246,7 @@ func TestServeWorktreeListBatchesSessionUsage(t *testing.T) {
 }
 
 func TestServeWorktreeMergeCleanupSemantics(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name        string
 		bodyKeep    bool
@@ -297,12 +298,13 @@ func TestServeWorktreeMergeCleanupSemantics(t *testing.T) {
 }
 
 func TestServeWorktreeMergeInUseReturnsCleanup(t *testing.T) {
+	t.Parallel()
 	repo := newGitRepoForBindingTest(t)
 	wt, err := worktree.Create(context.Background(), repo, worktree.CreateOptions{Name: "serve-in-use"})
 	if err != nil {
 		t.Fatalf("Create: %v", err)
 	}
-	t.Cleanup(func() { _ = worktree.Remove(context.Background(), wt.Dir, worktree.RemoveOptions{Force: true}) })
+	t.Cleanup(func() { _ = os.RemoveAll(wt.Dir) })
 	if err := os.WriteFile(filepath.Join(wt.Dir, "merged.txt"), []byte("serve merge\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -343,7 +345,7 @@ func TestServeWorktreeMergeExcludesCallingSessionFromCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = worktree.Remove(context.Background(), wt.Dir, worktree.RemoveOptions{Force: true}) })
+	t.Cleanup(func() { _ = os.RemoveAll(wt.Dir) })
 	if err := os.WriteFile(filepath.Join(wt.Dir, "merged.txt"), []byte("serve merge\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -406,7 +408,7 @@ func TestServeWorktreeMergeKeepsSourceWhenCallerRuntimeIsBusy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = worktree.Remove(context.Background(), wt.Dir, worktree.RemoveOptions{Force: true}) })
+	t.Cleanup(func() { _ = os.RemoveAll(wt.Dir) })
 	if err := os.WriteFile(filepath.Join(wt.Dir, "merged.txt"), []byte("serve merge\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -448,6 +450,7 @@ func TestServeWorktreeMergeKeepsSourceWhenCallerRuntimeIsBusy(t *testing.T) {
 }
 
 func TestServeWorktreeMergeBlocksActiveRootRun(t *testing.T) {
+	t.Parallel()
 
 	repo := newGitRepoForBindingTest(t)
 
@@ -456,9 +459,7 @@ func TestServeWorktreeMergeBlocksActiveRootRun(t *testing.T) {
 		t.Fatalf("Create worktree: %v", err)
 	}
 	worktreeDir := wt.Dir
-	t.Cleanup(func() {
-		_ = worktree.Remove(context.Background(), worktreeDir, worktree.RemoveOptions{Force: true})
-	})
+	t.Cleanup(func() { _ = os.RemoveAll(worktreeDir) })
 
 	store, err := session.NewStore(session.Config{Enabled: true, Path: filepath.Join(t.TempDir(), "sessions.db")})
 	if err != nil {
@@ -561,12 +562,13 @@ func TestServeWorktreeMergeBlocksActiveRootRun(t *testing.T) {
 }
 
 func TestServeWorktreeDeleteUsesRepositoryMutationLease(t *testing.T) {
+	t.Parallel()
 	repo := newGitRepoForBindingTest(t)
 	wt, err := worktree.Create(context.Background(), repo, worktree.CreateOptions{Name: "delete-lease"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = worktree.Remove(context.Background(), wt.Dir, worktree.RemoveOptions{Force: true}) })
+	t.Cleanup(func() { _ = os.RemoveAll(wt.Dir) })
 	release, blocked, err := processRootCheckoutLeases.tryAcquireMutation(repo, false)
 	if err != nil || blocked != rootCheckoutMutationAvailable {
 		t.Fatalf("acquire test mutation lease: blocked=%v err=%v", blocked, err)
@@ -589,14 +591,13 @@ func TestServeWorktreeDeleteUsesRepositoryMutationLease(t *testing.T) {
 }
 
 func TestServeWorktreeMutationsBlockNonWebRootRunLease(t *testing.T) {
+	t.Parallel()
 	repo := newGitRepoForBindingTest(t)
 	wt, err := worktree.Create(context.Background(), repo, worktree.CreateOptions{Name: "non-web-block"})
 	if err != nil {
 		t.Fatalf("Create worktree: %v", err)
 	}
-	t.Cleanup(func() {
-		_ = worktree.Remove(context.Background(), wt.Dir, worktree.RemoveOptions{Force: true})
-	})
+	t.Cleanup(func() { _ = os.RemoveAll(wt.Dir) })
 
 	releaseRun, err := processRootCheckoutLeases.acquireRun(context.Background(), repo)
 	if err != nil {
@@ -628,12 +629,10 @@ func TestServeWorktreeMutationsBlockNonWebRootRunLease(t *testing.T) {
 }
 
 func TestRootCheckoutLeaseIgnoresLinkedWorktreeInsideMainRoot(t *testing.T) {
+	t.Parallel()
 	repo := newGitRepoForBindingTest(t)
 	linkedDir := filepath.Join(repo, "nested-worktree")
 	runGitForBindingTest(t, repo, "worktree", "add", "--detach", linkedDir, "HEAD")
-	t.Cleanup(func() {
-		runGitForBindingTest(t, repo, "worktree", "remove", "--force", linkedDir)
-	})
 
 	var leases rootCheckoutLeaseRegistry
 	releaseMutation, blocked, err := leases.tryAcquireMutation(repo, false)
@@ -652,14 +651,13 @@ func TestRootCheckoutLeaseIgnoresLinkedWorktreeInsideMainRoot(t *testing.T) {
 }
 
 func TestServeWorktreeMergeExclusiveLeaseBlocksNewRootRuns(t *testing.T) {
+	t.Parallel()
 	repo := newGitRepoForBindingTest(t)
 	wt, err := worktree.Create(context.Background(), repo, worktree.CreateOptions{Name: "merge-admission"})
 	if err != nil {
 		t.Fatalf("Create worktree: %v", err)
 	}
-	t.Cleanup(func() {
-		_ = worktree.Remove(context.Background(), wt.Dir, worktree.RemoveOptions{Force: true})
-	})
+	t.Cleanup(func() { _ = os.RemoveAll(wt.Dir) })
 	if err := os.WriteFile(filepath.Join(wt.Dir, "lease.txt"), []byte("lease test\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -760,6 +758,7 @@ func TestServeWorktreeMergeExclusiveLeaseBlocksNewRootRuns(t *testing.T) {
 }
 
 func TestServeWorktreeMergeConflictReturnsRicherResult(t *testing.T) {
+	t.Parallel()
 	repo := newGitRepoForBindingTest(t)
 	wt, err := worktree.Create(context.Background(), repo, worktree.CreateOptions{Name: "merge-conflict-api"})
 	if err != nil {
@@ -814,11 +813,7 @@ func TestServeWorktreeAssistedMergeMovesCallerAndReturnsSharedPrompt(t *testing.
 	if err != nil {
 		t.Fatalf("Create worktree: %v", err)
 	}
-	t.Cleanup(func() {
-		runGitForBindingTest(t, repo, "cherry-pick", "--quit")
-		runGitForBindingTest(t, repo, "reset", "--hard", "HEAD")
-		_ = worktree.Remove(context.Background(), wt.Dir, worktree.RemoveOptions{Force: true})
-	})
+	t.Cleanup(func() { _ = os.RemoveAll(wt.Dir) })
 	if err := os.WriteFile(filepath.Join(repo, "file.txt"), []byte("root assisted change\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -886,12 +881,13 @@ func TestServeWorktreeAssistedMergeMovesCallerAndReturnsSharedPrompt(t *testing.
 }
 
 func TestServeWorktreeAssistedMergeRequiresBoundCaller(t *testing.T) {
+	t.Parallel()
 	repo := newGitRepoForBindingTest(t)
 	wt, err := worktree.Create(context.Background(), repo, worktree.CreateOptions{Name: "assisted-unbound-api"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = worktree.Remove(context.Background(), wt.Dir, worktree.RemoveOptions{Force: true}) })
+	t.Cleanup(func() { _ = os.RemoveAll(wt.Dir) })
 	srv := &serveServer{worktreeRootFn: worktreeRootForTest(repo)}
 	req := httptest.NewRequest(http.MethodPost, "/v1/worktrees/assisted-merge", bytes.NewBufferString(`{"dir":"`+wt.Dir+`"}`))
 	rec := httptest.NewRecorder()
@@ -907,10 +903,7 @@ func TestServeWorktreeAssistedMergeRetriesFromRootAfterDirtyPreflight(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		runGitForBindingTest(t, repo, "reset", "--hard", "HEAD")
-		_ = worktree.Remove(context.Background(), wt.Dir, worktree.RemoveOptions{Force: true})
-	})
+	t.Cleanup(func() { _ = os.RemoveAll(wt.Dir) })
 	if err := os.WriteFile(filepath.Join(wt.Dir, "recovered.txt"), []byte("recover me\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -962,6 +955,7 @@ func TestServeWorktreeAssistedMergeRetriesFromRootAfterDirtyPreflight(t *testing
 }
 
 func TestServeWorktreePromoteReturnsRootResult(t *testing.T) {
+	t.Parallel()
 
 	repo := newGitRepoForBindingTest(t)
 	wt, err := worktree.Create(context.Background(), repo, worktree.CreateOptions{Name: "promote-api"})
@@ -1001,6 +995,7 @@ func TestServeWorktreePromoteReturnsRootResult(t *testing.T) {
 }
 
 func TestServeWorktreeHandlersRejectUnmanagedDir(t *testing.T) {
+	t.Parallel()
 
 	repo := newGitRepoForBindingTest(t)
 
@@ -1050,6 +1045,7 @@ func TestServeWorktreeHandlersRejectUnmanagedDir(t *testing.T) {
 }
 
 func TestServeWorktreeHandlersRejectForeignManagedDir(t *testing.T) {
+	t.Parallel()
 
 	repo := newGitRepoForBindingTest(t)
 	foreignRepo := newGitRepoForBindingTest(t)

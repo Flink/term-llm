@@ -14,7 +14,7 @@ import (
 )
 
 func TestCodeModeEightPerSessionIndependentStop(t *testing.T) {
-	e := newCodeEngine()
+	e := newFastSettleCodeEngine()
 	t.Cleanup(e.CloseCodeMode)
 	release := make(chan struct{})
 	e.RegisterTool(codeModeBlockingTool(make(chan struct{}, 32), release))
@@ -71,7 +71,7 @@ func TestCodeModeEightPerSessionIndependentStop(t *testing.T) {
 	waitCodeModeSlotIdle(t, e)
 }
 func TestCodeModeConcurrentNinthAdmission(t *testing.T) {
-	e := newCodeEngine()
+	e := newFastSettleCodeEngine()
 	t.Cleanup(e.CloseCodeMode)
 	release := make(chan struct{})
 	defer close(release)
@@ -99,7 +99,7 @@ func TestCodeModeConcurrentNinthAdmission(t *testing.T) {
 	}
 }
 func TestCodeModeSnapshotWriteSetCompletionOrder(t *testing.T) {
-	e := newCodeEngine()
+	e := newFastSettleCodeEngine()
 	t.Cleanup(e.CloseCodeMode)
 	ctx := asyncCodeContext("writes", "spawn")
 	gates := map[string]chan struct{}{"a": make(chan struct{}), "b": make(chan struct{})}
@@ -150,7 +150,7 @@ func TestCodeModeSnapshotWriteSetCompletionOrder(t *testing.T) {
 	}
 }
 func TestCodeModeSessionToolConcurrencyShared(t *testing.T) {
-	e := newCodeEngine()
+	e := newFastSettleCodeEngine()
 	t.Cleanup(e.CloseCodeMode)
 	release := make(chan struct{})
 	defer close(release)

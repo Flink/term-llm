@@ -34,9 +34,10 @@ func writeServePolicy(t *testing.T, body string) {
 }
 
 func TestMCPPolicySessionSurfaces(t *testing.T) {
+	server := newServeMCPHTTPTestServer(t)
 	for _, identity := range []string{"migration-data", "", "other"} {
 		t.Run(identity, func(t *testing.T) {
-			writeServeMCPConfig(t, map[string]mcp.ServerConfig{"restricted": {Command: os.Args[0], Env: map[string]string{runServeMCPHandlerTestServerEnv: "1"}}})
+			writeServeMCPConfig(t, map[string]mcp.ServerConfig{"restricted": server})
 			writeServePolicy(t, "mcp: {servers: {restricted: {agents: [migration-data]}}}")
 			store := newServeMCPTestStore(t)
 			srv, created := newServeMCPHandlerTestServer(t, store)
@@ -116,7 +117,7 @@ func TestMCPPolicyPersistedSelectionCleanup(t *testing.T) {
 }
 
 func TestMCPPolicyRunnerOwnIdentity(t *testing.T) {
-	writeServeMCPConfig(t, map[string]mcp.ServerConfig{"restricted": {Command: os.Args[0], Env: map[string]string{runServeMCPHandlerTestServerEnv: "1"}}})
+	writeServeMCPConfig(t, map[string]mcp.ServerConfig{"restricted": newServeMCPHTTPTestServer(t)})
 	writeServePolicy(t, "mcp: {servers: {restricted: {agents: [migration-data]}}}")
 	root := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "term-llm", "agents")
 	for _, name := range []string{"migration-data", "other"} {
@@ -125,7 +126,7 @@ func TestMCPPolicyRunnerOwnIdentity(t *testing.T) {
 			t.Fatal(err)
 		}
 		// Both definitions self-assert the allowed name; only the lookup counts.
-		if err := os.WriteFile(filepath.Join(dir, "agent.yaml"), []byte("name: migration-data\nmcp:\n  - name: restricted\n"), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "agent.yaml"), []byte("name: migration-data\nagents_md: false\nskills: none\nmcp:\n  - name: restricted\n"), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -207,7 +208,7 @@ func TestMCPPolicyDeleteReaddKeepsPolicy(t *testing.T) {
 }
 
 func TestMCPPolicyReloadUnregistersTools(t *testing.T) {
-	writeServeMCPConfig(t, map[string]mcp.ServerConfig{"restricted": {Command: os.Args[0], Env: map[string]string{runServeMCPHandlerTestServerEnv: "1"}}})
+	writeServeMCPConfig(t, map[string]mcp.ServerConfig{"restricted": newServeMCPHTTPTestServer(t)})
 	writeServePolicy(t, "{}")
 	store := newServeMCPTestStore(t)
 	srv, _ := newServeMCPHandlerTestServer(t, store)

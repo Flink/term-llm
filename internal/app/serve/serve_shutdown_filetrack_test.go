@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -29,6 +31,20 @@ func installShutdownFileTrackStore(t *testing.T) (*filetrack.Store, string) {
 	return store, path
 }
 
+// shutdownTestListener observes listener shutdown without opening probe
+// connections, which would themselves extend http.Server.Shutdown's drain.
+type shutdownTestListener struct {
+	net.Listener
+	closed chan struct{}
+	once   sync.Once
+}
+
+func (l *shutdownTestListener) Close() error {
+	err := l.Listener.Close()
+	l.once.Do(func() { close(l.closed) })
+	return err
+}
+
 func startBlockingFileRecordServer(t *testing.T, store *filetrack.Store) (*serveServer, chan struct{}, <-chan error, <-chan error) {
 	t.Helper()
 
@@ -48,6 +64,7 @@ func startBlockingFileRecordServer(t *testing.T, store *filetrack.Store) (*serve
 	})
 
 	ts := httptest.NewUnstartedServer(handler)
+	ts.Listener = &shutdownTestListener{Listener: ts.Listener, closed: make(chan struct{})}
 	ts.Start()
 	t.Cleanup(ts.Close)
 
@@ -68,7 +85,7 @@ func startBlockingFileRecordServer(t *testing.T, store *filetrack.Store) (*serve
 		t.Fatal("timed out waiting for file-recording handler")
 	}
 
-	return &serveServer{server: ts.Config, shutdownCh: make(chan struct{})}, release, recordErr, requestErr
+	return &serveServer{server: ts.Config, listener: ts.Listener, shutdownCh: make(chan struct{})}, release, recordErr, requestErr
 }
 
 func TestServeServerStopKeepsFileTrackingOpenForActiveHandler(t *testing.T) {
@@ -85,9 +102,14 @@ func TestServeServerStopKeepsFileTrackingOpenForActiveHandler(t *testing.T) {
 		t.Fatal("Stop did not begin shutdown")
 	}
 
-	// Give Stop enough time to reach its wait for the active handler. The file
-	// history store must remain usable until that handler finishes recording.
-	time.Sleep(100 * time.Millisecond)
+	// Wait until http.Server.Shutdown has closed the listener and is waiting
+	// for the active handler; the file history store must remain usable.
+	select {
+	case <-srv.listener.(*shutdownTestListener).closed:
+	case <-time.After(time.Second):
+		close(release)
+		t.Fatal("Stop did not close listener and enter handler drain")
+	}
 	_, usableErr := store.ListSessionChanges(context.Background(), "shutdown-session")
 	close(release)
 

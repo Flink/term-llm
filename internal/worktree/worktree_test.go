@@ -112,6 +112,7 @@ func cleanupWorktreeTest(t *testing.T, dir string) {
 }
 
 func TestCreateMovesRootChangesIntoNewWorktree(t *testing.T) {
+	t.Parallel()
 	repo := newGitRepoForWorktreeTest(t)
 	if err := os.WriteFile(filepath.Join(repo, "older.txt"), []byte("existing stash\n"), 0o644); err != nil {
 		t.Fatalf("WriteFile older stash: %v", err)
@@ -152,6 +153,7 @@ func TestCreateMovesRootChangesIntoNewWorktree(t *testing.T) {
 }
 
 func TestCreateRestoresRootChangesWhenSetupFails(t *testing.T) {
+	t.Parallel()
 	repo := newGitRepoForWorktreeTest(t)
 	if err := os.WriteFile(filepath.Join(repo, "file.txt"), []byte("changed\n"), 0o644); err != nil {
 		t.Fatalf("WriteFile tracked: %v", err)
@@ -182,6 +184,7 @@ func TestCreateRestoresRootChangesWhenSetupFails(t *testing.T) {
 }
 
 func TestCreateRetainsRecoveryCopiesWhenRootRestoreFails(t *testing.T) {
+	t.Parallel()
 	repo := newGitRepoForWorktreeTest(t)
 	if err := os.WriteFile(filepath.Join(repo, "file.txt"), []byte("original changes\n"), 0o644); err != nil {
 		t.Fatalf("WriteFile tracked: %v", err)
@@ -222,6 +225,7 @@ func TestCreateRetainsRecoveryCopiesWhenRootRestoreFails(t *testing.T) {
 }
 
 func TestCreateCopyFilesDoesNotOverwriteMovedChanges(t *testing.T) {
+	t.Parallel()
 	repo := newGitRepoForWorktreeTest(t)
 	if err := os.WriteFile(filepath.Join(repo, "file.txt"), []byte("moved changes\n"), 0o644); err != nil {
 		t.Fatalf("WriteFile tracked: %v", err)
@@ -383,6 +387,7 @@ func TestListUsesPorcelainMetadataWithoutPerWorktreeGitProbes(t *testing.T) {
 }
 
 func TestListKeepsDetachedBranchEmpty(t *testing.T) {
+	t.Parallel()
 	repo := newGitRepoForWorktreeTest(t)
 	wt, err := Create(context.Background(), repo, CreateOptions{Name: "detached-list"})
 	if err != nil {
@@ -404,6 +409,7 @@ func TestListKeepsDetachedBranchEmpty(t *testing.T) {
 }
 
 func TestListComparesDetachedWorktreeWithMainCheckout(t *testing.T) {
+	t.Parallel()
 	repo := newGitRepoForWorktreeTest(t)
 	wt, err := Create(context.Background(), repo, CreateOptions{Name: "main-divergence"})
 	if err != nil {
@@ -699,7 +705,7 @@ exec "$REAL_GIT" "$@"
 		if time.Now().After(deadline) {
 			t.Fatal("git shim did not start")
 		}
-		time.Sleep(5 * time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 	cancel()
 	select {
@@ -873,6 +879,7 @@ func TestConcurrentMergeBackSerializesRootMutation(t *testing.T) {
 }
 
 func TestMergeBackConflictCleansCherryPickState(t *testing.T) {
+	t.Parallel()
 	repo := newGitRepoForWorktreeTest(t)
 	wt, err := Create(context.Background(), repo, CreateOptions{Name: "conflict-test"})
 	if err != nil {
@@ -919,6 +926,7 @@ func TestMergeBackConflictCleansCherryPickState(t *testing.T) {
 }
 
 func TestCleanupCherryPickStatePreservesChangesWithoutCherryPick(t *testing.T) {
+	t.Parallel()
 	repo := newGitRepoForWorktreeTest(t)
 	if err := os.WriteFile(filepath.Join(repo, "file.txt"), []byte("unrelated staged change\n"), 0o644); err != nil {
 		t.Fatalf("WriteFile root: %v", err)
@@ -1137,6 +1145,7 @@ func TestStartAssistedMergeAppliesCleanlyOnCurrentRootBranch(t *testing.T) {
 }
 
 func TestStartAssistedMergeLeavesConflictsOnCurrentRootBranch(t *testing.T) {
+	t.Parallel()
 	repo := newGitRepoForWorktreeTest(t)
 	previousBranch := strings.TrimSpace(runGitForWorktreeTest(t, repo, "branch", "--show-current"))
 	wt, err := Create(context.Background(), repo, CreateOptions{Name: "assist-conflict"})

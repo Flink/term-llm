@@ -3,6 +3,7 @@ package commitworkflow
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +13,61 @@ import (
 	"github.com/term-llm/term-llm/internal/gitcommit"
 	runpkg "github.com/term-llm/term-llm/internal/run"
 )
+
+var commitWorkflowRepoTemplate string
+
+func TestMain(m *testing.M) {
+	tmpRoot, err := os.MkdirTemp("", "term-llm-commitworkflow-test-*")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "create temp dir: %v\n", err)
+		os.Exit(1)
+	}
+	commitWorkflowRepoTemplate = filepath.Join(tmpRoot, "repo")
+	if err := os.MkdirAll(commitWorkflowRepoTemplate, 0o755); err != nil {
+		_ = os.RemoveAll(tmpRoot)
+		fmt.Fprintf(os.Stderr, "mkdir template: %v\n", err)
+		os.Exit(1)
+	}
+	runTemplateGit := func(args ...string) error {
+		cmd := exec.Command("git", append([]string{"-C", commitWorkflowRepoTemplate}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("git %v: %w: %s", args, err, out)
+		}
+		return nil
+	}
+	if err := os.WriteFile(filepath.Join(commitWorkflowRepoTemplate, "base.txt"), []byte("base\n"), 0644); err != nil {
+		_ = os.RemoveAll(tmpRoot)
+		fmt.Fprintf(os.Stderr, "write base.txt: %v\n", err)
+		os.Exit(1)
+	}
+	for _, args := range [][]string{
+		{"init", "-q"},
+		{"config", "user.name", "Test"},
+		{"config", "user.email", "test@example.com"},
+		{"add", "-A"},
+		{"commit", "-qm", "base"},
+	} {
+		if err := runTemplateGit(args...); err != nil {
+			_ = os.RemoveAll(tmpRoot)
+			fmt.Fprintf(os.Stderr, "init template: %v\n", err)
+			os.Exit(1)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(commitWorkflowRepoTemplate, "base.txt"), []byte("changed\n"), 0644); err != nil {
+		_ = os.RemoveAll(tmpRoot)
+		fmt.Fprintf(os.Stderr, "write changed base.txt: %v\n", err)
+		os.Exit(1)
+	}
+	if err := os.WriteFile(filepath.Join(commitWorkflowRepoTemplate, "other.txt"), []byte("other\n"), 0644); err != nil {
+		_ = os.RemoveAll(tmpRoot)
+		fmt.Fprintf(os.Stderr, "write other.txt: %v\n", err)
+		os.Exit(1)
+	}
+	code := m.Run()
+	_ = os.RemoveAll(tmpRoot)
+	os.Exit(code)
+}
 
 type fakeRunner struct {
 	output  string
@@ -26,29 +82,10 @@ func (f *fakeRunner) RunChild(_ context.Context, request runpkg.ChildRunRequest,
 	f.request = request
 	return runpkg.ChildRunResult{RunID: request.RunID, Output: f.output, Provider: "test", Model: "model", StartedAt: time.Now(), CompletedAt: time.Now()}, f.err
 }
-func runGit(t *testing.T, dir string, args ...string) {
-	t.Helper()
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
-	cmd.Env = append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git %v: %v: %s", args, err, out)
-	}
-}
 func setup(t *testing.T) (string, gitcommit.RepositoryState) {
 	t.Helper()
-	dir := t.TempDir()
-	runGit(t, dir, "init", "-q")
-	runGit(t, dir, "config", "user.name", "Test")
-	runGit(t, dir, "config", "user.email", "test@example.com")
-	if err := os.WriteFile(filepath.Join(dir, "base.txt"), []byte("base\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	runGit(t, dir, "add", "-A")
-	runGit(t, dir, "commit", "-qm", "base")
-	if err := os.WriteFile(filepath.Join(dir, "base.txt"), []byte("changed\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "other.txt"), []byte("other\n"), 0644); err != nil {
+	dir := filepath.Join(t.TempDir(), "repo")
+	if err := os.CopyFS(dir, os.DirFS(commitWorkflowRepoTemplate)); err != nil {
 		t.Fatal(err)
 	}
 	repo, err := gitcommit.Open(context.Background(), dir)
@@ -63,6 +100,7 @@ func setup(t *testing.T) (string, gitcommit.RepositoryState) {
 }
 
 func TestPlanScopeUsesHostOverlayAndValidatesPaths(t *testing.T) {
+	t.Parallel()
 	dir, state := setup(t)
 	payload, _ := json.Marshal(ScopeProposal{Mode: ScopeSelected, IncludePaths: []string{"base.txt"}, Summary: "base only"})
 	runner := &fakeRunner{output: string(payload)}
@@ -84,6 +122,7 @@ func TestPlanScopeUsesHostOverlayAndValidatesPaths(t *testing.T) {
 }
 
 func TestDraftMessageIsStagedOnlyAndEmptyFails(t *testing.T) {
+	t.Parallel()
 	dir, state := setup(t)
 	repo, _ := gitcommit.Open(context.Background(), dir)
 	staged, err := repo.Stage(context.Background(), gitcommit.StageRequest{Mode: gitcommit.StageAll, StatusToken: state.StatusToken}, state.Fingerprint)

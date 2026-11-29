@@ -17,6 +17,7 @@ import (
 )
 
 func TestInstallScriptResolvesLatestReleaseWithoutGitHubAPI(t *testing.T) {
+	t.Parallel()
 	data, err := os.ReadFile("install.sh")
 	if err != nil {
 		t.Fatalf("read install.sh: %v", err)
@@ -176,7 +177,10 @@ type installerTarMember struct {
 func installerArchive(t *testing.T, members ...installerTarMember) []byte {
 	t.Helper()
 	var buf bytes.Buffer
-	gz := gzip.NewWriter(&buf)
+	gz, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+	if err != nil {
+		t.Fatal(err)
+	}
 	tw := tar.NewWriter(gz)
 	for _, member := range members {
 		size := int64(len(member.body))
@@ -212,24 +216,26 @@ func (installerZeros) Read(p []byte) (int, error) {
 }
 
 func TestInstallerValidInstallDoesNotExecuteBinary(t *testing.T) {
+	t.Parallel()
+	archive := installerArchive(t,
+		installerTarMember{name: "term-llm", body: installerTestBinary},
+		installerTarMember{name: "README.md", body: "ignored"},
+		installerTarMember{name: "internal/reflow/LICENSE", body: "ignored"},
+		installerTarMember{name: "ignored-link", kind: tar.TypeSymlink, link: "/outside"},
+	)
+	digest := sha256.Sum256(archive)
 	for _, tarCommand := range []string{"tar", "bsdtar"} {
 		t.Run(tarCommand, func(t *testing.T) {
+			t.Parallel()
 			path, err := exec.LookPath(tarCommand)
 			if err != nil {
 				t.Skipf("%s unavailable", tarCommand)
 			}
-			archive := installerArchive(t,
-				installerTarMember{name: "term-llm", body: installerTestBinary},
-				installerTarMember{name: "README.md", body: "ignored"},
-				installerTarMember{name: "internal/reflow/LICENSE", body: "ignored"},
-				installerTarMember{name: "ignored-link", kind: tar.TypeSymlink, link: "/outside"},
-			)
 			f := newInstallerFixture(t, archive)
 			if err := os.Symlink(path, filepath.Join(f.root, "tools/tar")); err != nil {
 				t.Fatal(err)
 			}
 			// Accept binary-mode checksums, CRLF, and unrelated malformed entries.
-			digest := sha256.Sum256(archive)
 			f.write(t, "fixtures/checksums.txt", []byte(fmt.Sprintf("unrelated malformed entry\r\n%X *%s\r\n", digest, installerTestAsset)), 0o600)
 			output, err := f.run(t, "sh") // Exercise the latest-release redirect too.
 			if err != nil {
@@ -257,6 +263,7 @@ func TestInstallerValidInstallDoesNotExecuteBinary(t *testing.T) {
 }
 
 func TestInstallerRejectsInvalidChecksumsBeforeDecompression(t *testing.T) {
+	t.Parallel()
 	archive := installerArchive(t, installerTarMember{name: "term-llm", body: installerTestBinary})
 	digest := sha256.Sum256(archive)
 	valid := fmt.Sprintf("%x  %s\n", digest, installerTestAsset)
@@ -275,6 +282,7 @@ func TestInstallerRejectsInvalidChecksumsBeforeDecompression(t *testing.T) {
 	}
 	for name, checksums := range cases {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			f := newInstallerFixture(t, archive)
 			f.write(t, "fixtures/checksums.txt", []byte(checksums), 0o600)
 			// If verification is ordered incorrectly, this exits before extraction.
@@ -289,6 +297,7 @@ func TestInstallerRejectsInvalidChecksumsBeforeDecompression(t *testing.T) {
 		})
 	}
 	t.Run("tampered archive", func(t *testing.T) {
+		t.Parallel()
 		f := newInstallerFixture(t, archive)
 		f.write(t, "fixtures/archive.tar.gz", append(append([]byte{}, archive...), 'x'), 0o600)
 		f.requireFailure(t, "checksum mismatch", "--version", "v1.2.3")
@@ -296,6 +305,7 @@ func TestInstallerRejectsInvalidChecksumsBeforeDecompression(t *testing.T) {
 }
 
 func TestInstallerRejectsUnsafeArchives(t *testing.T) {
+	t.Parallel()
 	binary := installerTarMember{name: "term-llm", body: installerTestBinary}
 	cases := map[string][]installerTarMember{
 		"traversal":       {binary, {name: "../escaped", body: "unsafe"}},
@@ -310,15 +320,21 @@ func TestInstallerRejectsUnsafeArchives(t *testing.T) {
 		"fifo":            {{name: "term-llm", kind: tar.TypeFifo}},
 		"empty":           {{name: "term-llm"}},
 	}
+	archives := make(map[string][]byte, len(cases))
+	for name, members := range cases {
+		archives[name] = installerArchive(t, members...)
+	}
 	for _, tarCommand := range []string{"tar", "bsdtar"} {
 		t.Run(tarCommand, func(t *testing.T) {
+			t.Parallel()
 			path, err := exec.LookPath(tarCommand)
 			if err != nil {
 				t.Skipf("%s unavailable", tarCommand)
 			}
-			for name, members := range cases {
+			for name, archive := range archives {
 				t.Run(name, func(t *testing.T) {
-					f := newInstallerFixture(t, installerArchive(t, members...))
+					t.Parallel()
+					f := newInstallerFixture(t, archive)
 					if err := os.Symlink(path, filepath.Join(f.root, "tools/tar")); err != nil {
 						t.Fatal(err)
 					}
@@ -330,8 +346,10 @@ func TestInstallerRejectsUnsafeArchives(t *testing.T) {
 }
 
 func TestInstallerReportsMissingDependenciesBeforeDownload(t *testing.T) {
+	t.Parallel()
 	for _, missing := range []string{"tar", "gzip", "awk"} {
 		t.Run(missing, func(t *testing.T) {
+			t.Parallel()
 			f := newInstallerFixture(t, nil)
 			for _, dependency := range []string{"tar", "gzip", "awk"} {
 				if dependency == missing {
@@ -356,8 +374,10 @@ func TestInstallerReportsMissingDependenciesBeforeDownload(t *testing.T) {
 }
 
 func TestInstallerRejectsUnsafeVersions(t *testing.T) {
+	t.Parallel()
 	for _, version := range []string{"", "v", "latest", "../1.2.3", "v1/other", `v1\other`, "v1?x", "v1#x", "v1%2fother", "v1 white", "v1\nother", "v１.2.3"} {
 		t.Run(version, func(t *testing.T) {
+			t.Parallel()
 			f := newInstallerFixture(t, nil)
 			f.requireFailure(t, "Error:", "--version", version)
 			if _, err := os.Stat(filepath.Join(f.root, "fixtures/requests")); !os.IsNotExist(err) {
@@ -368,6 +388,7 @@ func TestInstallerRejectsUnsafeVersions(t *testing.T) {
 }
 
 func TestInstallerRejectsUnsafeLatestRedirects(t *testing.T) {
+	t.Parallel()
 	for _, url := range []string{
 		"http://github.com/term-llm/term-llm/releases/tag/v1.2.3",
 		"https://evil.example/term-llm/term-llm/releases/tag/v1.2.3",
@@ -375,6 +396,7 @@ func TestInstallerRejectsUnsafeLatestRedirects(t *testing.T) {
 		"https://github.com/term-llm/term-llm/releases/tag/v1.2.3?other",
 	} {
 		t.Run(url, func(t *testing.T) {
+			t.Parallel()
 			f := newInstallerFixture(t, nil)
 			f.env[len(f.env)-2] = "LATEST_URL=" + url
 			f.requireFailure(t, "Error:")
@@ -387,12 +409,15 @@ func TestInstallerRejectsUnsafeLatestRedirects(t *testing.T) {
 }
 
 func TestInstallerEnforcesSizeBounds(t *testing.T) {
+	t.Parallel()
 	t.Run("checksums", func(t *testing.T) {
+		t.Parallel()
 		f := newInstallerFixture(t, nil)
 		f.write(t, "fixtures/checksums.txt", bytes.Repeat([]byte{'x'}, 1048577), 0o600)
 		f.requireFailure(t, "Failed to download release checksums", "--version", "1.2.3")
 	})
 	t.Run("compressed archive", func(t *testing.T) {
+		t.Parallel()
 		f := newInstallerFixture(t, nil)
 		if err := os.Truncate(filepath.Join(f.root, "fixtures/archive.tar.gz"), 134217729); err != nil {
 			t.Fatal(err)
@@ -400,8 +425,12 @@ func TestInstallerEnforcesSizeBounds(t *testing.T) {
 		f.requireFailure(t, "Failed to download release asset", "--version", "1.2.3")
 	})
 	t.Run("decompressed archive", func(t *testing.T) {
+		t.Parallel()
 		var buf bytes.Buffer
-		gz := gzip.NewWriter(&buf)
+		gz, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if _, err := io.CopyN(gz, installerZeros{}, 536870913); err != nil {
 			t.Fatal(err)
 		}
@@ -412,6 +441,7 @@ func TestInstallerEnforcesSizeBounds(t *testing.T) {
 		f.requireFailure(t, "oversized decompressed archive", "--version", "1.2.3")
 	})
 	t.Run("binary", func(t *testing.T) {
+		t.Parallel()
 		// bash uses 1024-byte ulimit blocks, allowing the full decompressed
 		// archive bound so this exercises the separate 256 MiB binary cap.
 		bash, err := exec.LookPath("bash")

@@ -511,14 +511,7 @@ func waitForLiveEvent(t *testing.T, record *liveSession, eventType string) {
 
 func waitForLiveCondition(t *testing.T, what string, condition func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		if condition() {
-			return
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
-	t.Fatalf("timed out waiting for %s", what)
+	waitForServeCondition(t, 10*time.Second, condition, "timed out waiting for "+what)
 }
 
 func lastUserMessageText(t *testing.T, request core.Request) string {

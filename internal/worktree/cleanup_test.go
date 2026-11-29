@@ -28,6 +28,7 @@ func (s *cleanupTestStore) List(_ context.Context, opts session.ListOptions) ([]
 }
 
 func TestPromoteToRootAndCleanup(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name        string
 		excludeID   string
@@ -39,6 +40,7 @@ func TestPromoteToRootAndCleanup(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			repo := newGitRepoForWorktreeTest(t)
 			wt, err := Create(context.Background(), repo, CreateOptions{Name: "promote-cleanup-" + strings.ReplaceAll(tt.name, " ", "-")})
 			if err != nil {
@@ -67,6 +69,7 @@ func TestPromoteToRootAndCleanup(t *testing.T) {
 }
 
 func TestMergeBackAndCleanup(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name       string
 		store      func(string) session.Store
@@ -143,6 +146,7 @@ func TestMergeBackAndCleanup(t *testing.T) {
 }
 
 func TestMergeBackAndCleanupNoChangesRemovesWorktree(t *testing.T) {
+	t.Parallel()
 	repo := newGitRepoForWorktreeTest(t)
 	wt, err := Create(context.Background(), repo, CreateOptions{Name: "cleanup-no-changes"})
 	if err != nil {
@@ -161,6 +165,7 @@ func TestMergeBackAndCleanupNoChangesRemovesWorktree(t *testing.T) {
 }
 
 func TestMergeBackAndCleanupConflictKeepsWorktree(t *testing.T) {
+	t.Parallel()
 	repo := newGitRepoForWorktreeTest(t)
 	wt, err := Create(context.Background(), repo, CreateOptions{Name: "cleanup-conflict"})
 	if err != nil {

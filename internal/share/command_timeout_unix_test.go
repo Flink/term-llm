@@ -60,6 +60,9 @@ func processAlive(pid int) bool {
 }
 
 func TestCommandPublisherAcceptsZeroExitAfterWaitDelayAndParsesStdout(t *testing.T) {
+	original := commandWaitDelay
+	commandWaitDelay = 10 * time.Millisecond
+	t.Cleanup(func() { commandWaitDelay = original })
 	if runtime.GOOS == "windows" {
 		t.Skip("pipe-retaining descendant test is Unix-specific")
 	}

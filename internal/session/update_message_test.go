@@ -3,6 +3,7 @@ package session
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -11,9 +12,7 @@ import (
 )
 
 func TestSQLiteStoreUpdateMessageMovesSessionByLatestResponseActivity(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	store, err := NewSQLiteStore(DefaultConfig())
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
@@ -70,9 +69,7 @@ func TestSQLiteStoreUpdateMessageMovesSessionByLatestResponseActivity(t *testing
 // TestSQLiteStoreUpdateMessageOverwrites verifies that UpdateMessage replaces
 // the content of an existing row without affecting sequence or created_at.
 func TestSQLiteStoreUpdateMessageOverwrites(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	store, err := NewSQLiteStore(DefaultConfig())
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
@@ -137,9 +134,7 @@ func TestSQLiteStoreUpdateMessageOverwrites(t *testing.T) {
 }
 
 func TestSQLiteStoreUpdateMessageAdjustsVisibleMessageCountOnRoleChange(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	store, err := NewSQLiteStore(DefaultConfig())
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
@@ -184,9 +179,7 @@ func TestSQLiteStoreUpdateMessageAdjustsVisibleMessageCountOnRoleChange(t *testi
 }
 
 func TestSQLiteStoreUpdateMessageAdjustsVisibleMessageCountOnAssistantTextChange(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	store, err := NewSQLiteStore(DefaultConfig())
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
@@ -220,9 +213,7 @@ func TestSQLiteStoreUpdateMessageAdjustsVisibleMessageCountOnAssistantTextChange
 }
 
 func TestSQLiteStoreUpdateStreamingMessageDefersFTSRewriteUntilFinalized(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	store, err := NewSQLiteStore(DefaultConfig())
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
@@ -301,9 +292,7 @@ func TestSQLiteStoreUpdateStreamingMessageDefersFTSRewriteUntilFinalized(t *test
 // targeting a missing row returns ErrNotFound (used for the
 // compaction-race fallback path in the upsert callback).
 func TestSQLiteStoreUpdateMessageReturnsErrNotFound(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	store, err := NewSQLiteStore(DefaultConfig())
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
@@ -342,9 +331,7 @@ func TestSQLiteStoreUpdateMessageReturnsErrNotFound(t *testing.T) {
 // under concurrent access. retryOnBusy wraps the operation, so contention
 // should resolve to successful updates rather than SQLITE_BUSY failures.
 func TestSQLiteStoreUpdateMessageConcurrent(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	store, err := NewSQLiteStore(DefaultConfig())
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: filepath.Join(t.TempDir(), "sessions.db")})
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}

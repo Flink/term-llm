@@ -17,7 +17,7 @@ import (
 func newGitRepoForBindingTest(t *testing.T) string {
 	t.Helper()
 	repo := filepath.Join(t.TempDir(), "repo")
-	if err := os.CopyFS(repo, os.DirFS(bindingTestRepoTemplate)); err != nil {
+	if err := os.CopyFS(repo, os.DirFS(ensureBindingTestRepoTemplate(t))); err != nil {
 		t.Fatalf("copy git test template: %v", err)
 	}
 	return repo
@@ -53,12 +53,6 @@ func TestBindWorktreeSessionUsesToolManagerBaseDir(t *testing.T) {
 	repo := newGitRepoForBindingTest(t)
 	worktreeDir := filepath.Join(t.TempDir(), "linked")
 	runGitForBindingTest(t, repo, "worktree", "add", "--detach", worktreeDir, "HEAD")
-	t.Cleanup(func() {
-		cmd := exec.Command("git", "worktree", "remove", "--force", worktreeDir)
-		cmd.Dir = repo
-		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
-		_ = cmd.Run()
-	})
 
 	store, err := session.NewStore(session.Config{Enabled: true, Path: filepath.Join(t.TempDir(), "sessions.db")})
 	if err != nil {
@@ -194,12 +188,6 @@ func TestSyncPersistedSessionRuntimeBindsWorktreeDir(t *testing.T) {
 	repo := newGitRepoForBindingTest(t)
 	worktreeDir := filepath.Join(t.TempDir(), "linked-sync")
 	runGitForBindingTest(t, repo, "worktree", "add", "--detach", worktreeDir, "HEAD")
-	t.Cleanup(func() {
-		cmd := exec.Command("git", "worktree", "remove", "--force", worktreeDir)
-		cmd.Dir = repo
-		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
-		_ = cmd.Run()
-	})
 
 	store, err := session.NewStore(session.Config{Enabled: true, Path: filepath.Join(t.TempDir(), "sessions.db")})
 	if err != nil {
@@ -241,14 +229,6 @@ func TestSyncPersistedSessionRuntimeDoesNotRetargetConflictingWorktree(t *testin
 	second := filepath.Join(t.TempDir(), "second")
 	runGitForBindingTest(t, repo, "worktree", "add", "--detach", first, "HEAD")
 	runGitForBindingTest(t, repo, "worktree", "add", "--detach", second, "HEAD")
-	t.Cleanup(func() {
-		for _, dir := range []string{first, second} {
-			cmd := exec.Command("git", "worktree", "remove", "--force", dir)
-			cmd.Dir = repo
-			cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
-			_ = cmd.Run()
-		}
-	})
 
 	store, err := session.NewStore(session.Config{Enabled: true, Path: filepath.Join(t.TempDir(), "sessions.db")})
 	if err != nil {

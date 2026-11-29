@@ -44,6 +44,7 @@ func waitClosed(t *testing.T, what string, ch <-chan struct{}) {
 }
 
 func TestEndpointServesOnlyOneBridgeChannel(t *testing.T) {
+	t.Parallel()
 	var mu sync.Mutex
 	var paths []string
 	p := newPair(t, pairConfig{handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -112,6 +113,7 @@ func TestEndpointServesOnlyOneBridgeChannel(t *testing.T) {
 }
 
 func TestServerServeChannelBound(t *testing.T) {
+	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	srv, err := NewServer(ServerConfig{Handler: http.NotFoundHandler(), SessionGate: gateOpen, Authorize: allowAll, MaxChannels: 1, Logf: t.Logf})

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unicode/utf8"
 
@@ -301,43 +302,51 @@ func TestBackendPanicIsClassifierError(t *testing.T) {
 }
 
 func TestOneChunkFailsAllOrNothing(t *testing.T) {
-	var n atomic.Int32
-	fb := &fakeBackend{fn: func(ctx context.Context, req classify.Request) (*classify.Response, error) {
-		if n.Add(1) == 2 {
-			return nil, errors.New("nope")
+	// Rank may return on the first failed chunk before its siblings exit.
+	// Keep every worker in the bubble so none leaks into the next test.
+	synctest.Test(t, func(t *testing.T) {
+		var n atomic.Int32
+		fb := &fakeBackend{fn: func(ctx context.Context, req classify.Request) (*classify.Response, error) {
+			if n.Add(1) == 2 {
+				return nil, errors.New("nope")
+			}
+			return scoreBy(func(int) float64 { return 1 })(ctx, req)
+		}}
+		res, err := newRR(fb, Options{}).Rank(context.Background(), "i", "p", mkItems(120))
+		if !errors.Is(err, ErrClassifier) || len(res.Kept) != 0 {
+			t.Fatal(err, res)
 		}
-		return scoreBy(func(int) float64 { return 1 })(ctx, req)
-	}}
-	res, err := newRR(fb, Options{}).Rank(context.Background(), "i", "p", mkItems(120))
-	if !errors.Is(err, ErrClassifier) || len(res.Kept) != 0 {
-		t.Fatal(err, res)
-	}
+	})
 }
 
 func TestTimeoutNonCooperativeBackend(t *testing.T) {
-	release := make(chan struct{})
-	done := make(chan struct{})
-	fb := &fakeBackend{fn: func(context.Context, classify.Request) (*classify.Response, error) {
-		<-release
-		close(done)
-		return nil, errors.New("late")
-	}}
-	r := newRR(fb, Options{Budget: 80 * time.Millisecond})
-	start := time.Now()
-	_, err := r.Rank(context.Background(), "i", "p", mkItems(3))
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatal(err)
-	}
-	if el := time.Since(start); el > 80*time.Millisecond+250*time.Millisecond {
-		t.Fatalf("elapsed %v", el)
-	}
-	// Permit is still held by the stuck backend call.
-	if len(sem) != 1 {
-		t.Fatalf("sem=%d", len(sem))
-	}
-	close(release)
-	<-done
+	// Drain preceding real-time workers before measuring the shared permit.
 	waitSemEmpty(t)
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		done := make(chan struct{})
+		fb := &fakeBackend{fn: func(context.Context, classify.Request) (*classify.Response, error) {
+			<-release
+			close(done)
+			return nil, errors.New("late")
+		}}
+		r := newRR(fb, Options{Budget: 80 * time.Millisecond})
+		start := time.Now()
+		_, err := r.Rank(context.Background(), "i", "p", mkItems(3))
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal(err)
+		}
+		if el := time.Since(start); el > 80*time.Millisecond+250*time.Millisecond {
+			t.Fatalf("elapsed %v", el)
+		}
+		// Permit is still held by the stuck backend call.
+		if len(sem) != 1 {
+			t.Fatalf("sem=%d", len(sem))
+		}
+		close(release)
+		<-done
+		waitSemEmpty(t)
+	})
 }
 
 func waitSemEmpty(t *testing.T) {
@@ -482,40 +491,44 @@ func TestOpenOnceAndStickyFailure(t *testing.T) {
 }
 
 func TestSlowOpenFailureIsStickyAfterTimeout(t *testing.T) {
-	release := make(chan struct{})
-	var opens atomic.Int32
-	r := New(func() (classify.Backend, error) {
-		opens.Add(1)
-		<-release
-		return nil, errors.New("fail")
-	}, "m", Options{Budget: 30 * time.Millisecond})
-	if _, err := r.Rank(context.Background(), "i", "p", mkItems(2)); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatal(err)
-	}
-	close(release)
-	<-r.ready
-	if _, err := r.Rank(context.Background(), "i", "p", mkItems(2)); !errors.Is(err, ErrUnavailable) {
-		t.Fatal(err)
-	}
-	if opens.Load() != 1 {
-		t.Fatal(opens.Load())
-	}
-}
-
-func TestResultRacingDeadlineIsNotSuccess(t *testing.T) {
-	// Backend ignores ctx and answers just after the budget; Rank must
-	// never report success past the deadline.
-	fb := &fakeBackend{fn: func(ctx context.Context, req classify.Request) (*classify.Response, error) {
-		<-ctx.Done()
-		return scoreBy(func(int) float64 { return 1 })(ctx, req)
-	}}
-	r := newRR(fb, Options{Budget: 20 * time.Millisecond})
-	for i := 0; i < 2; i++ {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		var opens atomic.Int32
+		r := New(func() (classify.Backend, error) {
+			opens.Add(1)
+			<-release
+			return nil, errors.New("fail")
+		}, "m", Options{Budget: 30 * time.Millisecond})
 		if _, err := r.Rank(context.Background(), "i", "p", mkItems(2)); !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatal(err)
 		}
-	}
-	waitSemEmpty(t)
+		close(release)
+		<-r.ready
+		if _, err := r.Rank(context.Background(), "i", "p", mkItems(2)); !errors.Is(err, ErrUnavailable) {
+			t.Fatal(err)
+		}
+		if opens.Load() != 1 {
+			t.Fatal(opens.Load())
+		}
+	})
+}
+
+func TestResultRacingDeadlineIsNotSuccess(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// Backend ignores ctx and answers just after the budget; Rank must
+		// never report success past the deadline.
+		fb := &fakeBackend{fn: func(ctx context.Context, req classify.Request) (*classify.Response, error) {
+			<-ctx.Done()
+			return scoreBy(func(int) float64 { return 1 })(ctx, req)
+		}}
+		r := newRR(fb, Options{Budget: 20 * time.Millisecond})
+		for i := 0; i < 2; i++ {
+			if _, err := r.Rank(context.Background(), "i", "p", mkItems(2)); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatal(err)
+			}
+		}
+		waitSemEmpty(t)
+	})
 }
 
 func TestBudgetAccessor(t *testing.T) {
@@ -540,32 +553,34 @@ func TestOpenNilBackendAndNilOpener(t *testing.T) {
 }
 
 func TestSlowOpenExceedsBudgetThenReused(t *testing.T) {
-	release := make(chan struct{})
-	var opens atomic.Int32
-	fb := &fakeBackend{fn: scoreBy(func(int) float64 { return 1 })}
-	r := New(func() (classify.Backend, error) {
-		opens.Add(1)
-		<-release
-		return fb, nil
-	}, "m", Options{Budget: 50 * time.Millisecond})
-	start := time.Now()
-	if _, err := r.Rank(context.Background(), "i", "p", mkItems(2)); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatal(err)
-	}
-	if time.Since(start) > 50*time.Millisecond+250*time.Millisecond {
-		t.Fatal("slow")
-	}
-	if fb.calls() != 0 {
-		t.Fatal("classify before open")
-	}
-	close(release)
-	r.SetClock(time.Now)
-	if _, err := r.Rank(context.Background(), "i", "p", mkItems(2)); err != nil {
-		t.Fatal(err)
-	}
-	if opens.Load() != 1 {
-		t.Fatal(opens.Load())
-	}
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		var opens atomic.Int32
+		fb := &fakeBackend{fn: scoreBy(func(int) float64 { return 1 })}
+		r := New(func() (classify.Backend, error) {
+			opens.Add(1)
+			<-release
+			return fb, nil
+		}, "m", Options{Budget: 50 * time.Millisecond})
+		start := time.Now()
+		if _, err := r.Rank(context.Background(), "i", "p", mkItems(2)); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal(err)
+		}
+		if time.Since(start) > 50*time.Millisecond+250*time.Millisecond {
+			t.Fatal("slow")
+		}
+		if fb.calls() != 0 {
+			t.Fatal("classify before open")
+		}
+		close(release)
+		r.SetClock(time.Now)
+		if _, err := r.Rank(context.Background(), "i", "p", mkItems(2)); err != nil {
+			t.Fatal(err)
+		}
+		if opens.Load() != 1 {
+			t.Fatal(opens.Load())
+		}
+	})
 }
 
 func TestOpenIsLazy(t *testing.T) {

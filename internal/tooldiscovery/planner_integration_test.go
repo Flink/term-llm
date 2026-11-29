@@ -73,7 +73,7 @@ func startDiscoveryTestManager(t *testing.T) *internalmcp.Manager {
 		if status == internalmcp.StatusFailed {
 			t.Fatalf("server failed: %v", err)
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 	t.Fatal("timed out waiting for test MCP server")
 	return nil
@@ -102,6 +102,7 @@ func toolNames(specs []core.ToolSpec) []string {
 }
 
 func TestAlwaysLoadPinsOnlyAuthorisedTool(t *testing.T) {
+	t.Parallel()
 	manager := internalmcp.NewManagerWithConfig(&internalmcp.Config{Servers: map[string]internalmcp.ServerConfig{
 		"pinned": {Command: os.Args[0], Env: map[string]string{discoveryTestServerEnv: "1"}, AlwaysLoad: []string{"special_action", "missing_tool"}},
 	}})
@@ -118,7 +119,7 @@ func TestAlwaysLoadPinsOnlyAuthorisedTool(t *testing.T) {
 		if status == internalmcp.StatusFailed {
 			t.Fatalf("server failed: %v", statusErr)
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 	provider := mockprovider.NewMockProvider("pinned").AddTextResponse("done")
 	eng := engine.NewEngine(provider, nil)
@@ -147,6 +148,7 @@ func toolResultContent(messages []core.Message, toolName string) string {
 }
 
 func TestAmbiguousOriginalNameDoesNotActivate(t *testing.T) {
+	t.Parallel()
 	manager := internalmcp.NewManagerWithConfig(&internalmcp.Config{Servers: map[string]internalmcp.ServerConfig{
 		"alpha": {Command: os.Args[0], Env: map[string]string{discoveryTestServerEnv: "1"}},
 		"beta":  {Command: os.Args[0], Env: map[string]string{discoveryTestServerEnv: "1"}},
@@ -172,7 +174,7 @@ func TestAmbiguousOriginalNameDoesNotActivate(t *testing.T) {
 		if ready == 2 {
 			break
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 	provider := mockprovider.NewMockProvider("ambiguous")
 	provider.AddToolCall("search", ToolSearchName, map[string]any{"tool_names": []string{"special_action"}})
@@ -201,6 +203,7 @@ func TestAmbiguousOriginalNameDoesNotActivate(t *testing.T) {
 }
 
 func TestDefaultDynamicWorkingSetHandlesLargeCatalogue(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 	provider := mockprovider.NewMockProvider("working-set")
@@ -233,6 +236,7 @@ func TestDefaultDynamicWorkingSetHandlesLargeCatalogue(t *testing.T) {
 }
 
 func TestExactNameActivationLoadsValidToolsWhenOneNameIsUnavailable(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 	provider := mockprovider.NewMockProvider("partial-exact")
@@ -272,6 +276,7 @@ func TestExactNameActivationLoadsValidToolsWhenOneNameIsUnavailable(t *testing.T
 }
 
 func TestDynamicWorkingSetEvictsNeverExecutedBeforeLRU(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 	provider := mockprovider.NewMockProvider("eviction")
@@ -334,6 +339,7 @@ func TestDynamicWorkingSetEvictsNeverExecutedBeforeLRU(t *testing.T) {
 }
 
 func TestSessionlessRunTracksExecutionForEviction(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 	provider := mockprovider.NewMockProvider("sessionless-eviction")
@@ -361,6 +367,7 @@ func TestSessionlessRunTracksExecutionForEviction(t *testing.T) {
 }
 
 func TestDynamicWorkingSetPrefersUnsentEvictionVictim(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 	provider := mockprovider.NewMockProvider("unsent-eviction")
@@ -395,6 +402,7 @@ func TestDynamicWorkingSetPrefersUnsentEvictionVictim(t *testing.T) {
 }
 
 func TestDynamicWorkingSetNeverEvictsPinnedTools(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 	provider := mockprovider.NewMockProvider("pinned-eviction")
@@ -422,6 +430,7 @@ func TestDynamicWorkingSetNeverEvictsPinnedTools(t *testing.T) {
 }
 
 func TestSampleDeferredToolNamesUsesBoundedDeterministicSpread(t *testing.T) {
+	t.Parallel()
 	names := make([]string, 75)
 	for i := range names {
 		names[i] = fmt.Sprintf("tool_%02d", 74-i)
@@ -439,6 +448,7 @@ func TestSampleDeferredToolNamesUsesBoundedDeterministicSpread(t *testing.T) {
 }
 
 func TestDeferredSurfaceAddsDeveloperToolSearchInstructionOnce(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 	provider := mockprovider.NewMockProvider("deferred-instruction")
@@ -513,6 +523,7 @@ func TestDeferredSurfaceAddsDeveloperToolSearchInstructionOnce(t *testing.T) {
 }
 
 func TestGenericProviderDeferredDiscoveryAndSessionActivation(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 	if got := len(manager.CatalogueSnapshot().Tools); got != 25 {
@@ -601,6 +612,7 @@ type resetCountingProvider struct {
 func (p *resetCountingProvider) ResetConversation() { p.resets++ }
 
 func TestPolicyTighteningResetsProviderConversation(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 	provider := &resetCountingProvider{MockProvider: mockprovider.NewMockProvider("stateful")}
@@ -640,6 +652,7 @@ type bridgeMockProvider struct{ *mockprovider.MockProvider }
 func (p *bridgeMockProvider) Credential() string { return "cursor-bin" }
 
 func TestFixedCLIBridgeResolvesEager(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 	provider := &bridgeMockProvider{MockProvider: mockprovider.NewMockProvider("Cursor CLI test")}
@@ -667,6 +680,7 @@ func TestFixedCLIBridgeResolvesEager(t *testing.T) {
 }
 
 func TestAutoModeDefersFormerlyEagerToolsAfterCatalogueGrowth(t *testing.T) {
+	t.Parallel()
 	manager := internalmcp.NewManagerWithConfig(&internalmcp.Config{Servers: map[string]internalmcp.ServerConfig{
 		"alpha": {Command: os.Args[0], Env: map[string]string{discoveryTestServerEnv: "1"}},
 		"beta":  {Command: os.Args[0], Env: map[string]string{discoveryTestServerEnv: "1"}},
@@ -688,7 +702,7 @@ func TestAutoModeDefersFormerlyEagerToolsAfterCatalogueGrowth(t *testing.T) {
 			if status == internalmcp.StatusFailed {
 				t.Fatalf("%s failed: %v", name, err)
 			}
-			time.Sleep(10 * time.Millisecond)
+			time.Sleep(time.Millisecond)
 		}
 		t.Fatalf("timed out waiting for %s", name)
 	}
@@ -729,6 +743,7 @@ func TestAutoModeDefersFormerlyEagerToolsAfterCatalogueGrowth(t *testing.T) {
 }
 
 func TestAutoEagerAtThresholdAndForcedChoicePinning(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 	provider := mockprovider.NewMockProvider("generic").AddTextResponse("done")
@@ -773,6 +788,7 @@ func TestAutoEagerAtThresholdAndForcedChoicePinning(t *testing.T) {
 }
 
 func TestForcedToolChoicePlannerBypassIsLimitedToAuthorisedDeferredMCP(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 
@@ -837,6 +853,7 @@ func (p *tighteningProvider) Stream(ctx context.Context, req core.Request) (core
 }
 
 func TestPlannerOwnedSearchDoesNotWeakenToolAllowlist(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 	provider := &tighteningProvider{MockProvider: mockprovider.NewMockProvider("planner-boundary")}
@@ -874,6 +891,7 @@ func TestPlannerOwnedSearchDoesNotWeakenToolAllowlist(t *testing.T) {
 }
 
 func TestDiscoveryFinalTurnCutoff(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 	for _, tt := range []struct {
@@ -913,6 +931,7 @@ func TestDiscoveryFinalTurnCutoff(t *testing.T) {
 }
 
 func TestForcedSearchRejectedAtAndAfterCutoff(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 	provider := mockprovider.NewMockProvider("forced-cutoff")
@@ -998,6 +1017,7 @@ func TestForcedSearchRejectedAtAndAfterCutoff(t *testing.T) {
 }
 
 func TestPlannerRequestOptInAndToolChoicePayloadBoundary(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 	provider := mockprovider.NewMockProvider("opt-in").AddTextResponse("plain").AddTextResponse("discovery")
@@ -1064,6 +1084,7 @@ func (t *testLocalTool) Execute(context.Context, json.RawMessage) (core.ToolOutp
 }
 
 func TestAttachEngineCleansOldPlannerOwnership(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 	oldEngine := engine.NewEngine(mockprovider.NewMockProvider("old"), nil)
@@ -1104,6 +1125,7 @@ func TestAttachEngineCleansOldPlannerOwnership(t *testing.T) {
 }
 
 func TestPlannerSessionStateIsBounded(t *testing.T) {
+	t.Parallel()
 	manager := internalmcp.NewManagerWithConfig(&internalmcp.Config{Servers: map[string]internalmcp.ServerConfig{}})
 	planner, err := NewPlanner(config.ToolDiscoveryConfig{Mode: "deferred"}, manager, engine.NewEngine(mockprovider.NewMockProvider("bounded"), nil))
 	if err != nil {
@@ -1127,6 +1149,7 @@ func TestPlannerSessionStateIsBounded(t *testing.T) {
 }
 
 func TestAlwaysLoadUsesCallerCatalogueSnapshot(t *testing.T) {
+	t.Parallel()
 	manager := internalmcp.NewManagerWithConfig(&internalmcp.Config{Servers: map[string]internalmcp.ServerConfig{
 		"server": {AlwaysLoad: []string{"pinned"}},
 	}})

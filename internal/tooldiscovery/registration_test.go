@@ -31,6 +31,7 @@ func discoveryCollisionTarget(t *testing.T, manager *mcp.Manager) mcp.CatalogToo
 }
 
 func TestRejectedCatalogueRegistrationIsNotDiscovered(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 	target := discoveryCollisionTarget(t, manager)
@@ -82,6 +83,7 @@ func TestRejectedCatalogueRegistrationIsNotDiscovered(t *testing.T) {
 }
 
 func TestDiscoveryCleanupRetainsReplacementOccupants(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 	target := discoveryCollisionTarget(t, manager)
@@ -121,6 +123,7 @@ func TestDiscoveryCleanupRetainsReplacementOccupants(t *testing.T) {
 }
 
 func TestNativeDiscoveryRechecksInstalledOriginAndSchema(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 	target := discoveryCollisionTarget(t, manager)
@@ -190,6 +193,7 @@ func TestNativeDiscoveryRechecksInstalledOriginAndSchema(t *testing.T) {
 }
 
 func TestPortableSearchCollisionCannotAcquirePlannerAllowance(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 	for _, late := range []bool{false, true} {
@@ -240,6 +244,7 @@ func TestPortableSearchCollisionCannotAcquirePlannerAllowance(t *testing.T) {
 }
 
 func TestIdenticalCatalogueRefreshKeepsDiscoveryBindingGeneration(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 	eng := engine.NewEngine(mockprovider.NewMockProvider("refresh"), nil)

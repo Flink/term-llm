@@ -9,6 +9,7 @@ import (
 )
 
 func TestBuildSigning(t *testing.T) {
+	t.Parallel()
 	makePath, err := exec.LookPath("make")
 	if err != nil {
 		t.Skip("make unavailable")
@@ -67,6 +68,7 @@ func TestBuildSigning(t *testing.T) {
 		{name: "local file can explicitly request ad hoc", config: text("-\n"), authority: "Old Certificate", identity: "-"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			if tc.configKind == "unreadable" && os.Geteuid() == 0 {
 				t.Skip("root can read mode-000 files")
 			}

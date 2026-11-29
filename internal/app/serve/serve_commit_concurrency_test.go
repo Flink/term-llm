@@ -16,6 +16,7 @@ import (
 )
 
 func TestActiveCommitBlocksNewSessionWork(t *testing.T) {
+	t.Parallel()
 	srv, _, dir := commitAPIServer(t)
 	srv.commitMu.Lock()
 	if srv.commitOperations == nil {
@@ -31,6 +32,7 @@ func TestActiveCommitBlocksNewSessionWork(t *testing.T) {
 }
 
 func TestCommitOperationConcurrentSameKeyCoalesces(t *testing.T) {
+	t.Parallel()
 	srv, _, dir := commitAPIServer(t)
 	if err := os.WriteFile(filepath.Join(dir, "a.txt"), []byte("a\n"), 0644); err != nil {
 		t.Fatal(err)
@@ -65,6 +67,7 @@ func TestCommitOperationConcurrentSameKeyCoalesces(t *testing.T) {
 }
 
 func TestCommitStatusIdentifiesBlockingSession(t *testing.T) {
+	t.Parallel()
 	activities := []struct {
 		name string
 		want string
@@ -101,6 +104,7 @@ func TestCommitStatusIdentifiesBlockingSession(t *testing.T) {
 	for _, activity := range activities {
 		for _, owner := range []string{"current session", "same checkout", "different checkout"} {
 			t.Run(activity.name+"/"+owner, func(t *testing.T) {
+				t.Parallel()
 				srv, store, dir := commitAPIServer(t)
 				srv.sessionMgr = newServeSessionManager(time.Minute, 10, nil)
 				defer srv.sessionMgr.Close()
@@ -108,8 +112,7 @@ func TestCommitStatusIdentifiesBlockingSession(t *testing.T) {
 				if owner != "current session" {
 					id = "other-session"
 					if owner == "different checkout" {
-						dir = t.TempDir()
-						commitAPIGit(t, dir, "init", "-q")
+						dir = newEmptyGitRepoForTest(t)
 					}
 					err := store.Create(context.Background(), &session.Session{
 						ID: id, Name: "Other work", CWD: dir, CreatedAt: time.Now(), UpdatedAt: time.Now(),
@@ -159,6 +162,7 @@ func TestCommitStatusIdentifiesBlockingSession(t *testing.T) {
 }
 
 func TestCommitBlockerMessageFallsBackToSessionID(t *testing.T) {
+	t.Parallel()
 	srv, _, _ := commitAPIServer(t)
 	blocker := &serveCommitBlocker{sessionID: "missing-session", activity: "an active response"}
 	message := blocker.message(context.Background(), srv, "commit-session")

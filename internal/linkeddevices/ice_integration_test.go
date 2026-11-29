@@ -82,15 +82,27 @@ func startLinkedDevicesTestTURN(t *testing.T) (peerbroker.ConfiguredICEServer, *
 	}, counted
 }
 
-func linkedDevicesRelayEndpoint() peer.EndpointConfig {
+func linkedDevicesLoopbackEndpoint() peer.EndpointConfig {
 	settings := &webrtc.SettingEngine{}
 	settings.SetIncludeLoopbackCandidate(true)
 	settings.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
 	settings.SetInterfaceFilter(func(name string) bool { return name == "lo" || name == "lo0" })
-	return peer.EndpointConfig{ICETransportPolicy: webrtc.ICETransportPolicyRelay, SettingEngine: settings}
+	settings.SetHostAcceptanceMinWait(time.Millisecond)
+	settings.SetSrflxAcceptanceMinWait(time.Millisecond)
+	settings.SetPrflxAcceptanceMinWait(time.Millisecond)
+	settings.SetRelayAcceptanceMinWait(time.Millisecond)
+	settings.SetDTLSRetransmissionInterval(10 * time.Millisecond)
+	return peer.EndpointConfig{SettingEngine: settings}
+}
+
+func linkedDevicesRelayEndpoint() peer.EndpointConfig {
+	cfg := linkedDevicesLoopbackEndpoint()
+	cfg.ICETransportPolicy = webrtc.ICETransportPolicyRelay
+	return cfg
 }
 
 func TestConfiguredStaticTURNRelaysBothPeersAndActualBytes(t *testing.T) {
+	t.Parallel()
 	turnServer, turnConn := startLinkedDevicesTestTURN(t)
 	policy := peerbroker.NewHostICEConfig([]peerbroker.ConfiguredICEServer{turnServer})
 	brokerHandler, err := peerbroker.NewHandler(peerbroker.Config{})

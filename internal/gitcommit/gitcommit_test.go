@@ -37,13 +37,7 @@ func writeTest(t *testing.T, dir, path, body string) {
 }
 func repoTest(t *testing.T) *Repository {
 	t.Helper()
-	dir := t.TempDir()
-	gitTest(t, dir, "init", "-q")
-	gitTest(t, dir, "config", "user.name", "Test User")
-	gitTest(t, dir, "config", "user.email", "test@example.com")
-	writeTest(t, dir, "base.txt", "base\n")
-	gitTest(t, dir, "add", "-A")
-	gitTest(t, dir, "commit", "-qm", "base")
+	dir := copyRepoTemplate(t, baseRepoTemplate)
 	r, err := Open(context.Background(), dir)
 	if err != nil {
 		t.Fatal(err)
@@ -52,6 +46,7 @@ func repoTest(t *testing.T) *Repository {
 }
 
 func TestInspectMarshalsEmptyChangeKindsAsArrays(t *testing.T) {
+	t.Parallel()
 	r := repoTest(t)
 	state, err := r.Inspect(context.Background())
 	if err != nil {
@@ -69,6 +64,7 @@ func TestInspectMarshalsEmptyChangeKindsAsArrays(t *testing.T) {
 }
 
 func TestInspectStageAllAndVerifiedCommit(t *testing.T) {
+	t.Parallel()
 	r := repoTest(t)
 	writeTest(t, r.root, "base.txt", "changed\n")
 	writeTest(t, r.root, "new name.txt", "new\n")
@@ -107,6 +103,7 @@ func TestInspectStageAllAndVerifiedCommit(t *testing.T) {
 }
 
 func TestExactSelectionReplacesExistingIndexWithoutDeletingWorktree(t *testing.T) {
+	t.Parallel()
 	r := repoTest(t)
 	writeTest(t, r.root, "base.txt", "selected\n")
 	writeTest(t, r.root, "excluded.txt", "excluded\n")
@@ -131,6 +128,7 @@ func TestExactSelectionReplacesExistingIndexWithoutDeletingWorktree(t *testing.T
 }
 
 func TestStageAllRejectsWorkingTreeChangesAfterReview(t *testing.T) {
+	t.Parallel()
 	r := repoTest(t)
 	writeTest(t, r.root, "base.txt", "reviewed\n")
 	state, err := r.Inspect(context.Background())
@@ -148,6 +146,7 @@ func TestStageAllRejectsWorkingTreeChangesAfterReview(t *testing.T) {
 }
 
 func TestStageRejectsContentAndIndexStaleness(t *testing.T) {
+	t.Parallel()
 	r := repoTest(t)
 	writeTest(t, r.root, "a.txt", "one\n")
 	state, err := r.Inspect(context.Background())
@@ -186,10 +185,8 @@ func TestOpenScrubsInheritedRepositoryEnvironment(t *testing.T) {
 }
 
 func TestUnbornAndUnsupportedOperation(t *testing.T) {
-	dir := t.TempDir()
-	gitTest(t, dir, "init", "-q")
-	gitTest(t, dir, "config", "user.name", "Test User")
-	gitTest(t, dir, "config", "user.email", "test@example.com")
+	t.Parallel()
+	dir := copyRepoTemplate(t, unbornRepoTemplate)
 	writeTest(t, dir, "first.txt", "first\n")
 	r, err := Open(context.Background(), dir)
 	if err != nil {
@@ -221,10 +218,8 @@ func TestUnbornAndUnsupportedOperation(t *testing.T) {
 }
 
 func TestUnbornHookFailureIsRecoverableNotUncertain(t *testing.T) {
-	dir := t.TempDir()
-	gitTest(t, dir, "init", "-q")
-	gitTest(t, dir, "config", "user.name", "Test")
-	gitTest(t, dir, "config", "user.email", "test@example.com")
+	t.Parallel()
+	dir := copyRepoTemplate(t, unbornRepoTemplate)
 	writeTest(t, dir, "first.txt", "first\n")
 	hook := filepath.Join(dir, ".git", "hooks", "pre-commit")
 	if err := os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0755); err != nil {
@@ -263,7 +258,7 @@ func TestCommitTimesOutHungHookAndReleasesCheckout(t *testing.T) {
 	pidPath := filepath.Join(t.TempDir(), "hook.pid")
 	t.Setenv("TERM_LLM_TEST_HOOK_PID", pidPath)
 	hook := filepath.Join(r.gitDir, "hooks", "pre-commit")
-	if err := os.WriteFile(hook, []byte("#!/bin/sh\nprintf '%s' $$ > \"$TERM_LLM_TEST_HOOK_PID\"\nsleep 60\n"), 0755); err != nil {
+	if err := os.WriteFile(hook, []byte("#!/bin/sh\nprintf '%s' $$ > \"$TERM_LLM_TEST_HOOK_PID\"\nexec sleep 60\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
 

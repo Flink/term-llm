@@ -55,6 +55,24 @@ type Options struct {
 	HTTPClient          *http.Client
 	Now                 func() time.Time
 	Diagnostics         peer.DiagnosticObserver
+	// RenewRetryDelay and ReconnectInitial override the default 250ms retry
+	// delays when positive. Zero keeps the production defaults.
+	RenewRetryDelay  time.Duration
+	ReconnectInitial time.Duration
+}
+
+func (o Options) renewRetryDelay() time.Duration {
+	if o.RenewRetryDelay > 0 {
+		return o.RenewRetryDelay
+	}
+	return renewRetryDelay
+}
+
+func (o Options) reconnectInitial() time.Duration {
+	if o.ReconnectInitial > 0 {
+		return o.ReconnectInitial
+	}
+	return reconnectInitial
 }
 
 // ServerOptions contains administrator-owned linked-device configuration.
@@ -502,7 +520,7 @@ func (r *Runtime) renewWithRetry(ctx context.Context) error {
 	if err := r.renewNow(ctx); err == nil {
 		return nil
 	}
-	timer := time.NewTimer(renewRetryDelay)
+	timer := time.NewTimer(r.opts.renewRetryDelay())
 	defer timer.Stop()
 	select {
 	case <-ctx.Done():
@@ -574,7 +592,7 @@ func (r *Runtime) reconnectLoop(ctx context.Context, generation uint64) {
 		r.reconnecting = false
 		r.mu.Unlock()
 	}()
-	delay := reconnectInitial
+	delay := r.opts.reconnectInitial()
 	for {
 		timer := time.NewTimer(delay)
 		select {

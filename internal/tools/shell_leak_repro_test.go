@@ -7,12 +7,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/term-llm/term-llm/internal/filetrack"
 	"github.com/term-llm/term-llm/internal/llm/core"
+	"github.com/term-llm/term-llm/internal/testutil/processinfo"
 )
 
 // TestShellTool_BackgroundedChildKilled pins down the session-1708 behaviour:
@@ -27,13 +29,14 @@ func TestShellTool_BackgroundedChildKilled(t *testing.T) {
 	defer os.Remove(logPath)
 
 	tool := NewShellTool(nil, nil, DefaultOutputLimits())
+	readyPath := filepath.Join(t.TempDir(), "child-ready")
 	// The trailing sleep keeps the foreground shell alive well past the
 	// cancellation point so the cancel always lands mid-flight.
 	cmd := fmt.Sprintf(
-		"nohup bash -c 'sleep 120; :%s' >%s 2>&1 & echo pid=$! && sleep 5",
-		sentinel, logPath,
+		"nohup bash -c 'printf ready > %q; sleep 120; :%s' >%s 2>&1 & echo pid=$! && sleep 5",
+		readyPath, sentinel, logPath,
 	)
-	runAndAssertReaped(t, tool, cmd, sentinel, true /* cancelMidway */)
+	runAndAssertReaped(t, tool, cmd, sentinel, readyPath)
 }
 
 // TestShellTool_SetsidDescendantKilled covers the nastier case: a descendant
@@ -59,7 +62,7 @@ func TestShellTool_SetsidDescendantKilled(t *testing.T) {
 		"setsid bash -c 'sleep 120; :%s' >%s 2>&1 < /dev/null & echo pid=$! && sleep 0.1",
 		sentinel, logPath,
 	)
-	runAndAssertReaped(t, tool, cmd, sentinel, false /* natural completion */)
+	runAndAssertReaped(t, tool, cmd, sentinel, "")
 }
 
 func uniqueSentinel(t *testing.T, tag string) string {
@@ -67,7 +70,7 @@ func uniqueSentinel(t *testing.T, tag string) string {
 	return fmt.Sprintf("term-llm-leak-%s-%d-%d", tag, os.Getpid(), time.Now().UnixNano())
 }
 
-func runAndAssertReaped(t *testing.T, tool *ShellTool, command, sentinel string, cancelMidway bool) {
+func runAndAssertReaped(t *testing.T, tool *ShellTool, command, sentinel, readyPath string) {
 	t.Helper()
 	args := mustMarshalShellArgs(ShellArgs{
 		Command:        command,
@@ -88,8 +91,18 @@ func runAndAssertReaped(t *testing.T, tool *ShellTool, command, sentinel string,
 		close(done)
 	}()
 
-	if cancelMidway {
-		time.Sleep(100 * time.Millisecond)
+	if readyPath != "" {
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			if data, err := os.ReadFile(readyPath); err == nil && string(data) == "ready" {
+				break
+			}
+			if time.Now().After(deadline) {
+				cancel()
+				t.Fatal("background child did not become ready")
+			}
+			time.Sleep(time.Millisecond)
+		}
 		cancel()
 	}
 
@@ -165,7 +178,7 @@ func TestShellToolCleansBackgroundDescendantsBeforeTracking(t *testing.T) {
 	tool := NewShellTool(nil, nil, DefaultOutputLimits())
 	tool.recorder = recorder
 	command := "(printf ready > child-ready; while [ ! -e child-release ]; do sleep 0.01; done; printf 'second\\n' > tracked.txt) </dev/null >/dev/null 2>&1 & " +
-		"while [ ! -e child-ready ]; do sleep 0.01; done; printf 'initial\\n' > tracked.txt"
+		"echo $! > child.pid; while [ ! -e child-ready ]; do sleep 0.01; done; printf 'initial\\n' > tracked.txt"
 	args := mustMarshalShellArgs(ShellArgs{
 		Command:    command,
 		WorkingDir: dir,
@@ -199,7 +212,22 @@ func TestShellToolCleansBackgroundDescendantsBeforeTracking(t *testing.T) {
 	if err := os.WriteFile(childReleasePath, []byte("release\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(500 * time.Millisecond)
+
+	pidData, err := os.ReadFile(filepath.Join(dir, "child.pid"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(pidData)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !processinfo.ProcessHasExited(pid) {
+		if time.Now().After(deadline) {
+			t.Fatal("background child is still live during tracking")
+		}
+		time.Sleep(time.Millisecond)
+	}
 	final, err := os.ReadFile(trackedPath)
 	if err != nil {
 		t.Fatal(err)

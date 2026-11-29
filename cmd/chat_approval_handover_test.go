@@ -65,7 +65,9 @@ func TestChatApprovalActualHandover(t *testing.T) {
 			cfg := fmt.Sprintf(`default_provider: debug
 providers:
   debug:
-    model: normal
+    # Avoid streaming the full handover reply at the interactive demo rate.
+    model: fast
+    fast_model: fast
 sessions:
   enabled: true
 skills:
@@ -247,7 +249,7 @@ agents:
 			}
 			typeIdleCommand("/handover", "Hand conversation to another agent")
 			mark := len(text())
-			send(" @target debug:normal\r")
+			send(" @target debug:fast\r")
 			wait("handover preview", func() bool { return strings.Contains(text()[mark:], "Confirm handover") })
 			send("\r")
 			wait("target first turn", func() bool { return policy("target", true) != "" })

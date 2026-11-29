@@ -11,13 +11,11 @@ import (
 
 func publishRepoTest(t *testing.T) (*Repository, string) {
 	t.Helper()
-	r := repoTest(t)
-	gitTest(t, r.root, "branch", "-M", "main")
-	remote := t.TempDir()
-	gitTest(t, remote, "init", "--bare", "-q")
-	gitTest(t, r.root, "remote", "add", "origin", remote)
-	gitTest(t, r.root, "push", "-q", "origin", "main")
-	gitTest(t, r.root, "commit", "--allow-empty", "-qm", "A new commit")
+	dir, remote := copyPublishTemplates(t)
+	r, err := Open(context.Background(), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return r, remote
 }
 
@@ -60,6 +58,7 @@ esac
 }
 
 func TestPublishPushSingleReviewedRef(t *testing.T) {
+	t.Parallel()
 	r, remote := publishRepoTest(t)
 	gitTest(t, r.root, "branch", "unrelated")
 	gitTest(t, r.root, "tag", "v1")
@@ -81,6 +80,7 @@ func TestPublishPushSingleReviewedRef(t *testing.T) {
 }
 
 func TestPublishRejectsStaleAndNonFastForward(t *testing.T) {
+	t.Parallel()
 	r, remote := publishRepoTest(t)
 	plan := publishPlanTest(t, r, false)
 	gitTest(t, r.root, "commit", "--allow-empty", "-qm", "newer")
@@ -102,14 +102,14 @@ func TestPublishRejectsStaleAndNonFastForward(t *testing.T) {
 }
 
 func TestPublishPlanRemoteSelectionAndDetached(t *testing.T) {
+	t.Parallel()
 	r, _ := publishRepoTest(t)
 	gitTest(t, r.root, "config", "branch.main.remote", "origin")
 	gitTest(t, r.root, "config", "branch.main.merge", "refs/heads/release")
 	if p := publishPlanTest(t, r, false); p.Target != "release" {
 		t.Fatalf("plan=%+v", p)
 	}
-	fork := t.TempDir()
-	gitTest(t, fork, "init", "--bare", "-q")
+	fork := copyBareRepoTemplate(t)
 	gitTest(t, r.root, "remote", "add", "fork", fork)
 	gitTest(t, r.root, "config", "branch.main.pushRemote", "fork")
 	if p := publishPlanTest(t, r, false); p.Remote != "fork" || p.Target != "main" || p.URL != fork {
@@ -195,8 +195,7 @@ func TestPublishPRValidationAndPartialFailure(t *testing.T) {
 func TestPublishUsesPushURLNotFetchURL(t *testing.T) {
 	fakePublishGH(t, `[]`, "https://github.com/test/repo/pull/42", false)
 	r, pushRemote := publishRepoTest(t)
-	fetchRemote := t.TempDir()
-	gitTest(t, fetchRemote, "init", "--bare", "-q")
+	fetchRemote := copyBareRepoTemplate(t)
 	gitTest(t, r.root, "remote", "set-url", "origin", fetchRemote)
 	gitTest(t, r.root, "remote", "set-url", "--push", "origin", pushRemote)
 	plan := publishPlanTest(t, r, true)

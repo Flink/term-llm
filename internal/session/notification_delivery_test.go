@@ -96,7 +96,7 @@ func TestNotificationPresenceDefersWithoutReadingAndRechecksAfterClaim(t *testin
 }
 
 func TestNotificationClaimAtomicAcrossStoreConnectionsAndResultsFenced(t *testing.T) {
-	s, ctx, sid := newAttentionTestStore(t)
+	s, ctx, sid := newFileAttentionTestStore(t)
 	o := notificationTestOrigin(t, s, ctx, "owner")
 	l := admitNotificationTestRun(t, s, ctx, sid, "response", &NotificationTurnAdmission{Human: true, Origin: o})
 	terminalNotificationTestRun(t, s, ctx, l, ResponseRunCompleted, nil)

@@ -36,6 +36,7 @@ func waitForHubAdmission(t *testing.T, c *hubReverseConnection, active, waiting 
 func TestHubReverseAdmissionHTTPAssetBurst(t *testing.T) {
 	for _, count := range []int{8, 16, 17, 32, 64, 80} {
 		t.Run(fmt.Sprint(count), func(t *testing.T) {
+			t.Parallel()
 			gate := make(chan struct{})
 			var release sync.Once
 			defer release.Do(func() { close(gate) })

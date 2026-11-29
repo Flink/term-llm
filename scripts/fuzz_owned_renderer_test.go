@@ -14,6 +14,7 @@ import (
 // to the code under test. Findings that name an input or a seed entry must stop
 // the run immediately.
 func TestFuzzRunnerRetriesShutdownDeadlineButNotRealFindings(t *testing.T) {
+	t.Parallel()
 	_, currentFile, _, ok := runtime.Caller(0)
 	if !ok {
 		t.Fatal("could not locate test file")
@@ -34,6 +35,7 @@ func TestFuzzRunnerRetriesShutdownDeadlineButNotRealFindings(t *testing.T) {
 		{name: "all targets pass", mode: "pass", wantCalls: "10"},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
 			tempDir := t.TempDir()
 			statePath := filepath.Join(tempDir, "go-call-count")
 			for _, module := range []string{"runtime", "renderer"} {

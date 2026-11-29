@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -625,12 +626,23 @@ func TestHubReverseNodeProxyStreamsGeminiHTTPAudioRoundTrip(t *testing.T) {
 	}
 }
 
+type repeatByteReader byte
+
+func (b repeatByteReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = byte(b)
+	}
+	return len(p), nil
+}
+
 func TestHubReverseNodeProxyRejectsOversizedRequestBody(t *testing.T) {
-	backendCalled := make(chan struct{}, 1)
+	backendUploadCalled := make(chan struct{}, 1)
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case backendCalled <- struct{}{}:
-		default:
+		if r.URL.Path == "/chat/upload" {
+			select {
+			case backendUploadCalled <- struct{}{}:
+			default:
+			}
 		}
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -645,10 +657,9 @@ func TestHubReverseNodeProxyRejectsOversizedRequestBody(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go runHubReverseConnector(ctx, hubTS.URL, "artist", "node-token", backend.URL, "/chat", backend.Client())
-	waitForReverseNode(t, s, "artist")
+	conn := waitForReverseNodeConnection(t, s, "artist")
 
-	payload := strings.Repeat("a", hubReverseMaxRequestBodyBytes+1)
-	req := httptest.NewRequest(http.MethodPost, "/node/artist/upload", strings.NewReader(payload))
+	req := httptest.NewRequest(http.MethodPost, "/node/artist/upload", io.LimitReader(repeatByteReader('a'), hubReverseMaxRequestBodyBytes+1))
 	rec := httptest.NewRecorder()
 	s.handler().ServeHTTP(rec, req)
 	if rec.Code != http.StatusRequestEntityTooLarge {
@@ -657,10 +668,20 @@ func TestHubReverseNodeProxyRejectsOversizedRequestBody(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "reverse request body exceeds") {
 		t.Fatalf("body = %q", rec.Body.String())
 	}
+	if got := conn.requestSeq.Load(); got != 0 {
+		t.Fatalf("oversized request dispatched %d wire frames, want 0", got)
+	}
+	// Fence through the same reverse tunnel to prove no upload frame was queued
+	// behind the rejection and the tunnel remains usable.
+	probeRec := httptest.NewRecorder()
+	s.handler().ServeHTTP(probeRec, httptest.NewRequest(http.MethodGet, "/node/artist/healthz", nil))
+	if probeRec.Code != http.StatusOK {
+		t.Fatalf("follow-up probe status = %d body=%q", probeRec.Code, probeRec.Body.String())
+	}
 	select {
-	case <-backendCalled:
+	case <-backendUploadCalled:
 		t.Fatal("backend received oversized reverse request body")
-	case <-time.After(200 * time.Millisecond):
+	default:
 	}
 }
 
@@ -1064,6 +1085,14 @@ func TestHubReverseReadLoopSurvivesCanceledUndrainedStream(t *testing.T) {
 	waitForReverseNode(t, s, "artist")
 
 	requests := make(chan hubReverseRequest, 8)
+	pong := make(chan struct{}, 1)
+	conn.SetPongHandler(func(string) error {
+		select {
+		case pong <- struct{}{}:
+		default:
+		}
+		return nil
+	})
 	readerDone := make(chan struct{})
 	go func() {
 		defer close(readerDone)
@@ -1109,9 +1138,6 @@ func TestHubReverseReadLoopSurvivesCanceledUndrainedStream(t *testing.T) {
 		writerDone <- nil
 	}()
 
-	time.Sleep(100 * time.Millisecond)
-	cancelFirst()
-	_ = first.resp.Body.Close()
 	select {
 	case err := <-writerDone:
 		if err != nil {
@@ -1120,6 +1146,17 @@ func TestHubReverseReadLoopSurvivesCanceledUndrainedStream(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for reverse writer")
 	}
+	// Ping/pong fences the Hub's WebSocket read loop after all queued body frames.
+	if err := conn.WriteControl(websocket.PingMessage, []byte("queued"), time.Now().Add(2*time.Second)); err != nil {
+		t.Fatalf("write ping fence: %v", err)
+	}
+	select {
+	case <-pong:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for hub pong fence")
+	}
+	cancelFirst()
+	_ = first.resp.Body.Close()
 
 	secondCtx, cancelSecond := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancelSecond()
@@ -1335,14 +1372,18 @@ func waitForClosed(t *testing.T, ch <-chan struct{}, desc string) {
 func waitForReverseNodeConnection(t *testing.T, s *hubServer, nodeID string) *hubReverseConnection {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
+	for spin := 0; time.Now().Before(deadline); spin++ {
 		s.reverse.mu.RLock()
 		c := s.reverse.conns[nodeID]
 		s.reverse.mu.RUnlock()
 		if c != nil {
 			return c
 		}
-		time.Sleep(20 * time.Millisecond)
+		if spin < 8 {
+			runtime.Gosched()
+			continue
+		}
+		time.Sleep(time.Millisecond)
 	}
 	t.Fatalf("node %q did not connect", nodeID)
 	return nil
@@ -1351,14 +1392,18 @@ func waitForReverseNodeConnection(t *testing.T, s *hubServer, nodeID string) *hu
 func waitForReverseNodeReconnect(t *testing.T, s *hubServer, nodeID string, old *hubReverseConnection) *hubReverseConnection {
 	t.Helper()
 	deadline := time.Now().Add(8 * time.Second)
-	for time.Now().Before(deadline) {
+	for spin := 0; time.Now().Before(deadline); spin++ {
 		s.reverse.mu.RLock()
 		c := s.reverse.conns[nodeID]
 		s.reverse.mu.RUnlock()
 		if c != nil && c != old {
 			return c
 		}
-		time.Sleep(20 * time.Millisecond)
+		if spin < 8 {
+			runtime.Gosched()
+			continue
+		}
+		time.Sleep(time.Millisecond)
 	}
 	t.Fatalf("node %q did not reconnect", nodeID)
 	return nil

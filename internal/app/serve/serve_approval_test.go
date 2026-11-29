@@ -354,17 +354,9 @@ func TestAwaitApproval_Cancellation(t *testing.T) {
 	}()
 
 	// Wait for pending approval to appear
-	deadline := time.After(2 * time.Second)
-	for {
-		if len(rt.pendingApprovalPrompts()) > 0 {
-			break
-		}
-		select {
-		case <-deadline:
-			t.Fatal("timeout waiting for pending approval")
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
+	waitForServeCondition(t, 2*time.Second, func() bool {
+		return len(rt.pendingApprovalPrompts()) > 0
+	}, "timeout waiting for pending approval")
 
 	// Cancel the context
 	cancel()
@@ -407,17 +399,9 @@ func TestSubmitApproval_DenyFlow(t *testing.T) {
 	}()
 
 	// Wait for pending approval
-	deadline := time.After(2 * time.Second)
-	for {
-		if len(rt.pendingApprovalPrompts()) > 0 {
-			break
-		}
-		select {
-		case <-deadline:
-			t.Fatal("timeout waiting for pending approval")
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
+	waitForServeCondition(t, 2*time.Second, func() bool {
+		return len(rt.pendingApprovalPrompts()) > 0
+	}, "timeout waiting for pending approval")
 
 	prompts := rt.pendingApprovalPrompts()
 	approvalID := prompts[0].ApprovalID
@@ -462,17 +446,9 @@ func TestSubmitApproval_AlreadyAnswered(t *testing.T) {
 		close(done)
 	}()
 
-	deadline := time.After(2 * time.Second)
-	for {
-		if len(rt.pendingApprovalPrompts()) > 0 {
-			break
-		}
-		select {
-		case <-deadline:
-			t.Fatal("timeout waiting for pending approval")
-		case <-time.After(10 * time.Millisecond):
-		}
-	}
+	waitForServeCondition(t, 2*time.Second, func() bool {
+		return len(rt.pendingApprovalPrompts()) > 0
+	}, "timeout waiting for pending approval")
 
 	prompts := rt.pendingApprovalPrompts()
 	approvalID := prompts[0].ApprovalID

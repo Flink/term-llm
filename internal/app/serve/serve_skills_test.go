@@ -310,10 +310,9 @@ func TestServeSessionSkillInvokeEnforcesPolicyAndStartsIsolatedRun(t *testing.T)
 		t.Fatalf("isolated replay status/body = %d %s, want run %s", replayed.Code, replayed.Body.String(), response.RunID)
 	}
 
-	deadline := time.Now().Add(time.Second)
-	for runner.requestSnapshot().RunID == "" && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
+	waitForServeCondition(t, time.Second, func() bool {
+		return runner.requestSnapshot().RunID != ""
+	}, "isolated child invocation")
 	childRequest := runner.requestSnapshot()
 	if runner.callCount() != 1 {
 		t.Fatalf("isolated child invocation count = %d, want 1", runner.callCount())
@@ -326,16 +325,13 @@ func TestServeSessionSkillInvokeEnforcesPolicyAndStartsIsolatedRun(t *testing.T)
 	}
 
 	var eventsRR *httptest.ResponseRecorder
-	for time.Now().Before(deadline) {
+	waitForServeCondition(t, time.Second, func() bool {
 		eventsReq := httptest.NewRequest(http.MethodGet, response.EventsURL, nil)
 		eventsReq.Header.Set("session_id", "sess-a")
 		eventsRR = httptest.NewRecorder()
 		srv.handleSessionByID(eventsRR, eventsReq)
-		if strings.Contains(eventsRR.Body.String(), "Web review complete") {
-			break
-		}
-		time.Sleep(time.Millisecond)
-	}
+		return strings.Contains(eventsRR.Body.String(), "Web review complete")
+	}, "skill run events")
 	if eventsRR == nil || eventsRR.Code != http.StatusOK || !strings.Contains(eventsRR.Body.String(), "Web review complete") {
 		t.Fatalf("skill run events status=%d body=%s", eventsRR.Code, eventsRR.Body.String())
 	}
@@ -428,7 +424,6 @@ func TestServeSessionMainSkillStartsStructuredResponseAndRestoresToolPolicy(t *t
 	}
 	close(provider.releaseSecond)
 
-	deadline := time.Now().Add(2 * time.Second)
 	provider.mu.Lock()
 	requests := append([]core.Request(nil), provider.requests...)
 	provider.mu.Unlock()
@@ -457,7 +452,7 @@ func TestServeSessionMainSkillStartsStructuredResponseAndRestoresToolPolicy(t *t
 	}
 	var provenance *core.SkillActivationProvenance
 	var persistedMessages []session.Message
-	for provenance == nil && time.Now().Before(deadline) {
+	waitForServeCondition(t, 2*time.Second, func() bool {
 		persistedMessages, _ = store.GetMessages(context.Background(), "sess-main", 0, 0)
 		for _, message := range persistedMessages {
 			if message.Role != core.RoleDeveloper {
@@ -466,14 +461,12 @@ func TestServeSessionMainSkillStartsStructuredResponseAndRestoresToolPolicy(t *t
 			for _, part := range message.Parts {
 				if part.Type == core.PartSkillActivation && part.SkillActivation != nil {
 					provenance = part.SkillActivation
-					break
+					return true
 				}
 			}
 		}
-		if provenance == nil {
-			time.Sleep(time.Millisecond)
-		}
-	}
+		return false
+	}, "persisted main skill provenance")
 	if provenance == nil || provenance.Name != "default" || provenance.Origin != "user" || provenance.Execution != "main" || provenance.RawArguments != "scope" || provenance.Status != "running" {
 		t.Fatalf("persisted main skill provenance = %#v", provenance)
 	}
@@ -495,12 +488,9 @@ func TestServeSessionMainSkillStartsStructuredResponseAndRestoresToolPolicy(t *t
 	if activationCount != 1 {
 		t.Fatalf("persisted main skill activation count = %d, want 1; messages=%#v", activationCount, persistedMessages)
 	}
-	for !engine.IsToolAllowed(tools.ReadFileToolName) && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if !engine.IsToolAllowed(tools.ReadFileToolName) {
-		t.Fatal("main skill explicit-empty tool filter was not restored after response")
-	}
+	waitForServeCondition(t, 2*time.Second, func() bool {
+		return engine.IsToolAllowed(tools.ReadFileToolName)
+	}, "main skill explicit-empty tool filter to be restored")
 
 	duplicateReq := httptest.NewRequest(http.MethodPost, "/v1/sessions/sess-main/skills/invoke", strings.NewReader(`{"name":"default","arguments":"scope","client_message_id":"skill-client-1"}`))
 	duplicateReq.Header.Set("Content-Type", "application/json")
@@ -552,7 +542,11 @@ func TestServeSkillRunResultWaitsForParentTurnBoundary(t *testing.T) {
 		srv.persistServeSkillRunResultAtBoundary(context.Background(), run, nil)
 		close(done)
 	}()
-	time.Sleep(20 * time.Millisecond)
+	select {
+	case <-done:
+		t.Fatal("skill result finished while parent turn was active")
+	case <-time.After(20 * time.Millisecond):
+	}
 	messages, _ := store.GetMessages(context.Background(), "sess-boundary", 0, 0)
 	if len(messages) != 0 {
 		t.Fatalf("skill result bisected active parent turn: %#v", messages)
@@ -594,7 +588,11 @@ func TestServeSkillRunResultSerializesWithRuntimeAndUpdatesHistory(t *testing.T)
 		srv.persistServeSkillRunResultAtBoundary(context.Background(), run, nil)
 		close(done)
 	}()
-	time.Sleep(20 * time.Millisecond)
+	select {
+	case <-done:
+		t.Fatal("skill result persisted while runtime turn lock held")
+	case <-time.After(20 * time.Millisecond):
+	}
 	messages, _ := store.GetMessages(context.Background(), run.SessionID, 0, 0)
 	if len(messages) != 0 {
 		t.Fatalf("skill result persisted while runtime turn lock held: %#v", messages)
@@ -738,16 +736,11 @@ func TestServeSkillRunStreamAlwaysDeliversCompletion(t *testing.T) {
 			(&serveServer{}).streamServeSkillRunEvents(rr, req, run)
 			close(done)
 		}()
-		deadline := time.Now().Add(time.Second)
-		for {
+		waitForServeCondition(t, time.Second, func() bool {
 			run.mu.Lock()
-			subscribed := len(run.subscribers) == 1
-			run.mu.Unlock()
-			if subscribed || time.Now().After(deadline) {
-				break
-			}
-			time.Sleep(time.Millisecond)
-		}
+			defer run.mu.Unlock()
+			return len(run.subscribers) == 1
+		}, "skill run stream subscriber")
 		run.finish(runpkg.ChildRunResult{Output: "done", CompletedAt: time.Now()}, nil)
 		select {
 		case <-done:
@@ -781,16 +774,12 @@ func TestServeSkillRunCompletedRetentionCleanup(t *testing.T) {
 	run.finish(runpkg.ChildRunResult{CompletedAt: time.Now()}, nil)
 	srv := &serveServer{
 		skillRuns:         map[string]*serveSkillRun{run.ID: run},
-		skillRunRetention: 5 * time.Millisecond,
+		skillRunRetention: time.Millisecond,
 	}
 	srv.scheduleServeSkillRunCleanup(run)
-	deadline := time.Now().Add(time.Second)
-	for srv.getServeSkillRun(run.ID) != nil && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if srv.getServeSkillRun(run.ID) != nil {
-		t.Fatal("completed skill run was not evicted after retention period")
-	}
+	waitForServeCondition(t, time.Second, func() bool {
+		return srv.getServeSkillRun(run.ID) == nil
+	}, "completed skill run eviction after retention period")
 }
 
 func TestSkillsForServeSessionCachesSetupByDirectory(t *testing.T) {
@@ -887,18 +876,14 @@ func TestServeSkillRunCancelPreservesPartialOutputAndReplaysEvents(t *testing.T)
 		t.Fatal("cancel did not reach child runner")
 	}
 
-	deadline := time.Now().Add(time.Second)
 	var snapshotRR *httptest.ResponseRecorder
-	for time.Now().Before(deadline) {
+	waitForServeCondition(t, time.Second, func() bool {
 		snapshotReq := httptest.NewRequest(http.MethodGet, baseURL, nil)
 		snapshotReq.Header.Set("session_id", "sess-cancel")
 		snapshotRR = httptest.NewRecorder()
 		srv.handleSessionByID(snapshotRR, snapshotReq)
-		if strings.Contains(snapshotRR.Body.String(), `"status":"cancelled"`) {
-			break
-		}
-		time.Sleep(time.Millisecond)
-	}
+		return strings.Contains(snapshotRR.Body.String(), `"status":"cancelled"`)
+	}, "cancelled skill run snapshot")
 	if snapshotRR == nil || !strings.Contains(snapshotRR.Body.String(), `"output":"partial"`) {
 		t.Fatalf("cancelled snapshot did not preserve output: %s", snapshotRR.Body.String())
 	}

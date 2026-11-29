@@ -60,30 +60,32 @@ func TestSyncToolSupervisorRunsParallelAndSettlesInDispatchOrder(t *testing.T) {
 }
 
 func TestSyncToolSupervisorSettlementIncludesBridgeDelivery(t *testing.T) {
-	s := newSyncToolSupervisor(context.Background(), true)
-	response := make(chan toolCallOutcome)
-	s.dispatch(core.ToolCall{ID: "delivery", Name: "probe"}, func(context.Context) toolCallOutcome {
-		return toolCallOutcome{call: core.ToolCall{ID: "delivery", Name: "probe"}, output: core.TextOutput("done")}
-	}, func(outcome toolCallOutcome) { response <- outcome })
+	synctest.Test(t, func(t *testing.T) {
+		s := newSyncToolSupervisor(context.Background(), true)
+		response := make(chan toolCallOutcome)
+		s.dispatch(core.ToolCall{ID: "delivery", Name: "probe"}, func(context.Context) toolCallOutcome {
+			return toolCallOutcome{call: core.ToolCall{ID: "delivery", Name: "probe"}, output: core.TextOutput("done")}
+		}, func(outcome toolCallOutcome) { response <- outcome })
 
-	settled := make(chan []toolCallOutcome, 1)
-	go func() { settled <- s.settle(context.Background()) }()
-	select {
-	case <-settled:
-		t.Fatal("settlement completed before bridge accepted terminal outcome")
-	case <-time.After(50 * time.Millisecond):
-	}
-	if got := <-response; got.output.Content != "done" {
-		t.Fatalf("bridge outcome = %#v", got)
-	}
-	select {
-	case outcomes := <-settled:
-		if len(outcomes) != 1 || outcomes[0].output.Content != "done" {
-			t.Fatalf("settled outcomes = %#v", outcomes)
+		settled := make(chan []toolCallOutcome, 1)
+		go func() { settled <- s.settle(context.Background()) }()
+		select {
+		case <-settled:
+			t.Fatal("settlement completed before bridge accepted terminal outcome")
+		case <-time.After(50 * time.Millisecond):
 		}
-	case <-time.After(time.Second):
-		t.Fatal("settlement did not complete after bridge delivery")
-	}
+		if got := <-response; got.output.Content != "done" {
+			t.Fatalf("bridge outcome = %#v", got)
+		}
+		select {
+		case outcomes := <-settled:
+			if len(outcomes) != 1 || outcomes[0].output.Content != "done" {
+				t.Fatalf("settled outcomes = %#v", outcomes)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("settlement did not complete after bridge delivery")
+		}
+	})
 }
 
 func TestSyncToolSupervisorSerialModePreservesFIFOAndEvidence(t *testing.T) {
@@ -131,32 +133,34 @@ func TestSyncToolSupervisorSerialModePreservesFIFOAndEvidence(t *testing.T) {
 }
 
 func TestSyncToolSupervisorAbortPublishesSameOutcomeAndSuppressesLateResult(t *testing.T) {
-	s := newSyncToolSupervisor(context.Background(), true)
-	started := make(chan struct{})
-	release := make(chan struct{})
-	responded := make(chan toolCallOutcome, 2)
-	s.dispatch(core.ToolCall{ID: "blocked", Name: "probe"}, func(context.Context) toolCallOutcome {
-		close(started)
-		<-release
-		return toolCallOutcome{call: core.ToolCall{ID: "blocked", Name: "probe"}, output: core.TextOutput("late")}
-	}, func(outcome toolCallOutcome) { responded <- outcome })
-	<-started
+	synctest.Test(t, func(t *testing.T) {
+		s := newSyncToolSupervisor(context.Background(), true)
+		started := make(chan struct{})
+		release := make(chan struct{})
+		responded := make(chan toolCallOutcome, 2)
+		s.dispatch(core.ToolCall{ID: "blocked", Name: "probe"}, func(context.Context) toolCallOutcome {
+			close(started)
+			<-release
+			return toolCallOutcome{call: core.ToolCall{ID: "blocked", Name: "probe"}, output: core.TextOutput("late")}
+		}, func(outcome toolCallOutcome) { responded <- outcome })
+		<-started
 
-	cause := errors.New("stream failed")
-	outcomes := s.abort(cause)
-	if len(outcomes) != 1 || !errors.Is(outcomes[0].err, cause) {
-		t.Fatalf("aborted outcomes = %#v", outcomes)
-	}
-	first := <-responded
-	if !errors.Is(first.err, cause) {
-		t.Fatalf("bridge outcome = %#v, want stream failure", first)
-	}
-	close(release)
-	select {
-	case duplicate := <-responded:
-		t.Fatalf("late worker published duplicate outcome: %#v", duplicate)
-	case <-time.After(50 * time.Millisecond):
-	}
+		cause := errors.New("stream failed")
+		outcomes := s.abort(cause)
+		if len(outcomes) != 1 || !errors.Is(outcomes[0].err, cause) {
+			t.Fatalf("aborted outcomes = %#v", outcomes)
+		}
+		first := <-responded
+		if !errors.Is(first.err, cause) {
+			t.Fatalf("bridge outcome = %#v, want stream failure", first)
+		}
+		close(release)
+		select {
+		case duplicate := <-responded:
+			t.Fatalf("late worker published duplicate outcome: %#v", duplicate)
+		case <-time.After(50 * time.Millisecond):
+		}
+	})
 }
 
 func TestSyncToolSupervisorContainsRunPanic(t *testing.T) {

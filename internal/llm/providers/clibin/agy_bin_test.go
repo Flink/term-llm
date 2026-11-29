@@ -131,10 +131,7 @@ func TestAgyOversizedStdoutCancelsProcess(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(home, "cwd"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	script := filepath.Join(t.TempDir(), "agy")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\nhead -c 17825792 /dev/zero | tr '\\000' x\nsleep 30\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	script := writeGoFakeCLI(t, t.TempDir(), "agy", "oversized_stdout_agy")
 	p := NewAgyBinProvider("", nil)
 	p.agyBinary = script
 	p.agyHome = home

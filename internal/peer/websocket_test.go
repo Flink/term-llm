@@ -9,6 +9,7 @@ import (
 )
 
 func TestWebSocketUpgradeReturnsNotImplemented(t *testing.T) {
+	t.Parallel()
 	var called atomic.Bool
 	p := newPair(t, pairConfig{handler: http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called.Store(true) })})
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "/socket", nil)

@@ -238,11 +238,13 @@ func TestCallCancellationSendsCancelNotification(t *testing.T) {
 	conn := NewConnection(clientSide, clientSide, &testHandler{}, Options{})
 
 	seenCancel := make(chan bool, 1)
+	requestReceived := make(chan struct{})
 	go func() {
 		reader := bufio.NewReader(agentSide)
 		first, _ := reader.ReadBytes('\n')
 		var request wireEnvelope
 		_ = json.Unmarshal(first, &request)
+		close(requestReceived)
 		second, _ := reader.ReadBytes('\n')
 		var cancel wireEnvelope
 		_ = json.Unmarshal(second, &cancel)
@@ -252,7 +254,11 @@ func TestCallCancellationSendsCancelNotification(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- conn.Call(ctx, "slow", nil, &struct{}{}) }()
-	time.Sleep(20 * time.Millisecond)
+	select {
+	case <-requestReceived:
+	case <-time.After(5 * time.Second):
+		t.Fatal("request was not received")
+	}
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {
 		t.Fatalf("call error = %v", err)

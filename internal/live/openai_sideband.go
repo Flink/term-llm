@@ -29,15 +29,23 @@ const (
 var errOpenAISidebandEnded = errors.New("live: OpenAI session ended")
 
 type openAISidebandConfig struct {
-	BaseURL     string
-	CallID      string
-	APIKey      string
-	Headers     map[string]string
-	Dialer      *websocket.Dialer
-	EmitStarted bool
-	Endpoint    func(baseURL, callID string) (string, error)
-	ParseEvent  func([]byte) (Event, error)
-	Protocol    string
+	BaseURL        string
+	CallID         string
+	APIKey         string
+	Headers        map[string]string
+	Dialer         *websocket.Dialer
+	EmitStarted    bool
+	Endpoint       func(baseURL, callID string) (string, error)
+	ParseEvent     func([]byte) (Event, error)
+	Protocol       string
+	InitialBackoff time.Duration // zero uses openAISidebandInitialBackoff
+}
+
+func (c openAISidebandConfig) initialBackoff() time.Duration {
+	if c.InitialBackoff > 0 {
+		return c.InitialBackoff
+	}
+	return openAISidebandInitialBackoff
 }
 
 type openAISideband struct {
@@ -163,7 +171,7 @@ func (s *openAISideband) run(endpoint string, conn *websocket.Conn) {
 	defer close(s.finished)
 	defer s.closeEvents()
 	defer s.markStopped()
-	backoff := openAISidebandInitialBackoff
+	backoff := s.cfg.initialBackoff()
 	failures := 0
 	for {
 		s.readPump(conn)
@@ -200,7 +208,7 @@ func (s *openAISideband) redial(endpoint string, backoff *time.Duration, failure
 		conn, err := s.dial(ctx, endpoint)
 		cancel()
 		if err == nil {
-			*backoff = openAISidebandInitialBackoff
+			*backoff = s.cfg.initialBackoff()
 			*failures = 0
 			return conn, nil
 		}

@@ -1510,19 +1510,11 @@ func TestServeRuntimeCloseCancelsActiveRun(t *testing.T) {
 		t.Fatal("run did not start streaming")
 	}
 
-	deadline := time.Now().Add(2 * time.Second)
-	for {
+	waitForServeCondition(t, 2*time.Second, func() bool {
 		rt.interruptMu.Lock()
-		active := rt.activeInterrupt
-		rt.interruptMu.Unlock()
-		if active != nil {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("run did not publish interrupt state")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		defer rt.interruptMu.Unlock()
+		return rt.activeInterrupt != nil
+	}, "run to publish interrupt state")
 
 	closeDone := make(chan struct{})
 	go func() {
@@ -2189,7 +2181,9 @@ type serveRuntimeSnapshotErrProvider struct {
 }
 
 type serveRuntimeDisconnectDuringStreamStream struct {
-	index int
+	ctx           context.Context
+	holdBeforeEOF bool
+	index         int
 }
 
 func (s *serveRuntimeDisconnectDuringStreamStream) Recv() (core.Event, error) {
@@ -2199,11 +2193,13 @@ func (s *serveRuntimeDisconnectDuringStreamStream) Recv() (core.Event, error) {
 		return core.Event{Type: core.EventTextDelta, Text: "partial text"}, nil
 	case 1:
 		s.index++
-		time.Sleep(50 * time.Millisecond)
 		return core.Event{Type: core.EventTextDelta, Text: " ignored"}, nil
 	case 2:
 		s.index++
-		time.Sleep(50 * time.Millisecond)
+		if s.holdBeforeEOF && s.ctx != nil {
+			<-s.ctx.Done()
+			return core.Event{}, s.ctx.Err()
+		}
 		return core.Event{}, io.EOF
 	default:
 		return core.Event{}, io.EOF
@@ -2214,7 +2210,9 @@ func (s *serveRuntimeDisconnectDuringStreamStream) Close() error {
 	return nil
 }
 
-type serveRuntimeDisconnectDuringStreamProvider struct{}
+type serveRuntimeDisconnectDuringStreamProvider struct {
+	holdBeforeEOF bool
+}
 
 func (p *serveRuntimeDisconnectDuringStreamProvider) Name() string {
 	return "serve-runtime-disconnect-during-stream"
@@ -2227,7 +2225,7 @@ func (p *serveRuntimeDisconnectDuringStreamProvider) Capabilities() core.Capabil
 }
 
 func (p *serveRuntimeDisconnectDuringStreamProvider) Stream(ctx context.Context, req core.Request) (core.Stream, error) {
-	return &serveRuntimeDisconnectDuringStreamStream{}, nil
+	return &serveRuntimeDisconnectDuringStreamStream{ctx: ctx, holdBeforeEOF: p.holdBeforeEOF}, nil
 }
 
 func (p *serveRuntimeSnapshotErrProvider) Name() string { return "serve-runtime-snap-err" }
@@ -2364,7 +2362,7 @@ func TestServeRuntimeSnapshotCallbackPreservesEngineDeadline(t *testing.T) {
 func TestServeRuntimePersistsPartialAssistantTextOnErrorBeforeCallbacks(t *testing.T) {
 	store := newServeRuntimeTestStore()
 	disconnectErr := errors.New("client disconnected")
-	provider := &serveRuntimeDisconnectDuringStreamProvider{}
+	provider := &serveRuntimeDisconnectDuringStreamProvider{holdBeforeEOF: true}
 	tool := &serveRuntimeTestTool{}
 	registry := engine.NewToolRegistry()
 	registry.Register(tool)
@@ -2448,7 +2446,7 @@ func TestServeRuntimeTerminalHandoffPersistsTaggedPartialOutput(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := newServeRuntimeTestStore()
-			provider := &serveRuntimeDisconnectDuringStreamProvider{}
+			provider := &serveRuntimeDisconnectDuringStreamProvider{holdBeforeEOF: tc.cancelled}
 			rt := &serveRuntime{provider: provider, providerKey: provider.Name(), engine: engine.NewEngine(provider, nil), store: store, defaultModel: "test-model"}
 			sessionID := "sess-terminal-" + tc.name
 			run := newResponseRun("resp-terminal-"+tc.name, sessionID, "", "test-model", time.Now().Unix(), nil)

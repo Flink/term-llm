@@ -28,7 +28,7 @@ func TestSessionInputAskResumeUsesWorkspaceAndExplicitInputsOnce(t *testing.T) {
 	if err := os.MkdirAll(configDir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(t.TempDir(), "sessions.db")
+	path := seedAskSessionDB(t, filepath.Join(t.TempDir(), "sessions.db"))
 	configYAML := fmt.Sprintf("default_provider: mock\nproviders:\n  mock:\n    model: mock-model\nsessions:\n  enabled: true\n  path: %q\n", path)
 	if err := os.WriteFile(filepath.Join(configDir, "config.yaml"), []byte(configYAML), 0644); err != nil {
 		t.Fatal(err)

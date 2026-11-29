@@ -17,6 +17,7 @@ import (
 )
 
 func TestSessionFileChangesGitScopes(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	repo := newGitRepoForBindingTest(t)
 	path := filepath.Join(repo, "scope-test.md")
@@ -112,7 +113,6 @@ func TestSessionGitRepoUsesBoundWorktreeCheckout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = worktree.Remove(context.Background(), managed.Dir, worktree.RemoveOptions{Force: true}) })
 
 	mainOnly := filepath.Join(mainRepo, "main-only.txt")
 	worktreeOnly := filepath.Join(managed.Dir, "worktree-only.txt")

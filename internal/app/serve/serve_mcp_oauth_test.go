@@ -7,10 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -118,24 +114,6 @@ func TestParseSessionMCPOAuthSuffix(t *testing.T) {
 	}
 }
 
-func runServeMCPOAuthTestIsolated(t *testing.T) bool {
-	t.Helper()
-	const childEnv = "TERM_LLM_TEST_MCP_OAUTH_COMPLETION"
-	if os.Getenv(childEnv) == t.Name() {
-		// Bind the global coordinator to this isolated home before helpers
-		// temporarily change XDG_CONFIG_HOME to write individual mcp.json files.
-		mcpoauth.DefaultCoordinator()
-		return true
-	}
-	home := t.TempDir()
-	cmd := exec.Command(os.Args[0], "-test.run=^"+regexp.QuoteMeta(t.Name())+"$", "-test.v")
-	cmd.Env = append(os.Environ(), childEnv+"="+t.Name(), "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, "config"), "XDG_DATA_HOME="+filepath.Join(home, "data"), "XDG_CACHE_HOME="+filepath.Join(home, "cache"))
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("isolated OAuth test: %v\n%s", err, output)
-	}
-	return false
-}
-
 func waitForServeMCPTool(t *testing.T, rt *serveRuntime, name string) core.Tool {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -170,9 +148,6 @@ func patchServeMCPOAuthSelection(t *testing.T, srv *serveServer, sessionID strin
 }
 
 func TestServeMCPOAuthCompletionReconnectsSelectedServer(t *testing.T) {
-	if !runServeMCPOAuthTestIsolated(t) {
-		return
-	}
 	for _, tc := range []struct {
 		name                  string
 		mode                  string
@@ -312,9 +287,6 @@ func TestServeMCPOAuthCompletionReconnectsSelectedServer(t *testing.T) {
 }
 
 func TestServeMCPEnsurePicksUpExternalSignIn(t *testing.T) {
-	if !runServeMCPOAuthTestIsolated(t) {
-		return
-	}
 	for _, tc := range []struct {
 		name      string
 		expired   bool
@@ -432,9 +404,6 @@ func TestServeMCPEnsurePicksUpExternalSignIn(t *testing.T) {
 }
 
 func TestServeMCPInsufficientScopeDoesNotRestartUnchangedGrant(t *testing.T) {
-	if !runServeMCPOAuthTestIsolated(t) {
-		return
-	}
 	for _, noExpiry := range []bool{false, true} {
 		t.Run(fmt.Sprintf("no expiry=%v", noExpiry), func(t *testing.T) {
 			path, err := mcpoauth.DefaultStorePath()

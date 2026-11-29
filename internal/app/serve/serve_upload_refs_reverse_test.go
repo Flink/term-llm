@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -66,40 +67,67 @@ func TestSixLargeUploadRefsThroughReverseHub(t *testing.T) {
 	go runHubReverseConnector(ctx, hubTS.URL, node.ID, node.Token, backend.URL, node.BasePath, backend.Client())
 	waitForReverseNode(t, hubServer, node.ID)
 	base := hubTS.URL + "/node/artist"
-	var originals [][]byte
-	var inline, refs []map[string]any
-	var paths []string
-	for i := range 6 {
-		raw := noisyUploadPNG(t, i+1)
-		originals = append(originals, raw)
-		filename := fmt.Sprintf("original-%d.png", i+1)
-		inline = append(inline, map[string]any{"type": "input_image", "filename": filename, "image_url": "data:image/png;base64," + base64.StdEncoding.EncodeToString(raw)})
-		r, _ := http.NewRequest(http.MethodPost, base+"/uploads", bytes.NewReader(raw))
-		r.Header.Set("Content-Type", "image/png")
-		r.Header.Set(uploads.FilenameHeader, url.PathEscape(filename))
-		r.Header.Set("Origin", hubTS.URL)
-		resp, err := hubTS.Client().Do(r)
+	const count = 6
+	originals := make([][]byte, count)
+	inline := make([]map[string]any, count)
+	refs := make([]map[string]any, count)
+	paths := make([]string, count)
+	uploadErrs := make([]error, count)
+	uploadSem := make(chan struct{}, uploads.MaxConcurrent)
+	var wg sync.WaitGroup
+	for i := range count {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			raw, err := noisyUploadPNG(i + 1)
+			if err != nil {
+				uploadErrs[i] = err
+				return
+			}
+			originals[i] = raw
+			filename := fmt.Sprintf("original-%d.png", i+1)
+			inline[i] = map[string]any{"type": "input_image", "filename": filename, "image_url": "data:image/png;base64," + base64.StdEncoding.EncodeToString(raw)}
+			uploadSem <- struct{}{}
+			r, _ := http.NewRequest(http.MethodPost, base+"/uploads", bytes.NewReader(raw))
+			r.Header.Set("Content-Type", "image/png")
+			r.Header.Set(uploads.FilenameHeader, url.PathEscape(filename))
+			r.Header.Set("Origin", hubTS.URL)
+			resp, err := hubTS.Client().Do(r)
+			if err != nil {
+				<-uploadSem
+				uploadErrs[i] = err
+				return
+			}
+			reply, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			<-uploadSem
+			if err != nil {
+				uploadErrs[i] = err
+				return
+			}
+			if resp.StatusCode != 201 {
+				uploadErrs[i] = fmt.Errorf("upload %d status=%d: %s", i+1, resp.StatusCode, reply)
+				return
+			}
+			var ref uploads.Reference
+			if err := json.Unmarshal(reply, &ref); err != nil {
+				uploadErrs[i] = err
+				return
+			}
+			if ref.SizeBytes != int64(len(raw)) || ref.Filename != filename {
+				uploadErrs[i] = fmt.Errorf("ref = %#v", ref)
+				return
+			}
+			refs[i] = map[string]any{"type": "input_upload", "upload_id": ref.UploadID}
+			paths[i] = filepath.Join(uploads.Dir(), ref.UploadID)
+		}(i)
+	}
+	wg.Wait()
+	for i, err := range uploadErrs {
 		if err != nil {
 			t.Fatal(err)
 		}
-		reply, err := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if resp.StatusCode != 201 {
-			t.Fatalf("upload %d status=%d: %s", i+1, resp.StatusCode, reply)
-		}
-		var ref uploads.Reference
-		if err := json.Unmarshal(reply, &ref); err != nil {
-			t.Fatal(err)
-		}
-		if ref.SizeBytes != int64(len(raw)) || ref.Filename != filename {
-			t.Fatalf("ref = %#v", ref)
-		}
-		refs = append(refs, map[string]any{"type": "input_upload", "upload_id": ref.UploadID})
-		paths = append(paths, filepath.Join(uploads.Dir(), ref.UploadID))
-		t.Logf("original=%s bytes=%d upload_status=201", filename, len(raw))
+		t.Logf("original=original-%d.png bytes=%d upload_status=201", i+1, len(originals[i]))
 	}
 	makeBody := func(parts []map[string]any) []byte {
 		body, err := json.Marshal(map[string]any{"stream": true, "input": []any{map[string]any{"type": "message", "role": "user", "content": parts}}})
@@ -168,19 +196,34 @@ func TestSixLargeUploadRefsThroughReverseHub(t *testing.T) {
 	if len(images) != 6 {
 		t.Fatalf("provider image count=%d", len(images))
 	}
+	verifyErrs := make([]error, len(images))
 	for i, p := range images {
-		if p.ImagePath != paths[i] {
-			t.Fatalf("image %d path=%s want=%s", i, p.ImagePath, paths[i])
-		}
-		raw, err := os.ReadFile(paths[i])
-		if err != nil || !bytes.Equal(raw, originals[i]) {
-			t.Fatalf("original %d changed: %v", i, err)
-		}
-		sent, err := base64.StdEncoding.DecodeString(p.ImageData.Base64)
-		if err != nil || len(sent) >= len(raw) || len(sent) > uploads.MaxLLMImageBytes || p.ImageData.Width != 1400 || p.ImageData.Height != 1400 {
-			t.Fatalf("image %d model bytes=%d original=%d metadata=%#v error=%v", i, len(sent), len(raw), p.ImageData, err)
-		}
-		if _, _, err := image.Decode(bytes.NewReader(sent)); err != nil {
+		wg.Add(1)
+		go func(i int, p core.Part) {
+			defer wg.Done()
+			if p.ImagePath != paths[i] {
+				verifyErrs[i] = fmt.Errorf("image %d path=%s want=%s", i, p.ImagePath, paths[i])
+				return
+			}
+			raw, err := os.ReadFile(paths[i])
+			if err != nil || !bytes.Equal(raw, originals[i]) {
+				verifyErrs[i] = fmt.Errorf("original %d changed: %v", i, err)
+				return
+			}
+			sent, err := base64.StdEncoding.DecodeString(p.ImageData.Base64)
+			if err != nil || len(sent) >= len(raw) || len(sent) > uploads.MaxLLMImageBytes || p.ImageData.Width != 1400 || p.ImageData.Height != 1400 {
+				verifyErrs[i] = fmt.Errorf("image %d model bytes=%d original=%d metadata=%#v error=%v", i, len(sent), len(raw), p.ImageData, err)
+				return
+			}
+			if _, _, err := image.Decode(bytes.NewReader(sent)); err != nil {
+				verifyErrs[i] = err
+				return
+			}
+		}(i, p)
+	}
+	wg.Wait()
+	for _, err := range verifyErrs {
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -197,25 +240,22 @@ func TestSixLargeUploadRefsThroughReverseHub(t *testing.T) {
 	t.Logf("inline_control=%d bytes=>413; refs=%d bytes=>200; provider_images=6; replay=200/no new originals", len(inlineBody), len(body))
 }
 
-func noisyUploadPNG(t *testing.T, seed int) []byte {
-	t.Helper()
+func noisyUploadPNG(seed int) ([]byte, error) {
 	im := image.NewNRGBA(image.Rect(0, 0, 1400, 1400))
 	rng := rand.New(rand.NewSource(int64(seed)))
-	for j := 0; j < len(im.Pix); j += 4 {
-		im.Pix[j] = byte(rng.Intn(256))
-		im.Pix[j+1] = byte(rng.Intn(256))
-		im.Pix[j+2] = byte(rng.Intn(256))
-		im.Pix[j+3] = 255
+	_, _ = rng.Read(im.Pix)
+	for j := 3; j < len(im.Pix); j += 4 {
+		im.Pix[j] = 255
 	}
 	var buf bytes.Buffer
 	enc := png.Encoder{CompressionLevel: png.NoCompression}
 	if err := enc.Encode(&buf, im); err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
 	raw := buf.Bytes()
 	decoded, err := png.Decode(bytes.NewReader(raw))
 	if err != nil || decoded.Bounds() != im.Bounds() || len(raw) >= uploads.MaxAttachmentBytes || len(raw) <= 5<<20 {
-		t.Fatalf("fixture dimensions/size/encoding: size=%d err=%v", len(raw), err)
+		return nil, fmt.Errorf("fixture dimensions/size/encoding: size=%d err=%v", len(raw), err)
 	}
-	return raw
+	return raw, nil
 }

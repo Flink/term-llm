@@ -800,8 +800,9 @@ func TestDelegationRefreshErrorTerminalDoesNotTerminalizeDeadline(t *testing.T) 
 func TestCheckDelegationCapsRecoversMissingTargetRecords(t *testing.T) {
 	s, _ := newDelegationHub(t)
 	now := time.Now().Add(-time.Hour).UTC()
+	seed := make([]hub.Delegation, 0, hubDelegationOriginMaxInFlight)
 	for i := 0; i < hubDelegationOriginMaxInFlight; i++ {
-		if err := s.delegations.Add(hub.Delegation{
+		seed = append(seed, hub.Delegation{
 			ID:         fmt.Sprintf("dlg_missing_%d", i),
 			OriginNode: "alpha",
 			TargetNode: "gone",
@@ -812,10 +813,9 @@ func TestCheckDelegationCapsRecoversMissingTargetRecords(t *testing.T) {
 			Chain:      []string{"alpha", "gone"},
 			CreatedAt:  now.Add(time.Duration(i) * time.Second),
 			UpdatedAt:  now.Add(time.Duration(i) * time.Second),
-		}); err != nil {
-			t.Fatalf("Add stale delegation %d: %v", i, err)
-		}
+		})
 	}
+	seedDelegationsFile(t, s.delegations.Path(), seed)
 
 	origin, ok := s.registry.Lookup("alpha")
 	if !ok {
@@ -856,8 +856,8 @@ func TestCheckDelegationCapsRefreshIsTimeBound(t *testing.T) {
 	prevTimeout := hubDelegationCapRefreshTimeout
 	prevParallelism := hubDelegationCapRefreshParallelism
 	prevStaleAfter := hubDelegationCapRefreshErrorStaleAfter
-	hubDelegationCapRefreshBudget = 120 * time.Millisecond
-	hubDelegationCapRefreshTimeout = 40 * time.Millisecond
+	hubDelegationCapRefreshBudget = 60 * time.Millisecond
+	hubDelegationCapRefreshTimeout = 25 * time.Millisecond
 	hubDelegationCapRefreshParallelism = 4
 	hubDelegationCapRefreshErrorStaleAfter = 0
 	defer func() {
@@ -889,8 +889,9 @@ func TestCheckDelegationCapsRefreshIsTimeBound(t *testing.T) {
 	s.delegations = hub.NewDelegationStore(filepath.Join(t.TempDir(), "delegations.json"))
 
 	now := time.Now().Add(-time.Minute).UTC()
+	seed := make([]hub.Delegation, 0, 8)
 	for i := 0; i < 8; i++ {
-		if err := s.delegations.Add(hub.Delegation{
+		seed = append(seed, hub.Delegation{
 			ID:         fmt.Sprintf("dlg_slow_%d", i),
 			OriginNode: "alpha",
 			TargetNode: "beta",
@@ -901,10 +902,9 @@ func TestCheckDelegationCapsRefreshIsTimeBound(t *testing.T) {
 			Chain:      []string{"alpha", "beta"},
 			CreatedAt:  now.Add(time.Duration(i) * time.Second),
 			UpdatedAt:  now.Add(time.Duration(i) * time.Second),
-		}); err != nil {
-			t.Fatalf("Add slow delegation %d: %v", i, err)
-		}
+		})
 	}
+	seedDelegationsFile(t, s.delegations.Path(), seed)
 
 	origin, ok := s.registry.Lookup("alpha")
 	if !ok {

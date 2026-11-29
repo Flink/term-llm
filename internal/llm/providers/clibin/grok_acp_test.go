@@ -39,7 +39,7 @@ func (w *observedWriteCloser) Write(data []byte) (int, error) {
 
 func TestStopGrokACPProcessUnblocksBlockedWrite(t *testing.T) {
 	oldCloseTimeout := grokACPCloseTimeout
-	grokACPCloseTimeout = 100 * time.Millisecond
+	grokACPCloseTimeout = 15 * time.Millisecond
 	t.Cleanup(func() { grokACPCloseTimeout = oldCloseTimeout })
 
 	clientSide, agentSide := net.Pipe()
@@ -938,11 +938,12 @@ func TestGrokBinProviderACPErrorRedactsDiagnostics(t *testing.T) {
 func TestGrokBinProviderACPCancellationDuringInitialize(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	binDir := t.TempDir()
+	readyPath := filepath.Join(t.TempDir(), "init-ready")
 	path := filepath.Join(binDir, "grok")
 	script := `#!/bin/sh
 while IFS= read -r line; do
   case "$line" in
-    *'"method":"initialize"'*) sleep 30 ;;
+    *'"method":"initialize"'*) : > "$GROK_TEST_INIT_READY"; exec sleep 30 ;;
   esac
 done
 `
@@ -951,12 +952,23 @@ done
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	p := NewGrokBinProvider("grok-4.5-low", nil)
+	p := NewGrokBinProvider("grok-4.5-low", map[string]string{
+		"GROK_TEST_INIT_READY": readyPath,
+	})
 	stream, err := p.Stream(context.Background(), core.Request{Messages: []core.Message{core.UserText("wait")}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(50 * time.Millisecond)
+	readyDeadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(readyPath); err == nil {
+			break
+		}
+		if time.Now().After(readyDeadline) {
+			t.Fatal("fake Grok process did not receive initialize")
+		}
+		time.Sleep(time.Millisecond)
+	}
 	done := make(chan error, 1)
 	go func() { done <- stream.Close() }()
 	select {
@@ -1033,7 +1045,7 @@ done
 		select {
 		case <-readyTimeout:
 			t.Fatal("fake Grok process did not reach its blocked session write")
-		case <-time.After(10 * time.Millisecond):
+		case <-time.After(time.Millisecond):
 		}
 	}
 
@@ -1128,7 +1140,7 @@ done
 		if time.Now().After(deadline) {
 			t.Fatal("Grok ACP session did not become ready")
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 	done := make(chan error, 1)
 	go func() { done <- stream.Close() }()

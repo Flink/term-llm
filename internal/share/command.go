@@ -22,8 +22,10 @@ const (
 	capabilitiesTimeout   = 10 * time.Second
 	commandStdoutLimit    = int64(1 << 20)
 	commandStderrLimit    = int64(64 << 10)
-	commandWaitDelay      = time.Second
 )
+
+// commandWaitDelay bounds inherited pipe cleanup and can be shortened in tests.
+var commandWaitDelay = time.Second
 
 type CommandPublisher struct {
 	argv    []string

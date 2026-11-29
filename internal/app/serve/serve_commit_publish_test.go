@@ -11,6 +11,7 @@ import (
 )
 
 func TestCommitPublishOperationLifecycle(t *testing.T) {
+	t.Parallel()
 	srv, store, dir := commitAPIServer(t)
 	remote := t.TempDir()
 	commitAPIGit(t, remote, "init", "--bare", "-q")
@@ -67,6 +68,7 @@ func TestCommitPublishOperationLifecycle(t *testing.T) {
 }
 
 func TestCommitPublishRejectsInvalidKinds(t *testing.T) {
+	t.Parallel()
 	srv, _, _ := commitAPIServer(t)
 	for _, body := range []string{`{"kind":"pr"}`, `{"kind":"push"}`, `{"kind":"bogus","publish":{}}`, `{"publish":{}}`} {
 		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))

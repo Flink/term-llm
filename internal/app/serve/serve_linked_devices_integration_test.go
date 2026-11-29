@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -18,11 +19,13 @@ import (
 	"github.com/term-llm/term-llm/internal/linkeddevices/testdevice"
 	"github.com/term-llm/term-llm/internal/peer"
 	"github.com/term-llm/term-llm/internal/peerbroker"
+	"github.com/term-llm/term-llm/internal/session"
 )
 
 func TestLinkedDevicesDispatchesMountedServeHandler(t *testing.T) {
 	for _, basePath := range []string{"/", "/chat", "/deep/mount"} {
 		t.Run(basePath, func(t *testing.T) {
+			t.Parallel()
 			client, closeFixture := mountedPeerServeFixture(t, basePath)
 			defer closeFixture()
 
@@ -119,9 +122,10 @@ func mountedPeerServeFixture(t *testing.T, basePath string, configure ...func(*s
 	settings.SetIncludeLoopbackCandidate(true)
 	settings.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
 	settings.SetInterfaceFilter(func(name string) bool { return name == "lo" || name == "lo0" })
+	settings.SetDTLSRetransmissionInterval(5 * time.Millisecond)
 	endpoint := peer.EndpointConfig{SettingEngine: settings}
 
-	runtime, err := linkeddevices.New(linkeddevices.Options{
+	ldRuntime, err := linkeddevices.New(linkeddevices.Options{
 		DataDir: t.TempDir(), Target: "mounted-test", StoreInstanceID: "mounted-store",
 		BasePath: basePath, Authenticated: true, AgentName: "test", HostLabel: "Mounted test", BrokerURL: broker.URL, Endpoint: endpoint,
 	})
@@ -130,14 +134,19 @@ func mountedPeerServeFixture(t *testing.T, basePath string, configure ...func(*s
 	}
 	server := newTestServeServer("mounted response")
 	server.cfg = serveServerConfig{ui: true, basePath: basePath, requireAuth: true, token: "owner-token"}
-	server.store = newSessionDirectoryTestStore(t)
+	store, err := session.NewSQLiteStore(session.Config{Enabled: true, Path: ":memory:"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	server.store = store
 	for _, apply := range configure {
 		apply(server)
 	}
-	server.linkedDevices = &linkeddevices.ServeHost{Runtime: runtime}
+	server.linkedDevices = &linkeddevices.ServeHost{Runtime: ldRuntime}
 	_ = server.httpHandler()
 
-	owner := httptest.NewServer(runtime.Handler())
+	owner := httptest.NewServer(ldRuntime.Handler())
 	response, err := http.Post(owner.URL+"/v1/linked-devices/invitations", "application/json", strings.NewReader("{}"))
 	if err != nil {
 		t.Fatal(err)
@@ -154,7 +163,7 @@ func mountedPeerServeFixture(t *testing.T, basePath string, configure ...func(*s
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	sas := make(chan string, 1)
 	device, err := testdevice.New(testdevice.Config{
-		DeviceName: "Mounted peer", StatePath: t.TempDir() + "/device.json", Endpoint: endpoint,
+		DeviceName: "Mounted peer", Endpoint: endpoint,
 		OnSAS: func(code string) { sas <- code },
 	})
 	if err != nil {
@@ -169,18 +178,22 @@ func mountedPeerServeFixture(t *testing.T, basePath string, configure ...func(*s
 		t.Fatal("synthetic device did not report SAS")
 	}
 	var pending string
-	for pending == "" {
+	for spin := 0; pending == ""; spin++ {
+		if current := ldRuntime.Status(); len(current.PendingRequests) == 1 {
+			pending = current.PendingRequests[0].ID
+			break
+		}
+		if spin < 8 {
+			runtime.Gosched()
+			continue
+		}
 		select {
 		case <-ctx.Done():
 			t.Fatal("pairing request did not arrive")
-		case <-time.After(10 * time.Millisecond):
-			current := runtime.Status()
-			if len(current.PendingRequests) == 1 {
-				pending = current.PendingRequests[0].ID
-			}
+		case <-time.After(time.Millisecond):
 		}
 	}
-	if err := runtime.Approve(ctx, pending, code); err != nil {
+	if err := ldRuntime.Approve(ctx, pending, code); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-paired; err != nil {
@@ -192,7 +205,7 @@ func mountedPeerServeFixture(t *testing.T, basePath string, configure ...func(*s
 	}
 	cleanup := sync.OnceFunc(func() {
 		owner.Close()
-		_ = runtime.Close()
+		_ = ldRuntime.Close()
 		cancel()
 		_ = session.Close()
 		server.sessionMgr.Close()

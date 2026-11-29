@@ -13,11 +13,12 @@ import (
 )
 
 func TestPinnedABI(t *testing.T) {
+	t.Parallel()
 	if got := fmt.Sprintf("%x", sha256.Sum256(wasm)); got != "d4c9375f2b1ca4dc95f72c8aa2982a7a9951ac8011490d79c6582df732b4bbd9" {
 		t.Fatal(got)
 	}
 	ctx := context.Background()
-	r := wazero.NewRuntime(ctx)
+	r := wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfig().WithCompilationCache(compilationCache))
 	defer r.Close(ctx)
 	mod, err := r.CompileModule(ctx, wasm)
 	if err != nil {
@@ -47,6 +48,7 @@ func (h *lateHost) Describe(context.Context, []string) (json.RawMessage, error) 
 	return json.RawMessage(`[]`), nil
 }
 func TestBindingLateCompletion(t *testing.T) {
+	t.Parallel()
 	h := &lateHost{make(chan struct{}), make(chan struct{}), make(chan struct{})}
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan Result, 1)

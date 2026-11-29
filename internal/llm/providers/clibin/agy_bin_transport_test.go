@@ -372,7 +372,7 @@ printf '%s\n' '{not json'
 	t.Run("error result cancels process", func(t *testing.T) {
 		binary := writeAgyTestScript(t, `
 printf '%s\n' '{"event":"result","result":{"conversation_id":"native-1","status":"ERROR","error":"synthetic failure"}}'
-sleep 30
+exec sleep 30
 `)
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()

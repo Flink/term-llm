@@ -746,7 +746,11 @@ func TestSteeringDuringToolTurnDoesNotDoublePersist(t *testing.T) {
 		t.Fatal("expected EventSteering to fire")
 	}
 
-	time.Sleep(50 * time.Millisecond) // allow any lingering callback goroutines to settle
+	// Close joins the engine's producer, including its synchronous persistence
+	// callbacks; a sleep cannot provide a stronger settlement guarantee.
+	if err := stream.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
 
 	msgs, err := store.GetMessages(context.Background(), sess.ID, 0, 0)
 	if err != nil {

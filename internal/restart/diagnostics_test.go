@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -96,24 +97,26 @@ func TestGraceDiagnosticIdentifiesStillRunningOwner(t *testing.T) {
 }
 
 func TestSlowDrainLogsBeforeGraceCancellation(t *testing.T) {
-	observed := make(chan []Blocker, 1)
-	c := &Coordinator{Diagnostic: func(_ string, blockers []Blocker) { observed <- blockers }}
-	_, release, _ := c.Root(context.Background())
-	defer release()
-	stop, err := c.Bind(context.Background(), func(context.Context) error { return errors.New("fixture exec") })
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stop()
-	c.Request()
-	select {
-	case blockers := <-observed:
-		if len(blockers) != 1 || blockers[0].Count != 1 {
-			t.Fatal(blockers)
+	synctest.Test(t, func(t *testing.T) {
+		observed := make(chan []Blocker, 1)
+		c := &Coordinator{Diagnostic: func(_ string, blockers []Blocker) { observed <- blockers }}
+		_, release, _ := c.Root(context.Background())
+		defer release()
+		stop, err := c.Bind(context.Background(), func(context.Context) error { return errors.New("fixture exec") })
+		if err != nil {
+			t.Fatal(err)
 		}
-	case <-time.After(4 * time.Second):
-		t.Fatal("slow drain did not identify its blocker before 30s grace")
-	}
-	release()
-	waitAttempt(t, c)
+		defer stop()
+		c.Request()
+		select {
+		case blockers := <-observed:
+			if len(blockers) != 1 || blockers[0].Count != 1 {
+				t.Fatal(blockers)
+			}
+		case <-time.After(4 * time.Second):
+			t.Fatal("slow drain did not identify its blocker before 30s grace")
+		}
+		release()
+		waitAttempt(t, c)
+	})
 }

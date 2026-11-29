@@ -315,6 +315,7 @@ func TestRejectedPairAnswerDeliveryRollsBackGrantWithoutPresence(t *testing.T) {
 }
 
 func TestPairAnswerDeliveryWaitEndsWithLifecycleOrBroker(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name string
 		end  func(*Runtime) error
@@ -565,6 +566,7 @@ func TestSessionCleanupUsesEndpointIdentity(t *testing.T) {
 }
 
 func TestRenewRetriesSingleTransientFailure(t *testing.T) {
+	t.Parallel()
 	var renewCalls atomic.Int64
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		if !strings.HasSuffix(request.URL.Path, "/renew") {
@@ -581,7 +583,7 @@ func TestRenewRetriesSingleTransientFailure(t *testing.T) {
 	defer broker.Close()
 	runtime, err := New(Options{
 		DataDir: t.TempDir(), Target: "renew-retry", StoreInstanceID: "renew-retry-store", BasePath: "/",
-		Authenticated: true, BrokerURL: broker.URL,
+		Authenticated: true, BrokerURL: broker.URL, RenewRetryDelay: 10 * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -681,6 +683,7 @@ func TestRenewSnapshotsAreSerializedAcrossRevocation(t *testing.T) {
 }
 
 func TestRevokedHistoryDoesNotConsumeActiveDeviceQuota(t *testing.T) {
+	t.Parallel()
 	brokerHandler, err := peerbroker.NewHandler(peerbroker.Config{})
 	if err != nil {
 		t.Fatal(err)

@@ -26,7 +26,7 @@ func TestMCPPolicyAskExplicitResumeRejectsWithoutPersisting(t *testing.T) {
 			t.Setenv("XDG_DATA_HOME", t.TempDir())
 			t.Chdir(t.TempDir())
 			mcptest.WriteConfig(t, map[string]mcp.ServerConfig{"denied": {Command: "must-not-start"}})
-			db := filepath.Join(t.TempDir(), "sessions.db")
+			db := seedAskSessionDB(t, filepath.Join(t.TempDir(), "sessions.db"))
 			body := fmt.Sprintf("default_provider: mock\nproviders: {mock: {model: mock-model}}\nsessions: {enabled: true, path: %q}\nskills: {enabled: false}\nmcp: {servers: {denied: {agents: []}}}\n", db)
 			if err := os.WriteFile(filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "term-llm", "config.yaml"), []byte(body), 0600); err != nil {
 				t.Fatal(err)

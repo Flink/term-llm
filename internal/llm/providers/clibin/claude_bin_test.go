@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/term-llm/term-llm/internal/llm/core"
-	"github.com/term-llm/term-llm/internal/testutil/fakecli"
 
 	"github.com/term-llm/term-llm/internal/mcphttp"
 
@@ -36,20 +35,8 @@ func TestClaudeBinProvider_ImplementsToolExecutorSetter(t *testing.T) {
 func TestClaudeStartupSteeringSendsOnlyNativeInterrupt(t *testing.T) {
 	// Return the result as soon as the user frame arrives. EOF lets the fake CLI
 	// inspect exactly what startup sent without a scheduling delay.
-	const script = `#!/usr/bin/env python3
-import json, sys
-user = json.loads(sys.stdin.readline())
-assert user['type'] == 'user' and user['message']['content'][0]['text'] == 'hello'
-print('{"type":"result","result":"done"}', flush=True)
-controls = [json.loads(line) for line in sys.stdin]
-assert all(frame['type'] == 'control_request' and frame['request_id'] for frame in controls)
-requests = [frame['request'] for frame in controls]
-assert requests == [{'subtype':'interrupt'}], requests
-`
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "claude"), []byte(fakecli.PythonScript(t, script)), 0755); err != nil {
-		t.Fatal(err)
-	}
+	writeGoFakeCLI(t, dir, "claude", "claude_startup_steering")
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	p := NewClaudeBinProvider("sonnet", nil)
 	p.RequestInlineFlush() // Queue steering before stdin is available.
@@ -68,24 +55,7 @@ assert requests == [{'subtype':'interrupt'}], requests
 func TestClaudeBinProvider_NativeInterruptEndsActiveProseTurn(t *testing.T) {
 	binDir := t.TempDir()
 	readyFile := filepath.Join(t.TempDir(), "ready")
-	script := `#!/usr/bin/env python3
-import json, os, sys
-first = json.loads(sys.stdin.readline())
-if first.get("type") != "user":
-    sys.exit(2)
-open(os.environ["CLAUDE_INTERRUPT_READY"], "w").close()
-control = json.loads(sys.stdin.readline())
-if control.get("type") != "control_request" or control.get("request", {}).get("subtype") != "interrupt":
-    sys.exit(3)
-print(json.dumps({"type":"control_response","response":{"subtype":"success","request_id":control.get("request_id"),"response":{"still_queued":[]}}}), flush=True)
-print(json.dumps({"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"partial"}}}), flush=True)
-print(json.dumps({"type":"result","subtype":"error_during_execution","is_error":True,"result":"interrupted by user","usage":{}}), flush=True)
-sys.exit(1)
-`
-	claudePath := filepath.Join(binDir, "claude")
-	if err := os.WriteFile(claudePath, []byte(fakecli.PythonScript(t, script)), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeGoFakeCLI(t, binDir, "claude", "claude_native_interrupt")
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("CLAUDE_INTERRUPT_READY", readyFile)
 
@@ -127,7 +97,7 @@ sys.exit(1)
 		if time.Now().After(deadline) {
 			t.Fatal("fake Claude did not receive initial stream-json user message")
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 	provider.RequestInlineFlush()
 
@@ -244,25 +214,24 @@ func TestClaudeBinProvider_prepareClaudeCommand_ConfiguresProcessGroupWaitDelayA
 }
 
 func TestClaudeBinProvider_OversizedStderrLineDoesNotBlock(t *testing.T) {
-	err := runFakeClaudeCommand(t, `#!/bin/sh
-IFS= read -r _
-head -c 3145728 /dev/zero | tr '\000' x >&2
-printf '%s\n' '{"type":"system","session_id":"test-session","model":"sonnet","tools":[]}'
-printf '%s\n' '{"type":"result","is_error":false,"result":"ok","usage":{"input_tokens":1,"output_tokens":1,"cache_read_input_tokens":0}}'
-`)
+	err := runFakeClaudeMode(t, "oversized_stderr_claude")
 	if err != nil {
 		t.Fatalf("runClaudeCommand: %v", err)
 	}
 }
 
 func TestClaudeBinProvider_OversizedStdoutRecordCancelsProcess(t *testing.T) {
-	err := runFakeClaudeCommand(t, `#!/bin/sh
-IFS= read -r _
-head -c 12582912 /dev/zero | tr '\000' x
-`)
+	err := runFakeClaudeMode(t, "oversized_stdout_claude")
 	if err == nil || !strings.Contains(err.Error(), "reading claude output") {
 		t.Fatalf("runClaudeCommand error = %v, want stdout read error", err)
 	}
+}
+
+func runFakeClaudeMode(t *testing.T, mode string) error {
+	t.Helper()
+	binDir := t.TempDir()
+	writeGoFakeCLI(t, binDir, "claude", mode)
+	return runFakeClaudeInDir(t, binDir)
 }
 
 func runFakeClaudeCommand(t *testing.T, script string) error {
@@ -271,6 +240,11 @@ func runFakeClaudeCommand(t *testing.T, script string) error {
 	if err := os.WriteFile(filepath.Join(binDir, "claude"), []byte(script), 0o755); err != nil {
 		t.Fatalf("write fake claude: %v", err)
 	}
+	return runFakeClaudeInDir(t, binDir)
+}
+
+func runFakeClaudeInDir(t *testing.T, binDir string) error {
+	t.Helper()
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1028,22 +1002,14 @@ printf '%s\n' '{"type":"result","is_error":false,"result":"ok","usage":{"input_t
 
 func TestClaudeBinProvider_EphemeralToolStreamExposesBridgeWhenStandalone(t *testing.T) {
 	dir := t.TempDir()
-	readyFile := dir + "/ready"
-	releaseFile := dir + "/release"
 	claudePath := dir + "/claude"
-	script := `#!/bin/sh
-printf '%s\n' '{"type":"system","session_id":"guardian-session","model":"sonnet","tools":[]}'
-: > "$CLAUDE_READY_FILE"
-while [ ! -f "$CLAUDE_RELEASE_FILE" ]; do :; done
-printf '%s\n' '{"type":"result","is_error":false,"result":"ok","usage":{"input_tokens":1,"output_tokens":1,"cache_read_input_tokens":0}}'
-`
-	if err := os.WriteFile(claudePath, []byte(script), 0o755); err != nil {
+	if err := os.WriteFile(claudePath, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		t.Fatalf("write fake claude: %v", err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	t.Setenv("CLAUDE_READY_FILE", readyFile)
-	t.Setenv("CLAUDE_RELEASE_FILE", releaseFile)
 
+	ready := make(chan struct{})
+	release := make(chan struct{})
 	p := newClaudeBridgeTestProvider(t)
 	p.commandRunner = func(ctx context.Context, args []string, _, _, _ string, _ bool, send eventSender, _, expose bool) error {
 		bridge := &claudeTurnBridge{toolReqCh: make(chan claudeToolRequest, 1), done: make(chan struct{})}
@@ -1053,24 +1019,18 @@ printf '%s\n' '{"type":"result","is_error":false,"result":"ok","usage":{"input_t
 			p.currentEvents = send.ch
 			p.eventsMu.Unlock()
 		}
-		if err := os.WriteFile(readyFile, nil, 0o644); err != nil {
-			return err
-		}
+		close(ready)
 		defer func() {
 			p.eventsMu.Lock()
 			p.currentBridge = nil
 			p.currentEvents = nil
 			p.eventsMu.Unlock()
 		}()
-		for {
-			if _, err := os.Stat(releaseFile); err == nil {
-				return nil
-			}
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(time.Millisecond):
-			}
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
 		}
 	}
 	stream, err := p.Stream(context.Background(), core.Request{
@@ -1083,35 +1043,21 @@ printf '%s\n' '{"type":"result","is_error":false,"result":"ok","usage":{"input_t
 	}
 	defer stream.Close()
 
-	for i := 0; i < 1000; i++ {
-		if _, err := os.Stat(readyFile); err == nil {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if _, err := os.Stat(readyFile); err != nil {
-		t.Fatalf("fake claude did not become ready: %v", err)
+	select {
+	case <-ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("fake claude did not become ready")
 	}
 
-	var bridge *claudeTurnBridge
-	var events chan<- core.Event
-	for i := 0; i < 1000; i++ {
-		p.eventsMu.Lock()
-		bridge = p.currentBridge
-		events = p.currentEvents
-		p.eventsMu.Unlock()
-		if bridge != nil && events != nil {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	p.eventsMu.Lock()
+	bridge := p.currentBridge
+	events := p.currentEvents
+	p.eventsMu.Unlock()
 	if bridge == nil || events == nil {
 		t.Fatal("ephemeral standalone tool request did not expose active bridge")
 	}
 
-	if err := os.WriteFile(releaseFile, []byte("ok"), 0o644); err != nil {
-		t.Fatalf("release fake claude: %v", err)
-	}
+	close(release)
 	for {
 		_, err := stream.Recv()
 		if err == io.EOF {

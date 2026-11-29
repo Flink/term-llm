@@ -14,7 +14,6 @@ import (
 	"github.com/term-llm/term-llm/internal/llm/core"
 	runpkg "github.com/term-llm/term-llm/internal/run"
 	"github.com/term-llm/term-llm/internal/session"
-	"github.com/term-llm/term-llm/internal/testutil/fakecli"
 	"github.com/term-llm/term-llm/internal/tools"
 )
 
@@ -34,7 +33,7 @@ func TestFailedClaudeChildContinuesAfterReload(t *testing.T) {
 			sideEffect := filepath.Join(dir, "effect")
 			logPath := filepath.Join(dir, "invocations")
 			script := `#!/usr/bin/env python3
-import json, os, sys, urllib.request
+import json, os, sys
 args = sys.argv[1:]
 user = json.loads(sys.stdin.readline())
 with open(os.environ["FAKE_CLAUDE_LOG"], "a") as f:
@@ -44,6 +43,7 @@ if os.environ["FAKE_CLAUDE_MODE"] == "initialization_failure":
     sys.exit(0)
 print(json.dumps({"type":"system","session_id":"native-child"}), flush=True)
 if not os.path.exists(os.environ["FAKE_CLAUDE_EFFECT"]):
+    import urllib.request
     cfg = json.load(open(args[args.index("--mcp-config")+1]))["mcpServers"]["term-llm"]
     body = json.dumps({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"shell","arguments":{"command":"printf x >> " + os.environ["FAKE_CLAUDE_EFFECT"] + "; printf committed-marker"}}}).encode()
     headers = dict(cfg["headers"], **{"Content-Type":"application/json","Accept":"application/json, text/event-stream"})
@@ -57,7 +57,7 @@ if not os.path.exists(os.environ["FAKE_CLAUDE_EFFECT"]):
 else:
     print(json.dumps({"type":"result","subtype":"success","result":"recovered","usage":{"input_tokens":1,"output_tokens":1}}), flush=True)
 `
-			if err := os.WriteFile(filepath.Join(dir, "claude"), []byte(fakecli.PythonScript(t, script)), 0755); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, "claude"), []byte(fastPythonScript(t, script)), 0755); err != nil {
 				t.Fatal(err)
 			}
 			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))

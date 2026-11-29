@@ -1106,11 +1106,21 @@ func responseOutputText(t *testing.T, resp map[string]any) string {
 func waitForServeCondition(t *testing.T, timeout time.Duration, fn func() bool, description string) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
+	delay := 200 * time.Microsecond
+	for {
 		if fn() {
 			return
 		}
-		time.Sleep(10 * time.Millisecond)
+		if !time.Now().Before(deadline) {
+			break
+		}
+		time.Sleep(delay)
+		if delay < 5*time.Millisecond {
+			delay *= 2
+			if delay > 5*time.Millisecond {
+				delay = 5 * time.Millisecond
+			}
+		}
 	}
 	t.Fatalf("timed out waiting for %s", description)
 }
@@ -3407,25 +3417,16 @@ func TestStreamResponses_AskUserRoundTrip(t *testing.T) {
 		close(done)
 	}()
 
-	var runtime *serveRuntime
-	pendingReady := false
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
+	waitForServeCondition(t, 2*time.Second, func() bool {
 		rt, ok := mgr.Get(sessionID)
-		if ok {
-			runtime = rt
-			rt.askUserMu.Lock()
-			_, pendingReady = rt.pendingAskUsers["call-ask"]
-			rt.askUserMu.Unlock()
-			if pendingReady {
-				break
-			}
+		if !ok {
+			return false
 		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if runtime == nil || !pendingReady {
-		t.Fatal("timed out waiting for pending ask_user prompt")
-	}
+		rt.askUserMu.Lock()
+		_, pendingReady := rt.pendingAskUsers["call-ask"]
+		rt.askUserMu.Unlock()
+		return pendingReady
+	}, "timed out waiting for pending ask_user prompt")
 
 	submitReq := httptest.NewRequest(http.MethodPost, "/v1/sessions/"+sessionID+"/ask_user",
 		strings.NewReader(`{"call_id":"call-ask","answers":[{"selected":"Blue","is_custom":false}]}`))

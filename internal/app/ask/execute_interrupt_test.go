@@ -101,7 +101,6 @@ func TestRunStreamProgramDistinguishesUserAndContextCancellation(t *testing.T) {
 		program := tea.NewProgram(newAskStreamModel(), tea.WithoutSignalHandler(), tea.WithInput(nil), tea.WithOutput(io.Discard))
 		done := make(chan error, 1)
 		go func() { done <- RunStreamProgram(context.Background(), program) }()
-		time.Sleep(20 * time.Millisecond)
 		program.Send(askUserCancelledMsg{})
 		select {
 		case err := <-done:
@@ -118,7 +117,9 @@ func TestRunStreamProgramDistinguishesUserAndContextCancellation(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan error, 1)
 		go func() { done <- RunStreamProgram(ctx, program) }()
-		time.Sleep(20 * time.Millisecond)
+		// Send is synchronous with the program's event loop, so cancellation
+		// exercises an already-running program without a startup sleep.
+		program.Send(struct{}{})
 		cancel()
 		select {
 		case err := <-done:

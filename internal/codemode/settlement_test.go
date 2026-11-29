@@ -12,6 +12,7 @@ import (
 )
 
 func TestSettleInOrder(t *testing.T) {
+	t.Parallel()
 	result := Run(context.Background(), Input{Code: `
  const resolvers=[];
  const p=[0,1,2].map(()=>new Promise(r=>resolvers.push(r)));
@@ -49,6 +50,7 @@ func (*settlementHost) Describe(context.Context, []string) (json.RawMessage, err
 }
 
 func TestSettleInOrderAsyncEarlyExit(t *testing.T) {
+	t.Parallel()
 	host := &settlementHost{release: make(chan struct{}), started: make(chan struct{})}
 	output := make(chan string, 4)
 	cell, err := StartCell(context.Background(), CellSpec{Names: []string{"slow", "reject"}, Host: host, Input: Input{Code: `
@@ -88,6 +90,7 @@ func TestSettleInOrderAsyncEarlyExit(t *testing.T) {
 }
 
 func TestSettleInOrderKeepsCallLimit(t *testing.T) {
+	t.Parallel()
 	result := Run(context.Background(), Input{Code: `const p=Array.from({length:65},()=>sleep(0)); for await(const r of settleInOrder(p)) { if(r.status==='rejected') throw r.reason; }`}, nil, nil, nil)
 	if result.Status != "failed" || !strings.Contains(result.Error, "call_limit") {
 		t.Fatalf("%+v", result)
@@ -95,6 +98,7 @@ func TestSettleInOrderKeepsCallLimit(t *testing.T) {
 }
 
 func TestSettleInOrderBreakStillRequiresAwait(t *testing.T) {
+	t.Parallel()
 	host := &settlementHost{release: make(chan struct{}), started: make(chan struct{})}
 	cell, err := StartCell(context.Background(), CellSpec{Names: []string{"slow", "reject"}, Host: host, Input: Input{Code: `
  const calls=[tools.slow({}),tools.reject({})];

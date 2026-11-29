@@ -75,7 +75,10 @@ func (s *serveServer) runAgentWake(parent string) {
 // waitAgentWakeRetry backs off provider/runtime failures without losing the
 // durable event. Shutdown always interrupts the wait.
 func (s *serveServer) waitAgentWakeRetry(attempt int) bool {
-	delays := [...]time.Duration{time.Second, 5 * time.Second, 30 * time.Second, 2 * time.Minute, 10 * time.Minute}
+	delays := s.agentWakeRetryDelays
+	if len(delays) == 0 {
+		delays = []time.Duration{time.Second, 5 * time.Second, 30 * time.Second, 2 * time.Minute, 10 * time.Minute}
+	}
 	if attempt == 0 {
 		log.Printf("[agents] parent lifecycle delivery failed; results remain pending and will be retried")
 	}

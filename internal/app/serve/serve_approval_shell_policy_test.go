@@ -1,7 +1,6 @@
 package serve
 
 import (
-	"os/exec"
 	"strings"
 	"testing"
 
@@ -9,14 +8,7 @@ import (
 )
 
 func TestServeShellApprovalDefaultsToOnceAndDisclosesExecutionGrant(t *testing.T) {
-	dir := t.TempDir()
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skipf("git unavailable: %v", err)
-	}
-	cmd := exec.Command("git", "init", "-q", dir)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v: %s", err, out)
-	}
+	dir := newEmptyGitRepoForTest(t)
 	pending := newServePendingApproval("python build.py", false, true, false, dir)
 	prompt := pending.snapshot()
 	want := []string{"once", "command", "pattern", "deny"}

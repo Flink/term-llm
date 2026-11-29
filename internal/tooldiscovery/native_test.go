@@ -77,6 +77,7 @@ func (s *nativeScriptStream) Recv() (core.Event, error) {
 func (s *nativeScriptStream) Close() error { return nil }
 
 func TestNativeStrategyOrchestratesDiscoveryWithoutTopLevelSchemaMutation(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 	provider := &nativeScriptProvider{supported: true, turns: []nativeScriptTurn{
@@ -153,6 +154,7 @@ func TestNativeStrategyOrchestratesDiscoveryWithoutTopLevelSchemaMutation(t *tes
 }
 
 func TestNativeHistoryDoesNotRestoreEvictedTools(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 	provider := &nativeScriptProvider{supported: true}
@@ -216,6 +218,7 @@ func TestNativeHistoryDoesNotRestoreEvictedTools(t *testing.T) {
 }
 
 func TestNativeNamespaceCallRejectsUnselectedSibling(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 	provider := &nativeScriptProvider{supported: true, turns: []nativeScriptTurn{
@@ -260,6 +263,7 @@ func TestNativeNamespaceCallRejectsUnselectedSibling(t *testing.T) {
 }
 
 func TestNativeAutoFallbackOccursOnceBeforeSideEffects(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 	provider := &nativeScriptProvider{supported: true, turns: []nativeScriptTurn{
@@ -290,6 +294,7 @@ func TestNativeAutoFallbackOccursOnceBeforeSideEffects(t *testing.T) {
 }
 
 func TestAutoStrategyUsesPortableWithoutProvenNativeCapability(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 	provider := &nativeScriptProvider{supported: false}
@@ -313,6 +318,7 @@ func TestAutoStrategyUsesPortableWithoutProvenNativeCapability(t *testing.T) {
 }
 
 func TestChatGPTLunaAutoStrategyResolvesNative(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 	provider := responsesproviders.NewChatGPTProviderWithCredsAndOptions(
@@ -339,6 +345,7 @@ func TestChatGPTLunaAutoStrategyResolvesNative(t *testing.T) {
 }
 
 func TestNativeReplayStaleSchemaIsInvalidatedAndReset(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 	provider := &nativeScriptProvider{supported: true}
@@ -377,6 +384,7 @@ func TestNativeReplayStaleSchemaIsInvalidatedAndReset(t *testing.T) {
 }
 
 func TestNativeReplayOldGenerationReResolvesCurrentCatalogue(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 	provider := &nativeScriptProvider{supported: true}
@@ -416,6 +424,7 @@ func TestNativeReplayOldGenerationReResolvesCurrentCatalogue(t *testing.T) {
 }
 
 func TestNativeSearchCannotLoadDeniedTool(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 	provider := &nativeScriptProvider{supported: true}
@@ -443,6 +452,7 @@ func TestNativeSearchCannotLoadDeniedTool(t *testing.T) {
 }
 
 func TestNativeFallbackRejectedAfterCommit(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 	provider := &nativeScriptProvider{supported: true}
@@ -462,6 +472,7 @@ func TestNativeFallbackRejectedAfterCommit(t *testing.T) {
 }
 
 func TestForcedNativeUnsupportedProviderFailsClearly(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 	provider := &nativeScriptProvider{supported: false, turns: []nativeScriptTurn{{events: []core.Event{{Type: core.EventTextDelta, Text: "unexpected"}}}}}
@@ -500,6 +511,7 @@ func TestForcedNativeUnsupportedProviderFailsClearly(t *testing.T) {
 // keep that discovery in history and move on, not treat the discovery-only turn
 // as an ignored force and re-issue the search with the discovery discarded.
 func TestNativeForcedToolSearchKeepsDiscoveryAndDoesNotRepeat(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 	provider := &nativeScriptProvider{supported: true, turns: []nativeScriptTurn{
@@ -548,6 +560,7 @@ func TestNativeForcedToolSearchKeepsDiscoveryAndDoesNotRepeat(t *testing.T) {
 // Native discovery presents tools as namespace children, so models may request
 // them by "namespace.child". Every exact spelling must resolve to the same tool.
 func TestNativeDiscoveryResolvesQualifiedToolNames(t *testing.T) {
+	t.Parallel()
 	for _, requested := range []string{"special_action", "federation__special_action", "federation.special_action", "federation/special_action", "Federation.Special_Action"} {
 		t.Run(requested, func(t *testing.T) {
 			manager := startDiscoveryTestManager(t)
@@ -596,6 +609,7 @@ func TestNativeDiscoveryResolvesQualifiedToolNames(t *testing.T) {
 // past the discovery cutoff. The satisfied force must not reach PrepareTurn,
 // which rejects forced tool_search after the cutoff.
 func TestNativeForcedToolSearchWithinSmallTurnBudget(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 	provider := &nativeScriptProvider{supported: true, turns: []nativeScriptTurn{
@@ -660,6 +674,7 @@ func nativeDiscoveryOutputs(messages []core.Message) []*core.ToolDiscoveryOutput
 // response as a native tool_search. The discovered tools only reach the model
 // on the next turn, so the text must not end the run.
 func TestNativeDiscoveryWithCommentaryTextContinuesRun(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 	provider := &nativeScriptProvider{supported: true, turns: []nativeScriptTurn{
@@ -699,6 +714,7 @@ func TestNativeDiscoveryWithCommentaryTextContinuesRun(t *testing.T) {
 // restart) must come back as an empty result the model can recover from, not
 // fail the whole run.
 func TestNativeDiscoveryUnknownToolNameKeepsRunGoing(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 	provider := &nativeScriptProvider{supported: true, turns: []nativeScriptTurn{
@@ -740,6 +756,7 @@ func TestNativeDiscoveryUnknownToolNameKeepsRunGoing(t *testing.T) {
 // A guessed name that shares words with a real tool finds it through a search
 // on those words.
 func TestNativeDiscoveryGuessedToolNameSearchesItsWords(t *testing.T) {
+	t.Parallel()
 	manager := startDiscoveryTestManager(t)
 	defer manager.StopAll()
 	provider := &nativeScriptProvider{supported: true}

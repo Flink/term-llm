@@ -233,6 +233,7 @@ func TestHubReverseGenerationSecurityStaleConnection(t *testing.T) {
 	} {
 		for _, method := range []string{http.MethodGet, http.MethodOptions} {
 			t.Run(mutation.name+"/"+method, func(t *testing.T) {
+				t.Parallel()
 				p := newGenerationSecurityPeer(t)
 				p.assertControl(t)
 				wantStatus := http.StatusOK

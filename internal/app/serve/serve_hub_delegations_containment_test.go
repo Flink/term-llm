@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
@@ -15,9 +16,32 @@ import (
 	"github.com/term-llm/term-llm/internal/hub"
 )
 
+func seedDelegationsFile(t *testing.T, path string, records []hub.Delegation) {
+	t.Helper()
+	data, err := json.Marshal(struct {
+		Delegations []hub.Delegation `json:"delegations"`
+	}{Delegations: records})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(data, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestHubDelegationListContainsSilentReverseNode(t *testing.T) {
+	prevBudget := hubDelegationCapRefreshBudget
+	prevTimeout := hubDelegationCapRefreshTimeout
+	hubDelegationCapRefreshBudget = 120 * time.Millisecond
+	hubDelegationCapRefreshTimeout = 80 * time.Millisecond
+	t.Cleanup(func() {
+		hubDelegationCapRefreshBudget = prevBudget
+		hubDelegationCapRefreshTimeout = prevTimeout
+	})
+
 	s, ts, bad, peer, connection := containmentHub(t)
-	s.delegations = hub.NewDelegationStore(filepath.Join(t.TempDir(), "delegations.json"))
+	delegationsPath := filepath.Join(t.TempDir(), "delegations.json")
+	s.delegations = hub.NewDelegationStore(delegationsPath)
 	// This peer continues reading (and thus answers WebSocket pings), but never
 	// answers a jobs API request. It is live, not disconnected or write-blocked.
 	requests := make(chan struct{}, 32)
@@ -40,14 +64,12 @@ func TestHubDelegationListContainsSilentReverseNode(t *testing.T) {
 	waitForReverseNode(t, s, "healthy")
 	// More silent records than workers prove healthy refresh is not stuck behind
 	// a FIFO backlog of many requests to the same unresponsive target.
+	records := make([]hub.Delegation, 0, 25)
 	for i := 0; i < 24; i++ {
-		if err := s.delegations.Add(hub.Delegation{ID: fmt.Sprintf("bad-%02d", i), OriginNode: "origin", TargetNode: bad.ID, JobID: "job", RunID: "run", Status: "running", CreatedAt: time.Now().Add(-time.Hour + time.Duration(i)*time.Second)}); err != nil {
-			t.Fatal(err)
-		}
+		records = append(records, hub.Delegation{ID: fmt.Sprintf("bad-%02d", i), OriginNode: "origin", TargetNode: bad.ID, JobID: "job", RunID: "run", Status: "running", CreatedAt: time.Now().Add(-time.Hour + time.Duration(i)*time.Second)})
 	}
-	if err := s.delegations.Add(hub.Delegation{ID: "healthy-record", OriginNode: "origin", TargetNode: "healthy", JobID: "job", RunID: "run", Status: "running", CreatedAt: time.Now()}); err != nil {
-		t.Fatal(err)
-	}
+	records = append(records, hub.Delegation{ID: "healthy-record", OriginNode: "origin", TargetNode: "healthy", JobID: "job", RunID: "run", Status: "running", CreatedAt: time.Now()})
+	seedDelegationsFile(t, delegationsPath, records)
 	reqCtx, stop := context.WithCancel(context.Background())
 	defer stop()
 	req := httptest.NewRequest(http.MethodGet, "/api/delegations", nil).WithContext(reqCtx)

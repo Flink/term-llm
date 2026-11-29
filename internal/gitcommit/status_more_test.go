@@ -8,6 +8,7 @@ import (
 )
 
 func TestPorcelainRenameAndPartialStaging(t *testing.T) {
+	t.Parallel()
 	r := repoTest(t)
 	newPath := "renamed file.txt"
 	if err := os.Rename(filepath.Join(r.root, "base.txt"), filepath.Join(r.root, newPath)); err != nil {
@@ -40,6 +41,7 @@ func TestPorcelainRenameAndPartialStaging(t *testing.T) {
 }
 
 func TestLinkedWorktreeIdentityAndOperationState(t *testing.T) {
+	t.Parallel()
 	main := repoTest(t)
 	linked := filepath.Join(t.TempDir(), "linked")
 	gitTest(t, main.root, "worktree", "add", "-q", "-b", "linked-test", linked)

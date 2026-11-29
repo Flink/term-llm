@@ -48,7 +48,7 @@ func TestSidebandDeliversParsedEvents(t *testing.T) {
 		handshake <- header
 		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"session.started"}`))
 		_ = conn.WriteMessage(websocket.TextMessage, []byte(`{"type":"output_transcript.added","item":{"text":"hi"}}`))
-		time.Sleep(200 * time.Millisecond)
+		_, _, _ = conn.ReadMessage()
 	}, nil)
 	defer server.Close()
 
@@ -124,6 +124,7 @@ func TestSidebandReconnectsAndDeliversPendingSend(t *testing.T) {
 
 	channel, err := dialSideband(context.Background(), sidebandConfig{
 		BaseURL: wsURL(t, server), CallID: "rtc_1",
+		InitialBackoff: 5 * time.Millisecond,
 		Auth: func(_ context.Context, forceRefresh bool) (Auth, error) {
 			if forceRefresh {
 				refresh.Store(true)
@@ -175,7 +176,8 @@ func TestSidebandStopsWhenCallIsGone(t *testing.T) {
 
 	channel, err := dialSideband(context.Background(), sidebandConfig{
 		BaseURL: wsURL(t, server), CallID: "rtc_1",
-		Auth: func(context.Context, bool) (Auth, error) { return testAuth(), nil },
+		InitialBackoff: 5 * time.Millisecond,
+		Auth:           func(context.Context, bool) (Auth, error) { return testAuth(), nil },
 	})
 	if err != nil {
 		t.Fatalf("dialSideband: %v", err)

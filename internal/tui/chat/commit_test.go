@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"charm.land/bubbles/v2/cursor"
 	"charm.land/bubbles/v2/spinner"
@@ -30,19 +31,17 @@ func commitTUIGit(t *testing.T, dir string, args ...string) {
 }
 func commitTUIModel(t *testing.T) (*Model, string) {
 	t.Helper()
-	dir := t.TempDir()
-	commitTUIGit(t, dir, "init", "-q")
-	commitTUIGit(t, dir, "config", "user.name", "Test")
-	commitTUIGit(t, dir, "config", "user.email", "test@example.com")
-	if err := os.WriteFile(filepath.Join(dir, "base.txt"), []byte("base\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	commitTUIGit(t, dir, "add", "-A")
-	commitTUIGit(t, dir, "commit", "-qm", "base")
+	dir := copyChatGitFixture(t, "commit", "base.txt", "base\n")
+	return commitTUIModelAt(dir), dir
+}
+
+// Presentation tests do not need a Git checkout; Git behavior tests still use
+// commitTUIModel to give each test an independent index and working tree.
+func commitTUIModelAt(dir string) *Model {
 	sess := &session.Session{ID: "tui-commit", CWD: dir}
 	model := New(&config.Config{}, mockprovider.NewMockProvider("mock"), nil, "", "", nil, 0, false, false, false, nil, "", "", false, "", nil, sess, false, nil, false, true, "", "", false)
 	model.SetRootContext(context.Background())
-	return model, dir
+	return model
 }
 func applyCommitCmd(t *testing.T, m *Model, cmd tea.Cmd) *Model {
 	t.Helper()
@@ -90,48 +89,52 @@ func TestCommitCommandRegisteredAndComPrefixAmbiguous(t *testing.T) {
 }
 
 func TestCommitEmptyIndexAutomaticallyStagesAllAndOffersManualMessage(t *testing.T) {
-	m, dir := commitTUIModel(t)
-	if err := os.WriteFile(filepath.Join(dir, "base.txt"), []byte("changed\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	updated, cmd := m.ExecuteCommand("/commit")
-	m = updated.(*Model)
-	m = applyCommitCmd(t, m, cmd)
-	if m.commit == nil || m.commit.Phase != CommitEditing {
-		t.Fatalf("state=%+v", m.commit)
-	}
-	if got := commitTUICaptureGit(t, dir, "diff", "--cached", "--name-only"); got != "base.txt" {
-		t.Fatalf("staged=%q", got)
-	}
-	if !strings.Contains(m.commit.Error, "write a message manually") {
-		t.Fatalf("error=%q", m.commit.Error)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		m, dir := commitTUIModel(t)
+		if err := os.WriteFile(filepath.Join(dir, "base.txt"), []byte("changed\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		updated, cmd := m.ExecuteCommand("/commit")
+		m = updated.(*Model)
+		m = applyCommitCmd(t, m, cmd)
+		if m.commit == nil || m.commit.Phase != CommitEditing {
+			t.Fatalf("state=%+v", m.commit)
+		}
+		if got := commitTUICaptureGit(t, dir, "diff", "--cached", "--name-only"); got != "base.txt" {
+			t.Fatalf("staged=%q", got)
+		}
+		if !strings.Contains(m.commit.Error, "write a message manually") {
+			t.Fatalf("error=%q", m.commit.Error)
+		}
+	})
 }
 
 func TestCommitExistingIndexRequiresExplicitChoice(t *testing.T) {
-	m, dir := commitTUIModel(t)
-	if err := os.WriteFile(filepath.Join(dir, "base.txt"), []byte("staged\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	commitTUIGit(t, dir, "add", "base.txt")
-	if err := os.WriteFile(filepath.Join(dir, "other.txt"), []byte("other\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	updated, cmd := m.ExecuteCommand("/commit only base")
-	m = updated.(*Model)
-	m = applyCommitCmd(t, m, cmd)
-	if m.commit == nil || m.commit.Phase != CommitChoosing {
-		t.Fatalf("state=%+v", m.commit)
-	}
-	updated, cmd = m.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
-	m = updated.(*Model)
-	m = applyCommitCmd(t, m, cmd)
-	if m.commit.Phase != CommitEditing {
-		t.Fatalf("phase=%s error=%s", m.commit.Phase, m.commit.Error)
-	}
-	if got := commitTUICaptureGit(t, dir, "diff", "--cached", "--name-only"); got != "base.txt" {
-		t.Fatalf("staged-only changed index: %q", got)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		m, dir := commitTUIModel(t)
+		if err := os.WriteFile(filepath.Join(dir, "base.txt"), []byte("staged\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		commitTUIGit(t, dir, "add", "base.txt")
+		if err := os.WriteFile(filepath.Join(dir, "other.txt"), []byte("other\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		updated, cmd := m.ExecuteCommand("/commit only base")
+		m = updated.(*Model)
+		m = applyCommitCmd(t, m, cmd)
+		if m.commit == nil || m.commit.Phase != CommitChoosing {
+			t.Fatalf("state=%+v", m.commit)
+		}
+		updated, cmd = m.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
+		m = updated.(*Model)
+		m = applyCommitCmd(t, m, cmd)
+		if m.commit.Phase != CommitEditing {
+			t.Fatalf("phase=%s error=%s", m.commit.Phase, m.commit.Error)
+		}
+		if got := commitTUICaptureGit(t, dir, "diff", "--cached", "--name-only"); got != "base.txt" {
+			t.Fatalf("staged-only changed index: %q", got)
+		}
+	})
 }
 func commitTUICaptureGit(t *testing.T, dir string, args ...string) string {
 	t.Helper()
@@ -144,7 +147,7 @@ func commitTUICaptureGit(t *testing.T, dir string, args ...string) string {
 }
 
 func TestCommitPanelFloatsOverConversation(t *testing.T) {
-	m, _ := commitTUIModel(t)
+	m := commitTUIModelAt(t.TempDir())
 	m.width, m.height = 100, 32
 	m.commit = &CommitState{Phase: CommitChoosing}
 	background := strings.Repeat(strings.Repeat("·", m.width)+"\n", m.height-1) + strings.Repeat("·", m.width)
@@ -167,7 +170,7 @@ func TestCommitPanelFloatsOverConversation(t *testing.T) {
 }
 
 func TestCommitPanelFitsAndKeepsSelectedFileVisible(t *testing.T) {
-	m, _ := commitTUIModel(t)
+	m := commitTUIModelAt(t.TempDir())
 	m.commit = &CommitState{Phase: CommitReviewing, Selected: map[string]bool{}, Cursor: 99}
 	for i := 0; i < 100; i++ {
 		m.commit.Status.Untracked = append(m.commit.Status.Untracked, gitcommit.Change{Path: fmt.Sprintf("file-%03d.txt", i)})
@@ -187,7 +190,7 @@ func TestCommitPanelFitsAndKeepsSelectedFileVisible(t *testing.T) {
 }
 
 func TestCommitEditorResizesWithoutLosingDraft(t *testing.T) {
-	m, _ := commitTUIModel(t)
+	m := commitTUIModelAt(t.TempDir())
 	editor := textarea.New()
 	draft := "Keep my subject\n\nAnd my edited body."
 	editor.SetValue(draft)
@@ -208,7 +211,7 @@ func TestCommitEditorResizesWithoutLosingDraft(t *testing.T) {
 }
 
 func TestCommitProgressMatchesPhase(t *testing.T) {
-	m, _ := commitTUIModel(t)
+	m := commitTUIModelAt(t.TempDir())
 	m.width, m.height = 80, 24
 	m.commit = &CommitState{Phase: CommitDrafting}
 	panel := ansi.Strip(m.renderCommit())
@@ -218,7 +221,7 @@ func TestCommitProgressMatchesPhase(t *testing.T) {
 }
 
 func TestCommitPanelFitsTinyTerminalsInEveryPhase(t *testing.T) {
-	m, _ := commitTUIModel(t)
+	m := commitTUIModelAt(t.TempDir())
 	phases := []CommitPhase{CommitLoading, CommitChoosing, CommitPlanning, CommitReviewing, CommitStaging, CommitDrafting, CommitEditing, CommitCommitting, CommitError}
 	for _, phase := range phases {
 		for _, size := range [][2]int{{80, 12}, {40, 12}, {20, 10}, {10, 6}, {5, 4}, {2, 2}, {1, 1}} {
@@ -240,7 +243,7 @@ func TestCommitPanelFitsTinyTerminalsInEveryPhase(t *testing.T) {
 }
 
 func TestCommitPanelLongErrorIsCapped(t *testing.T) {
-	m, _ := commitTUIModel(t)
+	m := commitTUIModelAt(t.TempDir())
 	m.width, m.height = 80, 32
 	m.commit = &CommitState{Phase: CommitError, NeedsReview: true, Error: strings.Repeat("detail ", 100), Agent: "commit-message", AgentSource: "builtin"}
 	panel := ansi.Strip(m.renderCommit())
@@ -261,7 +264,7 @@ func TestCommitPanelLongErrorIsCapped(t *testing.T) {
 }
 
 func TestCommitErrorManualMessageCopy(t *testing.T) {
-	m, _ := commitTUIModel(t)
+	m := commitTUIModelAt(t.TempDir())
 	m.width, m.height = 80, 24
 	m.commit = &CommitState{Phase: CommitError}
 	panel := ansi.Strip(m.renderCommit())
@@ -276,7 +279,7 @@ func TestCommitErrorManualMessageCopy(t *testing.T) {
 }
 
 func TestCommitMouseDoesNotReachConversation(t *testing.T) {
-	m, _ := commitTUIModel(t)
+	m := commitTUIModelAt(t.TempDir())
 	m.width, m.height = 80, 24
 	m.commit = &CommitState{Phase: CommitChoosing}
 	m.setTextareaValue("untouched composer")
@@ -294,36 +297,38 @@ func TestCommitMouseDoesNotReachConversation(t *testing.T) {
 }
 
 func TestCommitEditorBlinkRouting(t *testing.T) {
-	m, _ := commitTUIModel(t)
-	_, _ = m.ExecuteCommand("/commit")
-	if !m.commit.Message.VirtualCursor() {
-		t.Fatal("commit editor requires a virtual cursor")
-	}
-	// Use the actual phase transition's command: a generic textarea.Blink command
-	// would initialize the background composer rather than the commit editor.
-	_, cmd := m.updateCommit(commitDraftMsg{message: "My subject"})
-	if cmd == nil {
-		t.Fatal("editor focus did not schedule blinking")
-	}
-	msg := cmd()
-	if _, ok := msg.(cursor.BlinkMsg); !ok {
-		t.Fatalf("unexpected blink command message %T", msg)
-	}
-	before := m.commit.Message.View()
-	_, next := m.Update(msg)
-	if next == nil || m.commit.Message.View() == before {
-		t.Fatal("editor did not handle its blink tick")
-	}
-	m.commit.Phase = CommitChoosing
-	before = m.commit.Message.View()
-	_, next = m.Update(cursor.BlinkMsg{})
-	if next != nil || m.commit.Message.View() != before {
-		t.Fatal("non-editing phase handled editor blink")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		m := commitTUIModelAt(t.TempDir())
+		_, _ = m.ExecuteCommand("/commit")
+		if !m.commit.Message.VirtualCursor() {
+			t.Fatal("commit editor requires a virtual cursor")
+		}
+		// Use the actual phase transition's command: a generic textarea.Blink command
+		// would initialize the background composer rather than the commit editor.
+		_, cmd := m.updateCommit(commitDraftMsg{message: "My subject"})
+		if cmd == nil {
+			t.Fatal("editor focus did not schedule blinking")
+		}
+		msg := cmd()
+		if _, ok := msg.(cursor.BlinkMsg); !ok {
+			t.Fatalf("unexpected blink command message %T", msg)
+		}
+		before := m.commit.Message.View()
+		_, next := m.Update(msg)
+		if next == nil || m.commit.Message.View() == before {
+			t.Fatal("editor did not handle its blink tick")
+		}
+		m.commit.Phase = CommitChoosing
+		before = m.commit.Message.View()
+		_, next = m.Update(cursor.BlinkMsg{})
+		if next != nil || m.commit.Message.View() != before {
+			t.Fatal("non-editing phase handled editor blink")
+		}
+	})
 }
 
 func TestCommitPanelInlineKeepsComposer(t *testing.T) {
-	m, _ := commitTUIModel(t)
+	m := commitTUIModelAt(t.TempDir())
 	m.altScreen = false
 	m.width, m.height = 100, 32
 	m.commit = &CommitState{Phase: CommitChoosing}
@@ -353,42 +358,44 @@ func TestCommitSkipsChoiceUnlessStagingScopesDiffer(t *testing.T) {
 		{"staged and untracked", true, false, true, CommitChoosing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			m, dir := commitTUIModel(t)
-			if tc.staged {
-				if err := os.WriteFile(filepath.Join(dir, "base.txt"), []byte("staged\n"), 0644); err != nil {
-					t.Fatal(err)
+			synctest.Test(t, func(t *testing.T) {
+				m, dir := commitTUIModel(t)
+				if tc.staged {
+					if err := os.WriteFile(filepath.Join(dir, "base.txt"), []byte("staged\n"), 0644); err != nil {
+						t.Fatal(err)
+					}
+					commitTUIGit(t, dir, "add", "base.txt")
 				}
-				commitTUIGit(t, dir, "add", "base.txt")
-			}
-			if tc.unstaged {
-				if err := os.WriteFile(filepath.Join(dir, "base.txt"), []byte("unstaged\n"), 0644); err != nil {
-					t.Fatal(err)
+				if tc.unstaged {
+					if err := os.WriteFile(filepath.Join(dir, "base.txt"), []byte("unstaged\n"), 0644); err != nil {
+						t.Fatal(err)
+					}
 				}
-			}
-			if tc.untracked {
-				if err := os.WriteFile(filepath.Join(dir, "new.txt"), []byte("new\n"), 0644); err != nil {
-					t.Fatal(err)
+				if tc.untracked {
+					if err := os.WriteFile(filepath.Join(dir, "new.txt"), []byte("new\n"), 0644); err != nil {
+						t.Fatal(err)
+					}
 				}
-			}
-			before := commitTUICaptureGit(t, dir, "diff", "--cached")
-			_, cmd := m.ExecuteCommand("/commit")
-			m = applyCommitCmd(t, m, cmd)
-			if m.commit == nil || m.commit.Phase != tc.want {
-				t.Fatalf("expected %s, got %+v", tc.want, m.commit)
-			}
-			if tc.staged {
-				if after := commitTUICaptureGit(t, dir, "diff", "--cached"); after != before {
-					t.Fatal("existing index changed before an explicit choice")
+				before := commitTUICaptureGit(t, dir, "diff", "--cached")
+				_, cmd := m.ExecuteCommand("/commit")
+				m = applyCommitCmd(t, m, cmd)
+				if m.commit == nil || m.commit.Phase != tc.want {
+					t.Fatalf("expected %s, got %+v", tc.want, m.commit)
 				}
-			} else if staged := commitTUICaptureGit(t, dir, "diff", "--cached", "--name-only"); staged == "" {
-				t.Fatal("unstaged-only changes were not staged automatically")
-			}
+				if tc.staged {
+					if after := commitTUICaptureGit(t, dir, "diff", "--cached"); after != before {
+						t.Fatal("existing index changed before an explicit choice")
+					}
+				} else if staged := commitTUICaptureGit(t, dir, "diff", "--cached", "--name-only"); staged == "" {
+					t.Fatal("unstaged-only changes were not staged automatically")
+				}
+			})
 		})
 	}
 }
 
 func TestCommitGeneratedDraftOpensAtSubjectWithoutDoubleWrapping(t *testing.T) {
-	m, _ := commitTUIModel(t)
+	m := commitTUIModelAt(t.TempDir())
 	m.width, m.height = 120, 40
 	_, _ = m.ExecuteCommand("/commit")
 	lines := []string{

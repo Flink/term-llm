@@ -192,7 +192,7 @@ func runChatGPTCredentialsLockHelper(t *testing.T) {
 			} else if !os.IsNotExist(err) {
 				return err
 			}
-			time.Sleep(10 * time.Millisecond)
+			time.Sleep(time.Millisecond)
 		}
 		return os.ErrDeadlineExceeded
 	})
@@ -210,7 +210,7 @@ func waitForTestFile(t *testing.T, path string) {
 		} else if !os.IsNotExist(err) {
 			t.Fatalf("stat %s: %v", path, err)
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for %s", path)
 }

@@ -23,7 +23,7 @@ func TestAskStopsWhenUserMessageIsNotPersisted(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", home)
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	t.Chdir(t.TempDir())
-	path := filepath.Join(t.TempDir(), "sessions.db")
+	path := seedAskSessionDB(t, filepath.Join(t.TempDir(), "sessions.db"))
 	configDir := filepath.Join(home, "term-llm")
 	if err := os.MkdirAll(configDir, 0700); err != nil {
 		t.Fatal(err)

@@ -139,10 +139,14 @@ func TestAgentWakeDoesNotRecreateDeletedParentSession(t *testing.T) {
 }
 
 func TestAgentWakeAcknowledgmentSurvivesHostWaiterExit(t *testing.T) {
-	provider := mockprovider.NewMockProvider("debug").
-		AddTurn(mockprovider.MockTurn{Text: "handled child result", Delay: 250 * time.Millisecond}).
+	mock := mockprovider.NewMockProvider("debug").
+		AddTextResponse("handled child result").
 		AddTextResponse("handled the SAME child result again")
-	srv, store, _ := newAgentWakeFixture(t, provider)
+	provider := newGatedFirstTurnProvider(mock)
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(provider.release) }) }
+	t.Cleanup(unblock)
+	srv, store, _ := newAgentWakeFixtureWithProvider(t, provider)
 	srv.shutdownCh = make(chan struct{})
 	srv.responseLifecycleOnce.Do(func() {})
 	t.Cleanup(func() {
@@ -152,11 +156,16 @@ func TestAgentWakeAcknowledgmentSurvivesHostWaiterExit(t *testing.T) {
 	})
 	putWakeRun(t, store, "completed")
 	srv.wakeAgentParent("wake-parent")
-	waitForServeCondition(t, 2*time.Second, func() bool { return srv.responseRuns.activeRunID("wake-parent") != "" }, "wake turn running")
+	select {
+	case <-provider.entered:
+	case <-time.After(3 * time.Second):
+		t.Fatal("wake turn did not reach provider")
+	}
 	close(srv.shutdownCh) // handoff begins; admitting goroutine stops waiting
 	srv.agentWakeWG.Wait()
+	unblock()
 	waitForServeCondition(t, 3*time.Second, func() bool {
-		return provider.CurrentTurn() >= 1 && srv.responseRuns.activeRunID("wake-parent") == ""
+		return mock.CurrentTurn() >= 1 && srv.responseRuns.activeRunID("wake-parent") == ""
 	}, "first wake turn finished")
 	row, _ := store.GetAgentRun(context.Background(), "wake-child")
 	t.Logf("after first wake turn completed: notified_at set=%v", !row.NotifiedAt.IsZero())
@@ -165,8 +174,8 @@ func TestAgentWakeAcknowledgmentSurvivesHostWaiterExit(t *testing.T) {
 	srv.reconcileAgentWakes(context.Background())
 	srv.agentWakeWG.Wait()
 	waitForServeCondition(t, 3*time.Second, func() bool { return srv.responseRuns.activeRunID("wake-parent") == "" }, "settle")
-	t.Logf("provider turns=%d", provider.CurrentTurn())
-	if provider.CurrentTurn() == 2 {
+	t.Logf("provider turns=%d", mock.CurrentTurn())
+	if mock.CurrentTurn() == 2 {
 		t.Errorf("REPRO R7: the same completion event was delivered to the parent loop twice")
 	}
 }

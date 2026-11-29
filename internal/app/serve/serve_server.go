@@ -82,6 +82,7 @@ type serveServer struct {
 	agentWakeActive          map[string]bool
 	agentWakeSignals         map[string]uint64
 	agentWakeWG              sync.WaitGroup
+	agentWakeRetryDelays     []time.Duration // test seam; nil → production retry backoff schedule
 	responseRunsOnce         sync.Once
 	responseRuns             *responseRunManager
 	agentOwner               *runtime.AgentHostOwner

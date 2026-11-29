@@ -2386,14 +2386,7 @@ func (w *blockingResponseWriter) Flush() {}
 
 func waitForResponseRunCondition(t *testing.T, timeout time.Duration, fn func() bool, message string) {
 	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if fn() {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal(message)
+	waitForServeCondition(t, timeout, fn, message)
 }
 
 func TestStreamResponseRunEventsWritesTerminalErrorWhenSubscriberOverflows(t *testing.T) {

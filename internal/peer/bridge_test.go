@@ -47,6 +47,11 @@ func loopbackSettings() *webrtc.SettingEngine {
 	se.SetIncludeLoopbackCandidate(true)
 	se.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4})
 	se.SetInterfaceFilter(func(name string) bool { return name == "lo" || name == "lo0" })
+	se.SetHostAcceptanceMinWait(time.Millisecond)
+	se.SetSrflxAcceptanceMinWait(time.Millisecond)
+	se.SetPrflxAcceptanceMinWait(time.Millisecond)
+	se.SetRelayAcceptanceMinWait(time.Millisecond)
+	se.SetDTLSRetransmissionInterval(10 * time.Millisecond)
 	return se
 }
 
@@ -181,6 +186,7 @@ func (p *pair) collect(t *testing.T, id string) (start *Frame, body []byte, end 
 }
 
 func TestBridgeStreamsSSEWithSanitisedRequest(t *testing.T) {
+	t.Parallel()
 	release := make(chan struct{})
 	var seen atomic.Pointer[http.Request]
 	var seenBody atomic.Value
@@ -240,6 +246,7 @@ func TestBridgeStreamsSSEWithSanitisedRequest(t *testing.T) {
 }
 
 func TestBridgeCancellationReachesHandler(t *testing.T) {
+	t.Parallel()
 	cancelled := make(chan struct{}, 2)
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -284,6 +291,7 @@ func waitSignal(t *testing.T, ch <-chan struct{}) {
 }
 
 func TestBridgeSessionGateAndRouteAuthorization(t *testing.T) {
+	t.Parallel()
 	var authenticated atomic.Bool
 	var calls atomic.Int32
 	var authorizedPaths []string
@@ -341,6 +349,7 @@ func TestBridgeSessionGateAndRouteAuthorization(t *testing.T) {
 }
 
 func TestBridgeRejectsUnsafeRequests(t *testing.T) {
+	t.Parallel()
 	var calls atomic.Int32
 	handler := http.HandlerFunc(func(http.ResponseWriter, *http.Request) { calls.Add(1) })
 	p := newPair(t, pairConfig{
@@ -394,6 +403,7 @@ func TestBridgeRejectsUnsafeRequests(t *testing.T) {
 }
 
 func TestBridgeConcurrencyLimitAndPanic(t *testing.T) {
+	t.Parallel()
 	block := make(chan struct{})
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -441,6 +451,7 @@ func waitStart(t *testing.T, p *pair, id string) {
 }
 
 func TestBridgeLargeBodyUnderBackpressure(t *testing.T) {
+	t.Parallel()
 	payload := bytes.Repeat([]byte("0123456789abcdef"), 1<<19) // 8 MiB
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(payload)
@@ -464,6 +475,7 @@ func TestBridgeLargeBodyUnderBackpressure(t *testing.T) {
 }
 
 func TestServerRejectsUnreliableChannel(t *testing.T) {
+	t.Parallel()
 	ordered := false
 	p := newPair(t, pairConfig{
 		handler:  http.NotFoundHandler(),

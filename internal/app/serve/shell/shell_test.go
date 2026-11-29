@@ -14,6 +14,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/term-llm/term-llm/internal/testutil/processinfo"
 )
 
 func TestServeShellReplayResetAndExit(t *testing.T) {
@@ -135,10 +137,19 @@ func TestServeShellProcessDrainsHighVolumeOutputBeforeExit(t *testing.T) {
 
 	var outputMu sync.Mutex
 	var output bytes.Buffer
+	callbackStarted, releaseOutput := make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	seenBytes := 0
 	process, err := startProcess(dir, 80, 24, func(data []byte) {
-		// Simulate a temporarily busy consumer so output can still be queued in
-		// the PTY when the producer exits.
-		time.Sleep(125 * time.Millisecond)
+		// Keep the final callback outstanding while the producer exits. Drain
+		// completion must join output delivery, not merely wait for reader EOF.
+		// Earlier callbacks stay unblocked so even tiny PTY reads cannot fill
+		// the bounded queue and prevent the producer from reaching exit.
+		seenBytes += len(data)
+		if seenBytes >= len(payload) {
+			close(callbackStarted)
+			<-releaseOutput
+		}
 		outputMu.Lock()
 		_, _ = output.Write(data)
 		outputMu.Unlock()
@@ -146,7 +157,31 @@ func TestServeShellProcessDrainsHighVolumeOutputBeforeExit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(process.Close)
+	t.Cleanup(func() {
+		releaseOnce.Do(func() { close(releaseOutput) })
+		process.Close()
+	})
+	select {
+	case <-callbackStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("output consumer did not start")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for !processinfo.ProcessHasExited(process.(*unixProcess).cmd.Process.Pid) {
+		if time.Now().After(deadline) {
+			t.Fatal("producer did not exit while output consumer was blocked")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	// Done must not be published while the final output callback is blocked,
+	// even though the OS process has exited. The short observation window is
+	// a negative assertion, not synchronization for making the producer exit.
+	select {
+	case exit := <-process.Done():
+		t.Fatalf("process exit published before output delivery: %+v", exit)
+	case <-time.After(20 * time.Millisecond):
+	}
+	releaseOnce.Do(func() { close(releaseOutput) })
 	select {
 	case exit := <-process.Done():
 		if exit.Code != 0 {

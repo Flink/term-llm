@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/charmbracelet/x/ansi"
@@ -60,52 +61,54 @@ func TestProgressDoesNotWrapOrInjectControlSequences(t *testing.T) {
 // Run the actual event loop with fake terminal writers. The target is held until
 // a one-second redraw arrives, proving progress is emitted before completion.
 func TestRestartTerminalUpdatesWhileWaiting(t *testing.T) {
-	original := progressTerminal
-	progressTerminal = func(io.Writer) (int, int, bool) { return 120, 40, true }
-	defer func() { progressTerminal = original }()
-	frames := &progressTestWriter{updates: make(chan string, 32)}
-	release := make(chan struct{})
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	list := func() ([]process.Record, error) {
-		return []process.Record{{PID: 10, Mode: "serve web"}, {PID: 30, Mode: "chat"}}, nil
-	}
-	restart := func(ctx context.Context, r process.Record, wait bool, progress func(string)) (process.Record, error) {
-		if progress == nil || !wait {
-			return r, errors.New("expected progress and readiness wait")
+	synctest.Test(t, func(t *testing.T) {
+		original := progressTerminal
+		progressTerminal = func(io.Writer) (int, int, bool) { return 120, 40, true }
+		defer func() { progressTerminal = original }()
+		frames := &progressTestWriter{updates: make(chan string, 32)}
+		release := make(chan struct{})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		list := func() ([]process.Record, error) {
+			return []process.Record{{PID: 10, Mode: "serve web"}, {PID: 30, Mode: "chat"}}, nil
 		}
-		progress("draining")
-		if r.PID == 30 {
-			return r, nil
+		restart := func(ctx context.Context, r process.Record, wait bool, progress func(string)) (process.Record, error) {
+			if progress == nil || !wait {
+				return r, errors.New("expected progress and readiness wait")
+			}
+			progress("draining")
+			if r.PID == 30 {
+				return r, nil
+			}
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return r, ctx.Err()
+			}
+			return r, errors.New("reload drain: context deadline exceeded")
 		}
-		select {
-		case <-release:
-		case <-ctx.Done():
-			return r, ctx.Err()
+		done := make(chan error, 1)
+		go func() {
+			done <- Restart(ctx, RestartOptions{Out: io.Discard, Err: frames, All: true, Self: 99, List: list, Restart: restart})
+		}()
+		deadline := time.NewTimer(5 * time.Second)
+		defer deadline.Stop()
+		found := false
+		for !found {
+			select {
+			case frame := <-frames.updates:
+				found = strings.Contains(frame, "1s elapsed") && strings.Contains(frame, "1/2 finished") && strings.Contains(frame, "Waiting for running tasks")
+			case <-deadline.C:
+				cancel()
+				<-done
+				t.Fatal("no elapsed progress while a target remained outstanding")
+			}
 		}
-		return r, errors.New("reload drain: context deadline exceeded")
-	}
-	done := make(chan error, 1)
-	go func() {
-		done <- Restart(ctx, RestartOptions{Out: io.Discard, Err: frames, All: true, Self: 99, List: list, Restart: restart})
-	}()
-	deadline := time.NewTimer(5 * time.Second)
-	defer deadline.Stop()
-	found := false
-	for !found {
-		select {
-		case frame := <-frames.updates:
-			found = strings.Contains(frame, "1s elapsed") && strings.Contains(frame, "1/2 finished") && strings.Contains(frame, "Waiting for running tasks")
-		case <-deadline.C:
-			cancel()
-			<-done
-			t.Fatal("no elapsed progress while a target remained outstanding")
+		close(release)
+		if err := <-done; err == nil || !strings.Contains(err.Error(), "PID 10") {
+			t.Fatal("failure not propagated:", err)
 		}
-	}
-	close(release)
-	if err := <-done; err == nil || !strings.Contains(err.Error(), "PID 10") {
-		t.Fatal("failure not propagated:", err)
-	}
+	})
 }
 
 type progressTestWriter struct{ updates chan string }

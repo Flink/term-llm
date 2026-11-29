@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/term-llm/term-llm/internal/agyproxy"
 	"github.com/term-llm/term-llm/internal/config"
@@ -24,6 +25,47 @@ import (
 	"github.com/term-llm/term-llm/internal/testutil/fakecli"
 )
 
+var fastPython struct {
+	once sync.Once
+	path string
+}
+
+// fastPythonScript resolves a real python3 binary directly before falling back
+// to fakecli.PythonScript, avoiding multi-second version-manager shim startup
+// (e.g. mise/pyenv/asdf) under isolated empty HOME directories.
+func fastPythonScript(t testing.TB, script string) string {
+	t.Helper()
+	const envShebang = "#!/usr/bin/env python3"
+	if !strings.HasPrefix(script, envShebang) {
+		t.Fatalf("fake CLI script does not start with %q", envShebang)
+	}
+	fastPython.once.Do(func() {
+		for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+			if dir == "" || strings.Contains(dir, string(filepath.Separator)+"shims") || strings.HasSuffix(dir, string(filepath.Separator)+"shims") {
+				continue
+			}
+			candidate := filepath.Join(dir, "python3")
+			info, err := os.Stat(candidate)
+			if err != nil || info.IsDir() || info.Mode()&0o111 == 0 {
+				continue
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			out, err := exec.CommandContext(ctx, candidate, "-c", "import sys; print(sys.executable)").Output()
+			cancel()
+			if err == nil {
+				if resolved := strings.TrimSpace(string(out)); resolved != "" {
+					fastPython.path = resolved
+					return
+				}
+			}
+		}
+	})
+	if fastPython.path != "" {
+		return "#!" + fastPython.path + strings.TrimPrefix(script, envShebang)
+	}
+	return fakecli.PythonScript(t, script)
+}
+
 // The subprocess uses the production authenticated CONNECT/TLS filtering proxy.
 // That proxy pins its upstream to Cloud Code:443, so reject outbound DNS rather
 // than contact Google. Filtering/evidence occurs before upstream forwarding; the
@@ -32,11 +74,12 @@ import (
 const agyLifecycleOfflineError = "agy-lifecycle-offline-upstream"
 
 const agyLifecycleCLI = `#!/usr/bin/env python3
-import base64, http.client, json, os, pathlib, shlex, ssl, sys, urllib.parse, urllib.request
+import sys
 args = sys.argv[1:]
 if args == ["--version"]:
     print("1.5.6")
     sys.exit(0)
+import base64, http.client, json, os, pathlib, shlex, ssl, urllib.parse, urllib.request
 assert "--print" not in args, args
 assert args[args.index("--input-format")+1] == "stream-json", args
 lines = sys.stdin.read().splitlines()
@@ -147,7 +190,7 @@ func newAgyLifecycleFixture(t *testing.T) *agyLifecycleFixture {
 	if err := os.WriteFile(filepath.Join(tokenDir, "antigravity-oauth-token"), []byte("offline-test-only"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(f.dir, "agy"), []byte(fakecli.PythonScript(t, agyLifecycleCLI)), 0755); err != nil {
+	if err := os.WriteFile(filepath.Join(f.dir, "agy"), []byte(fastPythonScript(t, agyLifecycleCLI)), 0755); err != nil {
 		t.Fatal(err)
 	}
 	oldResolver := net.DefaultResolver

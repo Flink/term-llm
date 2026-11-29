@@ -25,7 +25,8 @@ func TestJobsExecutorParentSelectionAndPolicyPersistence(t *testing.T) {
 	parent := runpkg.ParentModel{Provider: "debug", Model: "allowed"}
 	executor := appserve.NewServeJobsExecutor(cfg, resolvedApprovalMode{Mode: tools.ModePrompt}, appruntime.SessionStoreOverrides{}, appmemory.Paths{}, serveRuntimeFixtureOptions(), false)
 	id := session.NewID()
-	request := appserve.JobsV2LLMConfig{Instructions: "hello", Cwd: t.TempDir(), ParentModel: &parent, ModelPolicy: &policy, SessionID: id}
+	// Keep the real debug provider/model selection, but not its full demo response.
+	request := appserve.JobsV2LLMConfig{Instructions: "markdown*30,markdown*10", Cwd: t.TempDir(), ParentModel: &parent, ModelPolicy: &policy, SessionID: id}
 	if _, err := executor(context.Background(), request, nil); err != nil {
 		t.Fatalf("parent selection was overridden by serve flag: %v", err)
 	}

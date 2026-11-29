@@ -219,17 +219,10 @@ func TestServeCompactionAutomaticCompletionCapturesRevision(t *testing.T) {
 	// The terminal activity is published by the completion path, which may run
 	// just after the event callback. Poll for the committed anchor instead of
 	// requiring the callback to observe it synchronously.
-	deadline := time.Now().Add(2 * time.Second)
-	for {
+	waitForServeCondition(t, 2*time.Second, func() bool {
 		got := rt.activitySnapshot()
-		if atCompletion > 0 && got.Status == "completed" && got.TranscriptRev == atCompletion {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("automatic terminal anchor=%+v at completion=%d", got, atCompletion)
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+		return atCompletion > 0 && got.Status == "completed" && got.TranscriptRev == atCompletion
+	}, "timed out waiting for automatic terminal compaction anchor")
 }
 
 func TestServeCompactionWorkerRecoversProviderPanic(t *testing.T) {

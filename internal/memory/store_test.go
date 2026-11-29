@@ -368,7 +368,7 @@ func TestUpdateFragmentNoOpWhenContentUnchanged(t *testing.T) {
 	store := newTestStore(t)
 	defer store.Close()
 
-	frag := &Fragment{Agent: "jarvis", Path: "notes/unchanged", Content: "original content"}
+	frag := &Fragment{Agent: "jarvis", Path: "notes/unchanged", UpdatedAt: time.Now().Add(-time.Hour), Content: "original content"}
 	if err := store.CreateFragment(ctx, frag); err != nil {
 		t.Fatalf("CreateFragment() error = %v", err)
 	}
@@ -377,9 +377,6 @@ func TestUpdateFragmentNoOpWhenContentUnchanged(t *testing.T) {
 	if err != nil || before == nil {
 		t.Fatalf("GetFragment() before: err=%v frag=%v", err, before)
 	}
-
-	// Small sleep so any timestamp change would be visible.
-	time.Sleep(5 * time.Millisecond)
 
 	// Update with identical content — should be a no-op.
 	updated, err := store.UpdateFragment(ctx, frag.Agent, frag.Path, frag.Content)
@@ -404,7 +401,7 @@ func TestUpdateFragmentBumpsUpdatedAtOnRealChange(t *testing.T) {
 	store := newTestStore(t)
 	defer store.Close()
 
-	frag := &Fragment{Agent: "jarvis", Path: "notes/changing", Content: "version one"}
+	frag := &Fragment{Agent: "jarvis", Path: "notes/changing", UpdatedAt: time.Now().Add(-time.Hour), Content: "version one"}
 	if err := store.CreateFragment(ctx, frag); err != nil {
 		t.Fatalf("CreateFragment() error = %v", err)
 	}
@@ -413,8 +410,6 @@ func TestUpdateFragmentBumpsUpdatedAtOnRealChange(t *testing.T) {
 	if err != nil || before == nil {
 		t.Fatalf("GetFragment() before: err=%v frag=%v", err, before)
 	}
-
-	time.Sleep(5 * time.Millisecond)
 
 	updated, err := store.UpdateFragment(ctx, frag.Agent, frag.Path, "version two")
 	if err != nil {
@@ -1748,8 +1743,7 @@ func seedListFragmentPathBenchmark(b *testing.B, store *Store, count int) {
 
 func newTestStore(t testing.TB) *Store {
 	t.Helper()
-	dbPath := filepath.Join(t.TempDir(), "memory.db")
-	store, err := NewStore(Config{Path: dbPath})
+	store, err := NewStore(Config{Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("NewStore() error = %v", err)
 	}

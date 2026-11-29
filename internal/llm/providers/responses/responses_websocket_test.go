@@ -661,7 +661,9 @@ func TestResponsesClientWebSocketServerPingsDoNotMaskApplicationIdleTimeout(t *t
 			pongs <- struct{}{}
 			return nil
 		})
+		readDone := make(chan struct{})
 		go func() {
+			defer close(readDone)
 			for {
 				if _, _, err := conn.ReadMessage(); err != nil {
 					return
@@ -669,12 +671,18 @@ func TestResponsesClientWebSocketServerPingsDoNotMaskApplicationIdleTimeout(t *t
 			}
 		}()
 		for i := 0; i < pingCount; i++ {
-			time.Sleep(pingInterval)
+			select {
+			case <-readDone:
+				return
+			case <-time.After(pingInterval):
+			}
 			if err := conn.WriteControl(websocket.PingMessage, []byte("heartbeat"), time.Now().Add(time.Second)); err != nil {
 				return
 			}
 			select {
 			case <-pongs:
+			case <-readDone:
+				return
 			case <-time.After(time.Second):
 				return
 			}
@@ -2271,7 +2279,7 @@ func TestResponsesClientWebSocketContextCancel(t *testing.T) {
 		}
 		defer conn.Close()
 		_, _, _ = conn.ReadMessage()
-		time.Sleep(time.Second)
+		_, _, _ = conn.ReadMessage()
 	}))
 	defer server.Close()
 

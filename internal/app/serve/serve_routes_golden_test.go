@@ -20,6 +20,7 @@ import (
 
 	apphub "github.com/term-llm/term-llm/internal/app/serve/hub"
 	"github.com/term-llm/term-llm/internal/hub"
+	"github.com/term-llm/term-llm/internal/passkeyauth"
 )
 
 // TestServeRoutesGolden snapshots the actual ServeMux registrations, including
@@ -243,8 +244,34 @@ type hubAuthVariant struct {
 	options, session, cookie, navigate bool
 }
 
+type hubAuthProbeEnv struct {
+	baseDir  string
+	authDir  string
+	endpoint passkeyauth.Endpoint
+	seq      int
+}
+
+func newHubAuthProbeEnv(t *testing.T) *hubAuthProbeEnv {
+	t.Helper()
+	baseDir := t.TempDir()
+	authDir := filepath.Join(baseDir, "auth")
+	if err := os.Mkdir(authDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	endpoint, err := passkeyauth.ParseEndpoint(passkeyauth.EndpointOptions{
+		PublicURL:        "http://localhost:8090/hub/",
+		BasePath:         "/hub",
+		BasePathExplicit: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &hubAuthProbeEnv{baseDir: baseDir, authDir: authDir, endpoint: endpoint}
+}
+
 func hubAuthMatrix(t *testing.T) map[string]string {
 	t.Helper()
+	env := newHubAuthProbeEnv(t)
 	labels := make(map[string]string)
 	var golden strings.Builder
 	golden.WriteString("# gate=true means only that the outer middleware reached a sentinel, NOT handler authentication.\n# body records error text, JSON top-level keys, shell page, or asset content type; random session/ceremony data is omitted.\n")
@@ -276,7 +303,7 @@ func hubAuthMatrix(t *testing.T) map[string]string {
 			fmt.Fprintf(&golden, "%s %s %s [%s %s]\n", mode, request.method, request.path, request.group, request.pattern)
 			var admitted []string
 			for _, variant := range columns {
-				gate, result := probeHubAuth(t, mode, request, variant, false)
+				gate, result := probeHubAuth(t, env, mode, request, variant, false)
 				fmt.Fprintf(&golden, "  %s gate=%t %s\n", variant.name, gate, result)
 				if gate {
 					admitted = append(admitted, variant.name)
@@ -294,7 +321,7 @@ func hubAuthMatrix(t *testing.T) map[string]string {
 			}
 			fmt.Fprintf(&golden, "%s registration-disabled %s %s\n", mode, request.method, request.path)
 			for _, variant := range columns {
-				gate, result := probeHubAuth(t, mode, request, variant, true)
+				gate, result := probeHubAuth(t, env, mode, request, variant, true)
 				fmt.Fprintf(&golden, "  %s gate=%t %s\n", variant.name, gate, result)
 			}
 		}
@@ -308,7 +335,7 @@ func hubAuthMatrix(t *testing.T) map[string]string {
 			if variant.name == "query-token" {
 				request.path = "/?token=hub-secret&keep=1"
 			}
-			gate, result := probeHubAuth(t, mode, request, variant, false)
+			gate, result := probeHubAuth(t, env, mode, request, variant, false)
 			fmt.Fprintf(&golden, "%s browser %s gate=%t %s\n", mode, variant.name, gate, result)
 		}
 	}
@@ -316,24 +343,47 @@ func hubAuthMatrix(t *testing.T) map[string]string {
 	return labels
 }
 
-func probeHubAuth(t *testing.T, mode string, request hubAuthRequest, variant hubAuthVariant, disabled bool) (gate bool, result string) {
+func discardPasskeyWrite(string, []byte, os.FileMode) error { return nil }
+
+func probeHubAuth(t *testing.T, env *hubAuthProbeEnv, mode string, request hubAuthRequest, variant hubAuthVariant, disabled bool) (gate bool, result string) {
 	t.Helper()
+	env.seq++
+	id := env.seq
 	t.Run(mode+"/"+request.pattern+"/"+request.method+"/"+variant.name+fmt.Sprint(disabled), func(t *testing.T) {
-		dir := t.TempDir()
-		store := hub.NewStore(filepath.Join(dir, "nodes.json"))
+		store := hub.NewStore(filepath.Join(env.baseDir, fmt.Sprintf("nodes-%d.json", id)))
 		// Reverse nodes never initiate network probes. Missing proxy and
 		// delegation IDs likewise exercise routing without outbound requests.
 		s := newHubServer(hub.NewRegistry(fakeHubResolver{nodes: []hub.Node{{ID: "n1", Name: "Node", Token: "node-secret", Connection: "reverse"}}}, store), store)
 		s.requireAuth, s.authMode, s.token, s.registrationToken = true, "bearer", "hub-secret", "reg-secret"
 		s.basePath = "/hub"
-		s.nodeOrder = hub.NewNodeOrderStore(filepath.Join(dir, "order.json"))
-		s.delegations = hub.NewDelegationStore(filepath.Join(dir, "delegations.json"))
+		s.nodeOrder = hub.NewNodeOrderStore(filepath.Join(env.baseDir, fmt.Sprintf("order-%d.json", id)))
+		s.delegations = hub.NewDelegationStore(filepath.Join(env.baseDir, fmt.Sprintf("delegations-%d.json", id)))
 		if disabled {
 			s.registrationToken = ""
 		}
 		var session *http.Cookie
 		if mode == "passkey" {
-			configureTestPasskeyHub(t, s, "/hub")
+			pstore, err := passkeyauth.OpenStore(passkeyauth.StoreOptions{
+				Path:      filepath.Join(env.authDir, "auth.json"),
+				RPID:      env.endpoint.RPID,
+				UserName:  hubPasskeyUserName,
+				WriteFile: discardPasskeyWrite,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sessions := passkeyauth.NewSessions(nil, nil)
+			bootstrap, err := passkeyauth.NewGrants(passkeyauth.GrantBootstrap, []byte("abcdefghijklmnopqrst"), nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			recovery, _ := passkeyauth.NewGrants(passkeyauth.GrantRecovery, nil, nil, nil)
+			runtime, err := newHubPasskeyRuntime(env.endpoint, pstore, sessions, bootstrap, recovery, nil, hubPasskeyRPDisplayName)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.authMode = "passkey"
+			s.passkey = runtime
 			issued, err := s.passkey.sessions.Create("credential")
 			if err != nil {
 				t.Fatal(err)

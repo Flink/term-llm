@@ -23,7 +23,7 @@ func TestMCPManagementOnConnectedDevice(t *testing.T) {
 	broker := httptest.NewServer(b)
 	defer broker.Close()
 	lifetimes := make(chan context.Context, 1)
-	opts := linkeddevices.Options{DataDir: t.TempDir(), Target: "manage", StoreInstanceID: "store", Authenticated: true, BrokerURL: broker.URL, BasePath: "/mount", Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	opts := linkeddevices.Options{DataDir: t.TempDir(), Target: "manage", StoreInstanceID: "store", Authenticated: true, BrokerURL: broker.URL, BasePath: "/mount", Endpoint: linkedDevicesLoopbackEndpoint(), Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p, ok := linkeddevices.DeviceFromRequest(r)
 		if !ok {
 			t.Error("missing device principal")
@@ -48,7 +48,7 @@ func TestMCPManagementOnConnectedDevice(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	sas := make(chan string, 1)
-	device, err := testdevice.New(testdevice.Config{StatePath: t.TempDir() + "/device.json", OnSAS: func(code string) { sas <- code }})
+	device, err := testdevice.New(testdevice.Config{StatePath: t.TempDir() + "/device.json", Endpoint: linkedDevicesLoopbackEndpoint(), OnSAS: func(code string) { sas <- code }})
 	if err != nil {
 		t.Fatal(err)
 	}

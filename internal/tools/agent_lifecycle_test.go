@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/term-llm/term-llm/internal/llm/core"
@@ -279,25 +280,27 @@ func TestAgentLifecycleDetachQueueCancelResume(t *testing.T) {
 	}
 }
 func TestAgentLifecycleParentCancellationDoesNotKillChild(t *testing.T) {
-	runner := &lifecycleRunner{entered: make(chan string, 1), release: make(chan struct{})}
-	spawn := NewSpawnAgentTool(SpawnConfig{MaxParallel: 1, MaxDepth: 2, DefaultTimeout: 300}, 0)
-	spawn.SetRunner(runner)
-	parent, cancel := context.WithCancel(core.ContextWithSessionID(context.Background(), "parent"))
-	first := lifecycleResult(t, lifecycleCall(t, spawn, parent, `{"agent_name":"developer","prompt":"work","wait":0}`))
-	<-runner.entered
-	cancel()
-	wait := &agentControlTool{name: WaitAgentToolName, spawn: spawn}
-	snapshot := lifecycleCall(t, wait, core.ContextWithSessionID(context.Background(), "parent"), `{"agent_ids":["`+first.AgentID+`"],"max_wait":0}`)
-	if !strings.Contains(snapshot.Content, `"status":"running"`) {
-		t.Fatalf("cancelled parent killed child: %s", snapshot.Content)
-	}
-	if err := spawn.Shutdown(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	snapshot = lifecycleCall(t, wait, core.ContextWithSessionID(context.Background(), "parent"), `{"agent_ids":["`+first.AgentID+`"]}`)
-	if !strings.Contains(snapshot.Content, `"status":"interrupted"`) {
-		t.Fatalf("shutdown = %s", snapshot.Content)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		runner := &lifecycleRunner{entered: make(chan string, 1), release: make(chan struct{})}
+		spawn := NewSpawnAgentTool(SpawnConfig{MaxParallel: 1, MaxDepth: 2, DefaultTimeout: 300}, 0)
+		spawn.SetRunner(runner)
+		parent, cancel := context.WithCancel(core.ContextWithSessionID(context.Background(), "parent"))
+		first := lifecycleResult(t, lifecycleCall(t, spawn, parent, `{"agent_name":"developer","prompt":"work","wait":0}`))
+		<-runner.entered
+		cancel()
+		wait := &agentControlTool{name: WaitAgentToolName, spawn: spawn}
+		snapshot := lifecycleCall(t, wait, core.ContextWithSessionID(context.Background(), "parent"), `{"agent_ids":["`+first.AgentID+`"],"max_wait":0}`)
+		if !strings.Contains(snapshot.Content, `"status":"running"`) {
+			t.Fatalf("cancelled parent killed child: %s", snapshot.Content)
+		}
+		if err := spawn.Shutdown(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		snapshot = lifecycleCall(t, wait, core.ContextWithSessionID(context.Background(), "parent"), `{"agent_ids":["`+first.AgentID+`"]}`)
+		if !strings.Contains(snapshot.Content, `"status":"interrupted"`) {
+			t.Fatalf("shutdown = %s", snapshot.Content)
+		}
+	})
 }
 
 type resumedEventRunner struct {
@@ -357,43 +360,45 @@ func TestResumeEventsCountTurnsAndReachAttachedWaiter(t *testing.T) {
 }
 
 func TestReleaseCollectedDoesNotEvictReplacement(t *testing.T) {
-	m := newAgentManager(SpawnConfig{MaxParallel: 1})
-	// A persisted terminal entry is collected while a continuation with the
-	// same ID is admitted. Collection must not delete the replacement.
-	store, err := session.NewSQLiteStore(session.Config{Enabled: true, Path: filepath.Join(t.TempDir(), "runs.db")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer store.Close()
-	m.store = store
-	const id = "replacement-race"
-	old := &agentEntry{record: session.AgentRun{ID: id, Status: "completed", CollectedAt: time.Now()}, done: make(chan struct{}), manager: m}
-	close(old.done)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	newEntry := &agentEntry{record: session.AgentRun{ID: id, Status: "running"}, done: make(chan struct{}), cancel: cancel, manager: m}
-	go func() { <-ctx.Done(); close(newEntry.done) }()
-	m.mu.Lock()
-	m.agents[id] = old
-	processAgentEntries.Store(id, old)
-	finished := make(chan struct{})
-	go func() { m.releaseCollected(old); close(finished) }()
-	m.agents[id] = newEntry
-	processAgentEntries.Store(id, newEntry)
-	m.mu.Unlock()
-	<-finished
-	if m.agents[id] != newEntry {
-		t.Fatal("collected old entry deleted active replacement")
-	}
-	if current, ok := processAgentEntries.Load(id); !ok || current != newEntry {
-		t.Fatal("process-wide replacement evicted")
-	}
-	shutdown, done := context.WithTimeout(context.Background(), time.Second)
-	defer done()
-	if err := m.Shutdown(shutdown); err != nil {
-		t.Fatalf("replacement was not cancelled: %v", err)
-	}
-	processAgentEntries.CompareAndDelete(id, newEntry)
+	synctest.Test(t, func(t *testing.T) {
+		m := newAgentManager(SpawnConfig{MaxParallel: 1})
+		// A persisted terminal entry is collected while a continuation with the
+		// same ID is admitted. Collection must not delete the replacement.
+		store, err := session.NewSQLiteStore(session.Config{Enabled: true, Path: filepath.Join(t.TempDir(), "runs.db")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		m.store = store
+		const id = "replacement-race"
+		old := &agentEntry{record: session.AgentRun{ID: id, Status: "completed", CollectedAt: time.Now()}, done: make(chan struct{}), manager: m}
+		close(old.done)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		newEntry := &agentEntry{record: session.AgentRun{ID: id, Status: "running"}, done: make(chan struct{}), cancel: cancel, manager: m}
+		go func() { <-ctx.Done(); close(newEntry.done) }()
+		m.mu.Lock()
+		m.agents[id] = old
+		processAgentEntries.Store(id, old)
+		finished := make(chan struct{})
+		go func() { m.releaseCollected(old); close(finished) }()
+		m.agents[id] = newEntry
+		processAgentEntries.Store(id, newEntry)
+		m.mu.Unlock()
+		<-finished
+		if m.agents[id] != newEntry {
+			t.Fatal("collected old entry deleted active replacement")
+		}
+		if current, ok := processAgentEntries.Load(id); !ok || current != newEntry {
+			t.Fatal("process-wide replacement evicted")
+		}
+		shutdown, done := context.WithTimeout(context.Background(), time.Second)
+		defer done()
+		if err := m.Shutdown(shutdown); err != nil {
+			t.Fatalf("replacement was not cancelled: %v", err)
+		}
+		processAgentEntries.CompareAndDelete(id, newEntry)
+	})
 }
 
 func TestCollectedRunEvictsAfterDoneCloses(t *testing.T) {
@@ -433,24 +438,26 @@ func TestCollectedRunEvictsAfterDoneCloses(t *testing.T) {
 }
 
 func TestUserCancellationPropagatesToGrandchild(t *testing.T) {
-	runner := &lifecycleRunner{entered: make(chan string, 1), release: make(chan struct{})}
-	tool := NewSpawnAgentTool(SpawnConfig{MaxParallel: 1, MaxDepth: 2}, 0)
-	tool.SetRunner(runner)
-	ctx := core.ContextWithSessionID(context.Background(), "child")
-	spawned := lifecycleResult(t, lifecycleCall(t, tool, ctx, `{"agent_name":"developer","prompt":"grandchild","wait":0}`))
-	<-runner.entered
-	cancelledCtx, cancel := context.WithCancelCause(context.Background())
-	cancel(errAgentCancelled)
-	if !AgentCancelled(cancelledCtx) {
-		t.Fatal("user cancel cause lost")
-	}
-	if err := tool.CancelDescendants(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	result := lifecycleCall(t, &agentControlTool{name: WaitAgentToolName, spawn: tool}, ctx, `{"agent_ids":["`+spawned.AgentID+`"]}`)
-	if !strings.Contains(result.Content, `"status":"cancelled"`) {
-		t.Fatalf("grandchild status = %s", result.Content)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		runner := &lifecycleRunner{entered: make(chan string, 1), release: make(chan struct{})}
+		tool := NewSpawnAgentTool(SpawnConfig{MaxParallel: 1, MaxDepth: 2}, 0)
+		tool.SetRunner(runner)
+		ctx := core.ContextWithSessionID(context.Background(), "child")
+		spawned := lifecycleResult(t, lifecycleCall(t, tool, ctx, `{"agent_name":"developer","prompt":"grandchild","wait":0}`))
+		<-runner.entered
+		cancelledCtx, cancel := context.WithCancelCause(context.Background())
+		cancel(errAgentCancelled)
+		if !AgentCancelled(cancelledCtx) {
+			t.Fatal("user cancel cause lost")
+		}
+		if err := tool.CancelDescendants(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		result := lifecycleCall(t, &agentControlTool{name: WaitAgentToolName, spawn: tool}, ctx, `{"agent_ids":["`+spawned.AgentID+`"]}`)
+		if !strings.Contains(result.Content, `"status":"cancelled"`) {
+			t.Fatalf("grandchild status = %s", result.Content)
+		}
+	})
 }
 
 func TestCollectedAgentWithoutStoreRemainsReadable(t *testing.T) {

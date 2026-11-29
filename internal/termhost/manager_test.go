@@ -12,6 +12,7 @@ import (
 	"sort"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/term-llm/term-llm/internal/config"
@@ -257,72 +258,74 @@ func (a *fakeAdapter) Send(ctx context.Context, event lifecycle.Event) error {
 }
 
 func TestAdapterWorkerTimeoutNeverOverlapsSendAndKeepsOrder(t *testing.T) {
-	firstStarted := make(chan struct{})
-	firstTimedOut := make(chan struct{})
-	unblockFirst := make(chan struct{})
-	called := make(chan lifecycle.Event, 8)
-	var mu sync.Mutex
-	active, maxActive := 0, 0
-	var events []lifecycle.Event
-	adapter := &fakeAdapter{name: "ordered", send: func(ctx context.Context, event lifecycle.Event) error {
-		mu.Lock()
-		active++
-		if active > maxActive {
-			maxActive = active
+	synctest.Test(t, func(t *testing.T) {
+		firstStarted := make(chan struct{})
+		firstTimedOut := make(chan struct{})
+		unblockFirst := make(chan struct{})
+		called := make(chan lifecycle.Event, 8)
+		var mu sync.Mutex
+		active, maxActive := 0, 0
+		var events []lifecycle.Event
+		adapter := &fakeAdapter{name: "ordered", send: func(ctx context.Context, event lifecycle.Event) error {
+			mu.Lock()
+			active++
+			if active > maxActive {
+				maxActive = active
+			}
+			events = append(events, event)
+			first := len(events) == 1
+			mu.Unlock()
+			called <- event
+			if first {
+				close(firstStarted)
+				// Observe but deliberately do not return on cancellation. The worker
+				// must not start another Send until this call actually returns.
+				<-ctx.Done()
+				close(firstTimedOut)
+				<-unblockFirst
+			}
+			mu.Lock()
+			active--
+			mu.Unlock()
+			return nil
+		}}
+		worker := newAdapterWorker(adapter, 10*time.Millisecond, 50*time.Millisecond, nil)
+		first := lifecycle.NewEvent(lifecycle.KindState, 1, time.Now(), lifecycle.Metadata{}, lifecycle.Snapshot{State: lifecycle.Idle})
+		worker.enqueue(first)
+		<-firstStarted
+		<-called
+		for sequence := int64(2); sequence <= 100; sequence++ {
+			worker.enqueue(lifecycle.NewEvent(lifecycle.KindState, sequence, time.Now(), lifecycle.Metadata{}, lifecycle.Snapshot{
+				State: lifecycle.Working, Message: fmt.Sprintf("state-%d", sequence),
+			}))
 		}
-		events = append(events, event)
-		first := len(events) == 1
-		mu.Unlock()
-		called <- event
-		if first {
-			close(firstStarted)
-			// Observe but deliberately do not return on cancellation. The worker
-			// must not start another Send until this call actually returns.
-			<-ctx.Done()
-			close(firstTimedOut)
-			<-unblockFirst
+		<-firstTimedOut
+		select {
+		case event := <-called:
+			t.Fatalf("overlapping Send after timeout: %#v", event)
+		default:
 		}
+		close(unblockFirst)
+		latest := <-called
+		if latest.Sequence != 100 {
+			t.Fatalf("coalesced event sequence = %d, want 100", latest.Sequence)
+		}
+		release := lifecycle.NewEvent(lifecycle.KindRelease, 101, time.Now(), lifecycle.Metadata{}, lifecycle.Snapshot{})
+		worker.beginClose(release, true)
+		gotRelease := <-called
+		if gotRelease.Kind != lifecycle.KindRelease || gotRelease.Sequence != 101 {
+			t.Fatalf("release = %#v", gotRelease)
+		}
+		<-worker.done
 		mu.Lock()
-		active--
-		mu.Unlock()
-		return nil
-	}}
-	worker := newAdapterWorker(adapter, 10*time.Millisecond, 50*time.Millisecond, nil)
-	first := lifecycle.NewEvent(lifecycle.KindState, 1, time.Now(), lifecycle.Metadata{}, lifecycle.Snapshot{State: lifecycle.Idle})
-	worker.enqueue(first)
-	<-firstStarted
-	<-called
-	for sequence := int64(2); sequence <= 100; sequence++ {
-		worker.enqueue(lifecycle.NewEvent(lifecycle.KindState, sequence, time.Now(), lifecycle.Metadata{}, lifecycle.Snapshot{
-			State: lifecycle.Working, Message: fmt.Sprintf("state-%d", sequence),
-		}))
-	}
-	<-firstTimedOut
-	select {
-	case event := <-called:
-		t.Fatalf("overlapping Send after timeout: %#v", event)
-	default:
-	}
-	close(unblockFirst)
-	latest := <-called
-	if latest.Sequence != 100 {
-		t.Fatalf("coalesced event sequence = %d, want 100", latest.Sequence)
-	}
-	release := lifecycle.NewEvent(lifecycle.KindRelease, 101, time.Now(), lifecycle.Metadata{}, lifecycle.Snapshot{})
-	worker.beginClose(release, true)
-	gotRelease := <-called
-	if gotRelease.Kind != lifecycle.KindRelease || gotRelease.Sequence != 101 {
-		t.Fatalf("release = %#v", gotRelease)
-	}
-	<-worker.done
-	mu.Lock()
-	defer mu.Unlock()
-	if maxActive != 1 || active != 0 {
-		t.Fatalf("Send concurrency max=%d active=%d, want 1/0", maxActive, active)
-	}
-	if len(events) != 3 || events[0].Sequence != 1 || events[1].Sequence != 100 || events[2].Kind != lifecycle.KindRelease {
-		t.Fatalf("adapter order = %#v", events)
-	}
+		defer mu.Unlock()
+		if maxActive != 1 || active != 0 {
+			t.Fatalf("Send concurrency max=%d active=%d, want 1/0", maxActive, active)
+		}
+		if len(events) != 3 || events[0].Sequence != 1 || events[1].Sequence != 100 || events[2].Kind != lifecycle.KindRelease {
+			t.Fatalf("adapter order = %#v", events)
+		}
+	})
 }
 
 func TestLifecycleDebugReportsSafeRateLimitedErrorClasses(t *testing.T) {
@@ -463,22 +466,24 @@ func TestManagerDeduplicatesAndReleasesOnce(t *testing.T) {
 }
 
 func TestManagerCloseUsesOneAggregateBudget(t *testing.T) {
-	adapter := func(name string) *fakeAdapter {
-		return &fakeAdapter{name: name, send: func(_ context.Context, event lifecycle.Event) error {
-			if event.Kind == lifecycle.KindRelease {
-				time.Sleep(80 * time.Millisecond)
-			}
-			return nil
-		}}
-	}
-	manager := newManager([]Adapter{adapter("a"), adapter("b"), adapter("c")}, nil, testRuntime(nil), 300*time.Millisecond)
-	manager.Report(lifecycle.Snapshot{State: lifecycle.Idle})
-	time.Sleep(10 * time.Millisecond)
-	started := time.Now()
-	manager.Close()
-	if elapsed := time.Since(started); elapsed > 140*time.Millisecond {
-		t.Fatalf("Close took %v; adapters appear serialized", elapsed)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		adapter := func(name string) *fakeAdapter {
+			return &fakeAdapter{name: name, send: func(_ context.Context, event lifecycle.Event) error {
+				if event.Kind == lifecycle.KindRelease {
+					time.Sleep(80 * time.Millisecond)
+				}
+				return nil
+			}}
+		}
+		manager := newManager([]Adapter{adapter("a"), adapter("b"), adapter("c")}, nil, testRuntime(nil), 300*time.Millisecond)
+		manager.Report(lifecycle.Snapshot{State: lifecycle.Idle})
+		synctest.Wait()
+		started := time.Now()
+		manager.Close()
+		if elapsed := time.Since(started); elapsed > 140*time.Millisecond {
+			t.Fatalf("Close took %v; adapters appear serialized", elapsed)
+		}
+	})
 }
 
 func TestManagerConcurrentReportIsRaceSafe(t *testing.T) {

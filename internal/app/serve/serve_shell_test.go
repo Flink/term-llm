@@ -283,9 +283,6 @@ func TestResolveShellCWDUsesPersistedProjectBindings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		_ = worktree.Remove(context.Background(), managed.Dir, worktree.RemoveOptions{Force: true})
-	})
 
 	for _, tc := range []struct {
 		name        string
@@ -491,12 +488,7 @@ func TestSameOriginShellRequestAcceptsHubBackendHost(t *testing.T) {
 
 func waitForShellExit(t *testing.T, shell *serveShell) {
 	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if !shell.Alive() {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	t.Fatal("shell process did not exit")
+	waitForServeCondition(t, 3*time.Second, func() bool {
+		return !shell.Alive()
+	}, "shell process did not exit")
 }

@@ -66,6 +66,7 @@ func TestDiagnosticMountedRoutesRemainFiniteAndUseful(t *testing.T) {
 }
 
 func TestDiagnosticAdmissionFailureHasNoOrphanLifecycle(t *testing.T) {
+	t.Parallel()
 	clock := &diagnosticTestClock{now: time.Unix(300, 0)}
 	collector := newDiagnosticEventCollector()
 	var admitted atomic.Bool
@@ -107,6 +108,7 @@ func TestDiagnosticAdmissionFailureHasNoOrphanLifecycle(t *testing.T) {
 }
 
 func TestDiagnosticRequestLifecycleUsesFiniteRouteAndActualCounters(t *testing.T) {
+	t.Parallel()
 	clock := &diagnosticTestClock{now: time.Unix(100, 0)}
 	collector := newDiagnosticEventCollector()
 	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -142,6 +144,7 @@ func TestDiagnosticRequestLifecycleUsesFiniteRouteAndActualCounters(t *testing.T
 }
 
 func TestDiagnosticResponseObserverCanReenterFlush(t *testing.T) {
+	t.Parallel()
 	clock := &diagnosticTestClock{now: time.Unix(150, 0)}
 	collector := newDiagnosticEventCollector()
 	var captured http.ResponseWriter
@@ -202,6 +205,7 @@ func diagnosticStageIndexForTest(events []DiagnosticEvent, stage DiagnosticStage
 }
 
 func TestDiagnosticCancellationEmitsOneTerminalEvent(t *testing.T) {
+	t.Parallel()
 	clock := &diagnosticTestClock{now: time.Unix(200, 0)}
 	collector := newDiagnosticEventCollector()
 	started := make(chan struct{})

@@ -57,6 +57,7 @@ func (m probeModules) Source(n string) (string, error) {
 	return s, nil
 }
 func TestBindingAsyncAndModules(t *testing.T) {
+	t.Parallel()
 	h := &probeHost{slow: make(chan struct{})}
 	modules := probeModules{"skill:probe/index.mjs": `import {x} from './dep.mjs'; await Promise.resolve(); export const answer=x+1;`, "skill:probe/dep.mjs": `export const x=41;`}
 	r := Run(context.Background(), Input{Code: `const [a,b]=await Promise.all([tools.slow({}),tools.fast({})]); const m=await import('skill:probe'); text([a.n,b.n,m.answer]); store('x',42);`}, []string{"slow", "fast"}, h, modules)
@@ -71,8 +72,10 @@ func TestBindingAsyncAndModules(t *testing.T) {
 	}
 }
 func TestBindingLimitsAndFreshness(t *testing.T) {
+	t.Parallel()
 	for _, code := range []string{`await import('node:fs')`, `await import('skill:missing')`, `function f(){return f()} f()`, `const a=[]; while(true) a.push(new Array(10000).fill('x'))`, `text('partial'); store('x',1); throw Error('no')`, `await new Promise(()=>{})`, `void tools.fast({});`, `store('bad', NaN);`} {
 		t.Run(code[:min(24, len(code))], func(t *testing.T) {
+			t.Parallel()
 			r := Run(context.Background(), Input{Code: code, TimeoutMS: 5000}, []string{"fast"}, &probeHost{}, nil)
 			if r.Status == "completed" || r.StateCommitted {
 				t.Fatalf("unexpected success: %+v", r)
@@ -80,14 +83,18 @@ func TestBindingLimitsAndFreshness(t *testing.T) {
 			t.Log(r.Error)
 		})
 	}
-	for range 12 {
-		r := Run(context.Background(), Input{Code: `if(globalThis.leak) throw Error('leak');globalThis.leak=1;return 2;`}, nil, nil, nil)
-		if r.Status != "completed" {
-			t.Fatalf("%+v", r)
+	t.Run("freshness", func(t *testing.T) {
+		t.Parallel()
+		for range 12 {
+			r := Run(context.Background(), Input{Code: `if(globalThis.leak) throw Error('leak');globalThis.leak=1;return 2;`}, nil, nil, nil)
+			if r.Status != "completed" {
+				t.Fatalf("%+v", r)
+			}
 		}
-	}
+	})
 }
 func TestBindingCancellation(t *testing.T) {
+	t.Parallel()
 	for _, code := range []string{`while(true){}`, `await new Promise(()=>{function spin(){Promise.resolve().then(spin)} spin()})`} {
 		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Millisecond)
 		r := Run(ctx, Input{Code: code}, nil, nil, nil)
@@ -99,6 +106,7 @@ func TestBindingCancellation(t *testing.T) {
 }
 
 func TestBindingModuleAwaitsHostAndNoRetry(t *testing.T) {
+	t.Parallel()
 	h := &probeHost{}
 	modules := probeModules{"skill:probe/index.mjs": `const r=await tools.fast({}); export const answer=r.n;`}
 	r := Run(context.Background(), Input{Code: `const m=await import('skill:probe'); return m.answer;`}, []string{"fast"}, h, modules)
@@ -107,6 +115,7 @@ func TestBindingModuleAwaitsHostAndNoRetry(t *testing.T) {
 	}
 }
 func TestBindingJSONAndOutputLimits(t *testing.T) {
+	t.Parallel()
 	for _, code := range []string{`const x={};x.x=x;store('x',x);`, `store('x',1n);`, `store('x',{f:()=>1});`, `store('x',[undefined]);`, `Number.isFinite=()=>true;store('x',NaN);`, `text('x'.repeat(65537));`, `for(let i=0;i<129;i++)text('x');`, `for(let i=0;i<65;i++)void sleep(1);`} {
 		r := Run(context.Background(), Input{Code: code}, nil, nil, nil)
 		if r.Status == "completed" || r.StateCommitted {

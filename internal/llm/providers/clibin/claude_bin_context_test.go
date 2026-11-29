@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,7 +13,6 @@ import (
 	"time"
 
 	"github.com/term-llm/term-llm/internal/llm/core"
-	"github.com/term-llm/term-llm/internal/testutil/fakecli"
 )
 
 func claudeAssistantUsageLine(id, parent string, input, cacheRead, cacheWrite int) string {
@@ -173,68 +171,8 @@ func TestClaudeContextFallbackWithoutUsageDoesNotRelabelPriorReading(t *testing.
 }
 
 func TestClaudeContextPassiveSubprocess(t *testing.T) {
-	const script = `#!/usr/bin/env python3
-import json, sys
-
-opus = 'claude-opus-5-5'
-sonnet = 'claude-sonnet-5-5'
-
-def emit(**kwargs):
-    print(json.dumps(kwargs), flush=True)
-
-def assistant(model=None, tokens=None, id='main', parent=None):
-    msg = {'id': id}
-    if model is not None:
-        msg['model'] = model
-    if tokens is not None:
-        msg['usage'] = {'input_tokens': tokens}
-    emit(type='assistant', message=msg, parent_tool_use_id=parent)
-
-user = json.loads(sys.stdin.readline())
-assert user['type'] == 'user'
-mode = user['message']['content'][0]['text']
-emit(type='system', subtype='init', session_id='test-session', model='unverified-init-model')
-usage = {}
-if mode == 'learn':
-    assistant(opus, 123)
-    assistant(tokens=999, id='unknown') # Uncorrelated partial cannot relabel usage.
-    usage = {'opus[1m]': {'canonicalModel': opus, 'contextWindow': 1000000}}
-elif mode == 'same' or mode == 'extended':
-    if mode == 'extended':
-        assert sys.argv[sys.argv.index('--model') + 1] == 'opus[1m]'
-        assert sys.argv[sys.argv.index('--resume') + 1] == 'test-session'
-    assistant(opus, 123) # Repeat the message id and usage to exercise per-turn reset.
-    usage = {'haiku': {'contextWindow': 200000}}
-elif mode == 'result-only':
-    usage = {opus: {'contextWindow': 77000}}
-elif mode == 'no-real-assistant':
-    assistant(tokens=9) # The id from a past turn does not identify this frame.
-    assistant('<synthetic>', 10)
-    assistant(opus, 11, parent='toolu_side')
-    usage = {opus: {'contextWindow': 88000}}
-elif mode == 'ephemeral':
-    assistant(sonnet, 321)
-    usage = {sonnet: {'contextWindow': 204800}}
-elif mode == 'fallback':
-    assistant(opus, 123)
-    assistant(sonnet, id='fallback')
-    assistant(tokens=456, id='fallback') # Model-less partial of an identified message.
-    usage = {opus: {'contextWindow': 1000000},
-             'sonnet': {'canonicalModel': sonnet, 'contextWindow': 200000},
-             'sonnet[1m]': {'canonicalModel': sonnet, 'contextWindow': 1000000}}
-elif mode == 'different':
-    assistant(sonnet, 456)
-    usage = {opus: {'contextWindow': 1000000}}
-else:
-    raise AssertionError(mode)
-emit(type='result', subtype='success', result='done', modelUsage=usage)
-# EOF arrives only after the result; there must never have been another input frame.
-assert not sys.stdin.read()
-`
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "claude"), []byte(fakecli.PythonScript(t, script)), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	writeGoFakeCLI(t, dir, "claude", "claude_context_passive")
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	run := func(t *testing.T, p *ClaudeBinProvider, messages []core.Message, model, action string, want ...core.ContextUsage) []core.Message {
 		t.Helper()

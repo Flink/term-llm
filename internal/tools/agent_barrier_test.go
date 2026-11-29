@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/term-llm/term-llm/internal/llm/core"
@@ -311,38 +312,40 @@ func (s *observedAgentStore) ListAgentRuns(ctx context.Context, parent string) (
 func TestWaitForChildrenWaitsForRemoteOwnersAndHonorsCancellation(t *testing.T) {
 	for _, cancelWait := range []bool{false, true} {
 		t.Run(fmt.Sprint("cancel=", cancelWait), func(t *testing.T) {
-			store := &observedAgentStore{SQLiteStore: barrierStore(t), read: make(chan struct{}, 1)}
-			parent := session.NewID()
-			record := session.AgentRun{ID: session.NewID(), ParentSessionID: parent, Status: "running", OwnerInstanceID: "unknown-remote-owner", UpdatedAt: time.Now()}
-			if err := store.PutAgentRun(context.Background(), record); err != nil {
-				t.Fatal(err)
-			}
-			tool := NewSpawnAgentTool(SpawnConfig{MaxParallel: 1, MaxDepth: 2}, 0)
-			tool.SetRunner(&persistentLifecycleRunner{lifecycleRunner: &lifecycleRunner{}, store: store})
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			defer cancel()
-			result := make(chan error, 1)
-			go func() { result <- tool.WaitForChildren(ctx, parent) }()
-			<-store.read
-			select {
-			case err := <-result:
-				t.Fatalf("remote child returned early: %v", err)
-			default:
-			}
-			if cancelWait {
-				cancel()
-				if err := <-result; !errors.Is(err, context.Canceled) {
-					t.Fatalf("cancel=%v", err)
-				}
-			} else {
-				record.Status = "completed"
-				if err := store.PutAgentRun(ctx, record); err != nil {
+			synctest.Test(t, func(t *testing.T) {
+				store := &observedAgentStore{SQLiteStore: barrierStore(t), read: make(chan struct{}, 1)}
+				parent := session.NewID()
+				record := session.AgentRun{ID: session.NewID(), ParentSessionID: parent, Status: "running", OwnerInstanceID: "unknown-remote-owner", UpdatedAt: time.Now()}
+				if err := store.PutAgentRun(context.Background(), record); err != nil {
 					t.Fatal(err)
 				}
-				if err := <-result; err != nil {
-					t.Fatalf("terminal remote wait=%v", err)
+				tool := NewSpawnAgentTool(SpawnConfig{MaxParallel: 1, MaxDepth: 2}, 0)
+				tool.SetRunner(&persistentLifecycleRunner{lifecycleRunner: &lifecycleRunner{}, store: store})
+				ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+				defer cancel()
+				result := make(chan error, 1)
+				go func() { result <- tool.WaitForChildren(ctx, parent) }()
+				<-store.read
+				select {
+				case err := <-result:
+					t.Fatalf("remote child returned early: %v", err)
+				default:
 				}
-			}
+				if cancelWait {
+					cancel()
+					if err := <-result; !errors.Is(err, context.Canceled) {
+						t.Fatalf("cancel=%v", err)
+					}
+				} else {
+					record.Status = "completed"
+					if err := store.PutAgentRun(ctx, record); err != nil {
+						t.Fatal(err)
+					}
+					if err := <-result; err != nil {
+						t.Fatalf("terminal remote wait=%v", err)
+					}
+				}
+			})
 		})
 	}
 }

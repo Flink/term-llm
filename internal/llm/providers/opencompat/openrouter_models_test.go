@@ -142,7 +142,7 @@ func TestGetCachedOpenRouterModelsStartsSingleBackgroundRefreshForStaleCache(t *
 		if !openRouterCacheRefreshInFlight.Load() {
 			return
 		}
-		time.Sleep(10 * time.Millisecond)
+		time.Sleep(time.Millisecond)
 	}
 
 	t.Fatal("background refresh guard remained in-flight after refresh completed")

@@ -24,7 +24,6 @@ import (
 
 const (
 	idleTimeout          = 10 * time.Minute
-	startupTimeout       = 10 * time.Second
 	startupProbeInterval = 25 * time.Millisecond
 	socketRuntimeDir     = "/tmp/term-llm-widgets"
 
@@ -32,6 +31,9 @@ const (
 	// base path. It is consumed by Manager and is not forwarded to widgets.
 	PublicPrefixHeader = "X-Term-LLM-Public-Prefix"
 )
+
+// startupTimeout is overridden by lifecycle tests; the production default is ten seconds.
+var startupTimeout = 10 * time.Second
 
 var errWidgetManagerShuttingDown = errors.New("widget manager is shutting down")
 

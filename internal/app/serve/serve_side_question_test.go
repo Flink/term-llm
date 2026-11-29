@@ -635,10 +635,9 @@ func TestServeSideQuestionClearHistoryInvalidatesActiveGeneration(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(time.Second)
-	for provider.startCount() != 1 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
+	waitForServeCondition(t, time.Second, func() bool {
+		return provider.startCount() == 1
+	}, "side question provider to start")
 	rt.sideQuestion.clearHistory()
 	close(provider.release)
 	for range events {
@@ -1183,13 +1182,9 @@ func TestServeSideQuestionDisconnectCancelsProvider(t *testing.T) {
 	writer := &failingSideResponseWriter{}
 	(&serveServer{sessionMgr: manager}).handleSideQuestion(writer, request)
 
-	deadline := time.Now().Add(time.Second)
-	for rt.hasActiveSideQuestion() && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if rt.hasActiveSideQuestion() {
-		t.Fatal("side provider remained active after SSE disconnect")
-	}
+	waitForServeCondition(t, time.Second, func() bool {
+		return !rt.hasActiveSideQuestion()
+	}, "side provider to stop after SSE disconnect")
 	rt.sideQuestion.mu.Lock()
 	done := rt.sideQuestion.done
 	rt.sideQuestion.mu.Unlock()
@@ -1261,13 +1256,9 @@ func TestServeSideQuestionSlowClientWriteCancelsProvider(t *testing.T) {
 		t.Fatalf("write deadline remaining = %v, want within %v", remaining, serveStreamWriteTimeout)
 	}
 
-	deadline := time.Now().Add(time.Second)
-	for rt.hasActiveSideQuestion() && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if rt.hasActiveSideQuestion() {
-		t.Fatal("side provider remained active after slow-client write timed out")
-	}
+	waitForServeCondition(t, time.Second, func() bool {
+		return !rt.hasActiveSideQuestion()
+	}, "side provider to stop after slow-client write timeout")
 	rt.sideQuestion.mu.Lock()
 	providerDone := rt.sideQuestion.done
 	rt.sideQuestion.mu.Unlock()
@@ -1459,13 +1450,9 @@ func TestServeSideQuestionCancelDoesNotOverlapStubbornRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(time.Second)
-	for provider.startCount() != 1 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if provider.startCount() != 1 {
-		t.Fatal("provider did not start")
-	}
+	waitForServeCondition(t, time.Second, func() bool {
+		return provider.startCount() == 1
+	}, "side question provider to start")
 	started := time.Now()
 	rt.sideQuestion.cancelActive()
 	if elapsed := time.Since(started); elapsed > time.Second {

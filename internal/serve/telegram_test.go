@@ -1441,73 +1441,75 @@ func TestStreamReply_NoResponse(t *testing.T) {
 // appears in at least one interim message while a tool is executing.
 // Uses a channel-based synchronization so the test does not rely on timing alone.
 func TestStreamReply_ToolNameShownDuringExec(t *testing.T) {
-	h := testutil.NewEngineHarness()
+	synctest.Test(t, func(t *testing.T) {
+		h := testutil.NewEngineHarness()
 
-	toolStarted := make(chan struct{})
-	toolRelease := make(chan struct{})
+		toolStarted := make(chan struct{})
+		toolRelease := make(chan struct{})
 
-	slowTool := &testutil.MockTool{
-		SpecData: core.ToolSpec{
-			Name:        "slow_tool",
-			Description: "slow tool for testing",
-			Schema: map[string]interface{}{
-				"type":       "object",
-				"properties": map[string]interface{}{},
+		slowTool := &testutil.MockTool{
+			SpecData: core.ToolSpec{
+				Name:        "slow_tool",
+				Description: "slow tool for testing",
+				Schema: map[string]interface{}{
+					"type":       "object",
+					"properties": map[string]interface{}{},
+				},
 			},
-		},
-		ExecuteFn: func(ctx context.Context, args json.RawMessage) (core.ToolOutput, error) {
-			close(toolStarted) // signal: tool execution has begun
-			select {
-			case <-toolRelease:
-			case <-ctx.Done():
-			}
-			return core.TextOutput("done"), nil
-		},
-	}
-	h.Registry.Register(slowTool)
-
-	h.Provider.AddToolCall("id-1", "slow_tool", map[string]any{})
-	h.Provider.AddTextResponse("ok")
-
-	mgr, sess := newTestMgrAndSession(h)
-	mgr.tickerInterval = 5 * time.Millisecond
-	mgr.editInterval = time.Millisecond
-	bot := &fakeBotSender{}
-
-	done := make(chan error, 1)
-	go func() {
-		done <- mgr.streamReply(context.Background(), bot, sess, 42, core.UserText("go slow"))
-	}()
-
-	// Wait for the tool to start executing (guarantees EventToolExecStart is in-flight).
-	select {
-	case <-toolStarted:
-	case <-time.After(5 * time.Second):
-		t.Fatal("tool never started")
-	}
-
-	// Give the ticker several intervals to fire and pick up the activeTool state.
-	time.Sleep(40 * time.Millisecond) // 8 × 5ms ticks
-	close(toolRelease)
-
-	if err := <-done; err != nil {
-		t.Fatalf("streamReply returned error: %v", err)
-	}
-
-	found := false
-	for _, text := range bot.allTexts() {
-		if strings.Contains(text, "🔧 slow_tool...") {
-			found = true
-			break
+			ExecuteFn: func(ctx context.Context, args json.RawMessage) (core.ToolOutput, error) {
+				close(toolStarted) // signal: tool execution has begun
+				select {
+				case <-toolRelease:
+				case <-ctx.Done():
+				}
+				return core.TextOutput("done"), nil
+			},
 		}
-	}
-	if !found {
-		t.Errorf("expected tool indicator in sent texts; got: %v", bot.allTexts())
-	}
+		h.Registry.Register(slowTool)
 
-	if last := bot.lastText(); last != "ok" {
-		t.Errorf("lastText = %q; want %q", last, "ok")
-	}
+		h.Provider.AddToolCall("id-1", "slow_tool", map[string]any{})
+		h.Provider.AddTextResponse("ok")
+
+		mgr, sess := newTestMgrAndSession(h)
+		mgr.tickerInterval = 5 * time.Millisecond
+		mgr.editInterval = time.Millisecond
+		bot := &fakeBotSender{}
+
+		done := make(chan error, 1)
+		go func() {
+			done <- mgr.streamReply(context.Background(), bot, sess, 42, core.UserText("go slow"))
+		}()
+
+		// Wait for the tool to start executing (guarantees EventToolExecStart is in-flight).
+		select {
+		case <-toolStarted:
+		case <-time.After(5 * time.Second):
+			t.Fatal("tool never started")
+		}
+
+		// Give the ticker several intervals to fire and pick up the activeTool state.
+		time.Sleep(40 * time.Millisecond) // 8 × 5ms ticks
+		close(toolRelease)
+
+		if err := <-done; err != nil {
+			t.Fatalf("streamReply returned error: %v", err)
+		}
+
+		found := false
+		for _, text := range bot.allTexts() {
+			if strings.Contains(text, "🔧 slow_tool...") {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("expected tool indicator in sent texts; got: %v", bot.allTexts())
+		}
+
+		if last := bot.lastText(); last != "ok" {
+			t.Errorf("lastText = %q; want %q", last, "ok")
+		}
+	})
 }
 
 // TestStreamReply_ExactChunkBoundary verifies that a response whose length is
@@ -2685,76 +2687,78 @@ func TestHandleMessage_StatusIdle(t *testing.T) {
 func TestHandleMessage_StatusDoesNotBlockInterrupt(t *testing.T) {
 	for _, command := range []string{"/stop", "/cancel", "/reset"} {
 		t.Run(command, func(t *testing.T) {
-			h := testutil.NewEngineHarness()
-			toolStarted := make(chan struct{})
-			toolCancelled := make(chan struct{})
-			h.Registry.Register(&testutil.MockTool{
-				SpecData: core.ToolSpec{Name: "slow_tool", Schema: map[string]interface{}{"type": "object"}},
-				ExecuteFn: func(ctx context.Context, _ json.RawMessage) (core.ToolOutput, error) {
-					close(toolStarted)
-					<-ctx.Done()
-					close(toolCancelled)
-					return core.TextOutput("cancelled"), ctx.Err()
-				},
-			})
-			h.Provider.AddToolCall("id-1", "slow_tool", map[string]any{})
-			h.Provider.AddTextResponse("stopped")
-			mgr, sess := newTestMgrAndSession(h)
-			mgr.sessions[42] = sess
-			mgr.allowedUserIDs = map[int64]struct{}{7: {}}
-			mgr.idleTimeout = time.Hour
-			mgr.interruptTimeout = time.Millisecond
-			sess.lastActivity = time.Now()
-			mgr.settings.NewSession = func(context.Context) (*SessionRuntime, error) {
-				return &SessionRuntime{Engine: testutil.NewEngineHarness().Engine}, nil
-			}
-			bot := &fakeBotSender{}
-			ctx, cancel := context.WithCancel(context.Background())
-			var handlers sync.WaitGroup
-			defer func() {
-				cancel()
-				handlers.Wait()
-			}()
-			runHandler := func(text string) <-chan struct{} {
-				msg := &tgbotapi.Message{Chat: &tgbotapi.Chat{ID: 42}, From: &tgbotapi.User{ID: 7}, Text: text}
-				if strings.HasPrefix(text, "/") {
-					msg.Entities = []tgbotapi.MessageEntity{{Type: "bot_command", Offset: 0, Length: len(text)}}
+			synctest.Test(t, func(t *testing.T) {
+				h := testutil.NewEngineHarness()
+				toolStarted := make(chan struct{})
+				toolCancelled := make(chan struct{})
+				h.Registry.Register(&testutil.MockTool{
+					SpecData: core.ToolSpec{Name: "slow_tool", Schema: map[string]interface{}{"type": "object"}},
+					ExecuteFn: func(ctx context.Context, _ json.RawMessage) (core.ToolOutput, error) {
+						close(toolStarted)
+						<-ctx.Done()
+						close(toolCancelled)
+						return core.TextOutput("cancelled"), ctx.Err()
+					},
+				})
+				h.Provider.AddToolCall("id-1", "slow_tool", map[string]any{})
+				h.Provider.AddTextResponse("stopped")
+				mgr, sess := newTestMgrAndSession(h)
+				mgr.sessions[42] = sess
+				mgr.allowedUserIDs = map[int64]struct{}{7: {}}
+				mgr.idleTimeout = time.Hour
+				mgr.interruptTimeout = time.Millisecond
+				sess.lastActivity = time.Now()
+				mgr.settings.NewSession = func(context.Context) (*SessionRuntime, error) {
+					return &SessionRuntime{Engine: testutil.NewEngineHarness().Engine}, nil
 				}
-				admission := mgr.admitMessage(msg)
-				done := make(chan struct{})
-				handlers.Add(1)
-				go func() {
-					defer handlers.Done()
-					defer close(done)
-					mgr.handleMessageWithAdmission(ctx, bot, msg, admission)
+				bot := &fakeBotSender{}
+				ctx, cancel := context.WithCancel(context.Background())
+				var handlers sync.WaitGroup
+				defer func() {
+					cancel()
+					handlers.Wait()
 				}()
-				return done
-			}
-			wait := func(done <-chan struct{}, what string) {
-				t.Helper()
-				select {
-				case <-done:
-				case <-time.After(2 * time.Second):
-					t.Fatalf("timed out waiting for %s", what)
+				runHandler := func(text string) <-chan struct{} {
+					msg := &tgbotapi.Message{Chat: &tgbotapi.Chat{ID: 42}, From: &tgbotapi.User{ID: 7}, Text: text}
+					if strings.HasPrefix(text, "/") {
+						msg.Entities = []tgbotapi.MessageEntity{{Type: "bot_command", Offset: 0, Length: len(text)}}
+					}
+					admission := mgr.admitMessage(msg)
+					done := make(chan struct{})
+					handlers.Add(1)
+					go func() {
+						defer handlers.Done()
+						defer close(done)
+						mgr.handleMessageWithAdmission(ctx, bot, msg, admission)
+					}()
+					return done
 				}
-			}
-			turnDone := runHandler("do something slow")
-			wait(toolStarted, "tool start")
-			statusDone := runHandler("/status")
-			interruptDone := runHandler(command)
-			wait(statusDone, "status while tool is active")
-			wait(toolCancelled, "tool cancellation by "+command)
-			wait(interruptDone, "interrupt handler")
-			wait(turnDone, "original turn")
-			found := false
-			for _, text := range bot.allTexts() {
-				if strings.Contains(text, "Session busy") {
-					found = true
+				wait := func(done <-chan struct{}, what string) {
+					t.Helper()
+					select {
+					case <-done:
+					case <-time.After(2 * time.Second):
+						t.Fatalf("timed out waiting for %s", what)
+					}
 				}
-			}
-			if !found {
-				t.Fatalf("expected busy status, got %v", bot.allTexts())
-			}
+				turnDone := runHandler("do something slow")
+				wait(toolStarted, "tool start")
+				statusDone := runHandler("/status")
+				interruptDone := runHandler(command)
+				wait(statusDone, "status while tool is active")
+				wait(toolCancelled, "tool cancellation by "+command)
+				wait(interruptDone, "interrupt handler")
+				wait(turnDone, "original turn")
+				found := false
+				for _, text := range bot.allTexts() {
+					if strings.Contains(text, "Session busy") {
+						found = true
+					}
+				}
+				if !found {
+					t.Fatalf("expected busy status, got %v", bot.allTexts())
+				}
+			})
 		})
 	}
 }
@@ -2851,57 +2855,59 @@ func TestHandleMessage_InterruptCancelsActiveStream(t *testing.T) {
 }
 
 func TestHandleMessage_GracePeriodAllowsNaturalCompletion(t *testing.T) {
-	h := testutil.NewEngineHarness()
-	h.Provider.AddTextResponse("quick answer")
+	synctest.Test(t, func(t *testing.T) {
+		h := testutil.NewEngineHarness()
+		h.Provider.AddTextResponse("quick answer")
 
-	mgr, sess := newTestMgrAndSession(h)
-	mgr.interruptTimeout = 2 * time.Second
-	bot := &fakeBotSender{}
+		mgr, sess := newTestMgrAndSession(h)
+		mgr.interruptTimeout = 2 * time.Second
+		bot := &fakeBotSender{}
 
-	// Start the stream.
-	streamDone := make(chan error, 1)
-	go func() {
-		streamDone <- mgr.streamReply(context.Background(), bot, sess, 42, core.UserText("hello"))
-	}()
+		// Start the stream.
+		streamDone := make(chan error, 1)
+		go func() {
+			streamDone <- mgr.streamReply(context.Background(), bot, sess, 42, core.UserText("hello"))
+		}()
 
-	// Give the stream a moment to start and publish cancel state.
-	time.Sleep(30 * time.Millisecond)
+		// Give the stream a moment to start and publish cancel state.
+		time.Sleep(30 * time.Millisecond)
 
-	sess.cancelMu.Lock()
-	doneCh := sess.replyDone
-	cancelFn := sess.streamCancel
-	sess.cancelMu.Unlock()
+		sess.cancelMu.Lock()
+		doneCh := sess.replyDone
+		cancelFn := sess.streamCancel
+		sess.cancelMu.Unlock()
 
-	// doneCh might be nil if stream already finished, or non-nil if still running.
-	if cancelFn != nil && doneCh != nil {
-		// Simulate interrupt-and-wait: the stream should finish within the grace period.
-		select {
-		case <-doneCh:
-			// Good — finished naturally.
-		case <-time.After(mgr.interruptTimeout):
-			t.Fatal("stream should have finished within the grace period")
+		// doneCh might be nil if stream already finished, or non-nil if still running.
+		if cancelFn != nil && doneCh != nil {
+			// Simulate interrupt-and-wait: the stream should finish within the grace period.
+			select {
+			case <-doneCh:
+				// Good — finished naturally.
+			case <-time.After(mgr.interruptTimeout):
+				t.Fatal("stream should have finished within the grace period")
+			}
 		}
-	}
 
-	// Wait for streamReply to return.
-	err := <-streamDone
-	if err != nil {
-		t.Fatalf("streamReply returned error: %v", err)
-	}
-
-	// Should NOT contain "(interrupted)".
-	for _, text := range bot.allTexts() {
-		if strings.Contains(text, "(interrupted)") {
-			t.Errorf("unexpected '(interrupted)' in sent texts; got: %v", bot.allTexts())
-			break
+		// Wait for streamReply to return.
+		err := <-streamDone
+		if err != nil {
+			t.Fatalf("streamReply returned error: %v", err)
 		}
-	}
 
-	// Last message should be the actual answer.
-	last := bot.lastText()
-	if last != "quick answer" {
-		t.Errorf("lastText = %q; want %q", last, "quick answer")
-	}
+		// Should NOT contain "(interrupted)".
+		for _, text := range bot.allTexts() {
+			if strings.Contains(text, "(interrupted)") {
+				t.Errorf("unexpected '(interrupted)' in sent texts; got: %v", bot.allTexts())
+				break
+			}
+		}
+
+		// Last message should be the actual answer.
+		last := bot.lastText()
+		if last != "quick answer" {
+			t.Errorf("lastText = %q; want %q", last, "quick answer")
+		}
+	})
 }
 
 func TestHandleMessage_InterruptPreservesHistory(t *testing.T) {
@@ -2992,72 +2998,77 @@ func TestHandleMessage_InterruptPreservesHistory(t *testing.T) {
 }
 
 func TestHandleMessage_InterruptWaitsForToolCallbackBeforePersistingHistory(t *testing.T) {
-	h := testutil.NewEngineHarness()
+	synctest.Test(t, func(t *testing.T) {
+		h := testutil.NewEngineHarness()
 
-	toolStarted := make(chan struct{})
+		toolStarted := make(chan struct{})
+		callbackFinished := make(chan struct{})
 
-	slowTool := &testutil.MockTool{
-		SpecData: core.ToolSpec{
-			Name:        "slow_tool",
-			Description: "slow tool for testing",
-			Schema: map[string]interface{}{
-				"type":       "object",
-				"properties": map[string]interface{}{},
+		slowTool := &testutil.MockTool{
+			SpecData: core.ToolSpec{
+				Name:        "slow_tool",
+				Description: "slow tool for testing",
+				Schema: map[string]interface{}{
+					"type":       "object",
+					"properties": map[string]interface{}{},
+				},
 			},
-		},
-		ExecuteFn: func(ctx context.Context, args json.RawMessage) (core.ToolOutput, error) {
-			close(toolStarted)
-			<-ctx.Done()
-			time.Sleep(25 * time.Millisecond)
-			return core.TextOutput("cancelled"), ctx.Err()
-		},
-	}
-	h.Registry.Register(slowTool)
+			ExecuteFn: func(ctx context.Context, args json.RawMessage) (core.ToolOutput, error) {
+				defer close(callbackFinished)
+				close(toolStarted)
+				<-ctx.Done()
+				time.Sleep(25 * time.Millisecond)
+				return core.TextOutput("cancelled"), ctx.Err()
+			},
+		}
+		h.Registry.Register(slowTool)
 
-	h.Provider.AddToolCall("call-1", "slow_tool", map[string]any{})
-	h.Provider.AddTextResponse("should not reach")
+		h.Provider.AddToolCall("call-1", "slow_tool", map[string]any{})
+		h.Provider.AddTextResponse("should not reach")
 
-	mgr, sess := newTestMgrAndSession(h)
-	bot := &fakeBotSender{}
+		mgr, sess := newTestMgrAndSession(h)
+		bot := &fakeBotSender{}
 
-	streamDone := make(chan error, 1)
-	go func() {
-		streamDone <- mgr.streamReply(context.Background(), bot, sess, 42, core.UserText("do slow thing"))
-	}()
+		streamDone := make(chan error, 1)
+		go func() {
+			streamDone <- mgr.streamReply(context.Background(), bot, sess, 42, core.UserText("do slow thing"))
+		}()
 
-	select {
-	case <-toolStarted:
-	case <-time.After(5 * time.Second):
-		t.Fatal("tool never started")
-	}
+		select {
+		case <-toolStarted:
+		case <-time.After(5 * time.Second):
+			t.Fatal("tool never started")
+		}
 
-	sess.cancelMu.Lock()
-	cancelFn := sess.streamCancel
-	sess.cancelMu.Unlock()
-	if cancelFn == nil {
-		t.Fatal("expected streamCancel to be set during active stream")
-	}
-	cancelFn()
+		sess.cancelMu.Lock()
+		cancelFn := sess.streamCancel
+		sess.cancelMu.Unlock()
+		if cancelFn == nil {
+			t.Fatal("expected streamCancel to be set during active stream")
+		}
+		cancelFn()
+		defer func() { <-callbackFinished }()
 
-	if err := <-streamDone; err != nil {
-		t.Fatalf("streamReply should return nil on interrupt, got: %v", err)
-	}
+		if err := <-streamDone; err != nil {
+			t.Fatalf("streamReply should return nil on interrupt, got: %v", err)
+		}
 
-	sess.mu.Lock()
-	history := append([]core.Message(nil), sess.history...)
-	sess.mu.Unlock()
+		sess.mu.Lock()
+		history := append([]core.Message(nil), sess.history...)
+		sess.mu.Unlock()
 
-	foundToolResult := false
-	for _, msg := range history {
-		for _, part := range msg.Parts {
-			if part.Type == core.PartToolResult && part.ToolResult != nil && part.ToolResult.ID == "call-1" {
-				foundToolResult = true
+		foundToolResult := false
+		for _, msg := range history {
+			for _, part := range msg.Parts {
+				if part.Type == core.PartToolResult && part.ToolResult != nil && part.ToolResult.ID == "call-1" {
+					foundToolResult = true
+				}
 			}
 		}
-	}
-	if !foundToolResult {
-		t.Fatalf("expected interrupted history to include cancelled tool result; history len=%d", len(history))
-	}
+		if !foundToolResult {
+			t.Fatalf("expected interrupted history to include cancelled tool result; history len=%d", len(history))
+		}
+	})
 }
 
 func TestStreamReply_WatchdogTimeoutIsNotTreatedAsUserInterrupt(t *testing.T) {

@@ -78,6 +78,7 @@ func startLocalTestTURN(t *testing.T) (webrtc.ICEServer, *countingPacketConn) {
 }
 
 func TestBridgeRelayOnlyThroughLocalTestTURN(t *testing.T) {
+	t.Parallel()
 	iceServer, turnConn := startLocalTestTURN(t)
 	payload := bytes.Repeat([]byte("relay-bytes-"), 64<<10) // 768 KiB
 	p := newPair(t, pairConfig{
@@ -135,6 +136,7 @@ func selectedRelayPair(t *testing.T, ep *Endpoint) SelectedPairStats {
 }
 
 func TestSelectedPairReportsHostCandidatesWithoutTURN(t *testing.T) {
+	t.Parallel()
 	p := newPair(t, pairConfig{handler: http.NotFoundHandler()})
 	s, ok, err := p.cliEP.SelectedPair()
 	if err != nil || !ok {

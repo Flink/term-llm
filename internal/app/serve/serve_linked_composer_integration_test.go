@@ -22,11 +22,10 @@ func TestLinkedComposerPhotoAcrossPeer(t *testing.T) {
 	defer closePeer()
 	img := image.NewNRGBA(image.Rect(0, 0, 256, 256))
 	random := rand.New(rand.NewSource(1))
-	for i := range img.Pix {
-		img.Pix[i] = byte(random.Intn(256))
-	}
+	_, _ = random.Read(img.Pix)
 	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
+	enc := png.Encoder{CompressionLevel: png.NoCompression}
+	if err := enc.Encode(&buf, img); err != nil {
 		t.Fatal(err)
 	}
 	raw := buf.Bytes()

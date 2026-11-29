@@ -65,7 +65,7 @@ func TestCodeModeTerminalRetentionIsBounded(t *testing.T) {
 	}
 }
 func TestCodeModeCancelledEffectsKeepOnlyTheirOwnAdmissionPlaces(t *testing.T) {
-	e := newCodeEngine()
+	e := newFastSettleCodeEngine()
 	t.Cleanup(e.CloseCodeMode)
 	release := make(chan struct{})
 	started := make(chan struct{}, 4)
@@ -122,7 +122,7 @@ func TestCodeModeResetPrunesSettledSessionOwners(t *testing.T) {
 	}
 }
 func TestLegacyCodeModeCannotBypassAsyncAdmissionAndToolBudgets(t *testing.T) {
-	e := newCodeEngine()
+	e := newFastSettleCodeEngine()
 	t.Cleanup(e.CloseCodeMode)
 	ctx := asyncCodeContext("mixed", "spawn")
 	legacy, err := e.admitCodeCell(ctx, "legacy", corestream.Sender{})

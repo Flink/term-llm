@@ -33,20 +33,21 @@ func (p *mcpLoadCheckingProvider) Stream(ctx context.Context, req core.Request) 
 }
 
 func TestMCPPolicyAskLoadsSelectionOnce(t *testing.T) {
+	server := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "single-load", Version: "1"}, nil)
+	sdkmcp.AddTool(server, &sdkmcp.Tool{Name: "greet", Description: "fixture"}, func(context.Context, *sdkmcp.CallToolRequest, struct{}) (*sdkmcp.CallToolResult, any, error) {
+		return &sdkmcp.CallToolResult{Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: "hello"}}}, nil, nil
+	})
+	endpoint := httptest.NewServer(sdkmcp.NewStreamableHTTPHandler(func(*http.Request) *sdkmcp.Server { return server }, &sdkmcp.StreamableHTTPOptions{Stateless: true}))
+	defer endpoint.Close()
+
 	for _, mode := range []string{"explicit", "implicit", "resume", "explicit-resume", "empty", "failed-resume"} {
 		t.Run(mode, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			t.Setenv("XDG_DATA_HOME", t.TempDir())
 			t.Chdir(t.TempDir())
-			server := sdkmcp.NewServer(&sdkmcp.Implementation{Name: "single-load", Version: "1"}, nil)
-			sdkmcp.AddTool(server, &sdkmcp.Tool{Name: "greet", Description: "fixture"}, func(context.Context, *sdkmcp.CallToolRequest, struct{}) (*sdkmcp.CallToolResult, any, error) {
-				return &sdkmcp.CallToolResult{Content: []sdkmcp.Content{&sdkmcp.TextContent{Text: "hello"}}}, nil, nil
-			})
-			endpoint := httptest.NewServer(sdkmcp.NewStreamableHTTPHandler(func(*http.Request) *sdkmcp.Server { return server }, &sdkmcp.StreamableHTTPOptions{Stateless: true}))
-			defer endpoint.Close()
 			mcptest.WriteConfig(t, map[string]mcp.ServerConfig{"selected": {URL: endpoint.URL}})
 			root := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "term-llm")
-			db := filepath.Join(t.TempDir(), "sessions.db")
+			db := seedAskSessionDB(t, filepath.Join(t.TempDir(), "sessions.db"))
 			body := fmt.Sprintf("default_provider: mock\nproviders: {mock: {model: mock-model}}\nsessions: {enabled: true, path: %q}\nskills: {enabled: false}\nmcp: {servers: {selected: {agents: [single-load]}}}\n", db)
 			if err := os.WriteFile(filepath.Join(root, "config.yaml"), []byte(body), 0600); err != nil {
 				t.Fatal(err)

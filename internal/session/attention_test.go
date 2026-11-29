@@ -13,7 +13,17 @@ import (
 
 func newAttentionTestStore(t *testing.T) (*SQLiteStore, context.Context, string) {
 	t.Helper()
-	store, err := NewSQLiteStore(Config{Enabled: true, Path: filepath.Join(t.TempDir(), "sessions.db")})
+	return newAttentionTestStoreAt(t, ":memory:")
+}
+
+func newFileAttentionTestStore(t *testing.T) (*SQLiteStore, context.Context, string) {
+	t.Helper()
+	return newAttentionTestStoreAt(t, filepath.Join(t.TempDir(), "sessions.db"))
+}
+
+func newAttentionTestStoreAt(t *testing.T, path string) (*SQLiteStore, context.Context, string) {
+	t.Helper()
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: path})
 	if err != nil {
 		t.Fatal(err)
 	}

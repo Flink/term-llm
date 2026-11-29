@@ -328,9 +328,17 @@ func TestNotifyQueuedAgentWeb_ActiveRunOwnsNotificationExactlyOnce(t *testing.T)
 	if err := store.Create(context.Background(), &session.Session{ID: "sess-active", Origin: session.OriginWeb, Status: session.StatusActive}); err != nil {
 		t.Fatalf("Create session: %v", err)
 	}
-	provider := mockprovider.NewMockProvider("active").
-		AddTurn(mockprovider.MockTurn{Text: "working", Delay: 100 * time.Millisecond}).
+	mock := mockprovider.NewMockProvider("active").
+		AddTurn(mockprovider.MockTurn{Text: "working"}).
 		AddTextResponse("notification acknowledged")
+	provider := newGatedFirstTurnProvider(mock)
+	t.Cleanup(func() {
+		select {
+		case <-provider.release:
+		default:
+			close(provider.release)
+		}
+	})
 	engine := engine.NewEngine(provider, nil)
 	stream, err := engine.Stream(context.Background(), core.Request{
 		Messages: []core.Message{core.UserText("work")},
@@ -353,10 +361,16 @@ func TestNotifyQueuedAgentWeb_ActiveRunOwnsNotificationExactlyOnce(t *testing.T)
 		mgr.Close()
 	}()
 
+	select {
+	case <-provider.entered:
+	case <-time.After(time.Second):
+		t.Fatal("active run did not reach provider")
+	}
 	message := "Queued job job_123 (developer) succeeded: hello world"
 	if err := srv.notifyQueuedAgentWeb(context.Background(), "run-active", "sess-active", message); err != nil {
 		t.Fatalf("notifyQueuedAgentWeb: %v", err)
 	}
+	close(provider.release)
 	steeringEvents := 0
 	for {
 		event, recvErr := stream.Recv()

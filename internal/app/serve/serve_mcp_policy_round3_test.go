@@ -147,7 +147,7 @@ func TestMCPPolicyEmptyServeTurnDoesNotLoadMalformedConnections(t *testing.T) {
 }
 
 func TestMCPPolicyRevocationCleansStoppedServerGrantsAndStrayTools(t *testing.T) {
-	writeServeMCPConfig(t, map[string]mcp.ServerConfig{"greeter": {Command: os.Args[0], Env: map[string]string{runServeMCPHandlerTestServerEnv: "1"}}})
+	writeServeMCPConfig(t, map[string]mcp.ServerConfig{"greeter": newServeMCPHTTPTestServer(t)})
 	writeServePolicy(t, "{}")
 	srv, _ := newServeMCPHandlerTestServer(t, newServeMCPTestStore(t))
 	rt, err := srv.sessionMgr.GetOrCreate(context.Background(), "revoked-cleanup")

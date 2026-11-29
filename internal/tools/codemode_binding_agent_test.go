@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/term-llm/term-llm/internal/llm/core"
@@ -73,94 +74,96 @@ func captureBindingAuthority(t *testing.T, registry *LocalToolRegistry, sessionI
 }
 
 func TestCodeModeAgentAuthoritySharesConfiguredServiceAndBindsControls(t *testing.T) {
-	manager := newAgentBindingRegistry(t, SpawnAgentToolName, WaitAgentToolName, CancelAgentToolName, ListAgentsToolName)
-	registry := manager.Registry
-	live := registry.GetSpawnAgentTool()
-	if live == nil {
-		t.Fatal("missing configured spawn tool")
-	}
-	runner := &bindingAgentRunner{entered: make(chan string, 1), release: make(chan struct{})}
-	live.SetRunner(runner)
+	synctest.Test(t, func(t *testing.T) {
+		manager := newAgentBindingRegistry(t, SpawnAgentToolName, WaitAgentToolName, CancelAgentToolName, ListAgentsToolName)
+		registry := manager.Registry
+		live := registry.GetSpawnAgentTool()
+		if live == nil {
+			t.Fatal("missing configured spawn tool")
+		}
+		runner := &bindingAgentRunner{entered: make(chan string, 1), release: make(chan struct{})}
+		live.SetRunner(runner)
 
-	// The engine admits names sorted, so cancel_agent precedes spawn_agent.
-	names := []string{CancelAgentToolName, ListAgentsToolName, SpawnAgentToolName, WaitAgentToolName}
-	authority := captureBindingAuthority(t, registry, "binding-agent-parent", names)
-	defer authority.Close()
+		// The engine admits names sorted, so cancel_agent precedes spawn_agent.
+		names := []string{CancelAgentToolName, ListAgentsToolName, SpawnAgentToolName, WaitAgentToolName}
+		authority := captureBindingAuthority(t, registry, "binding-agent-parent", names)
+		defer authority.Close()
 
-	spawnTool, ok := authority.Tool(SpawnAgentToolName)
-	if !ok {
-		t.Fatal("spawn_agent was not bound")
-	}
-	bound := spawnTool.(*SpawnAgentTool)
-	if bound == live {
-		t.Fatal("authority reused the mutable live spawn tool")
-	}
-	if bound.manager != live.manager {
-		t.Fatal("bound spawn tool does not share the configured child registry")
-	}
-	for _, name := range []string{WaitAgentToolName, CancelAgentToolName, ListAgentsToolName} {
-		control, ok := authority.Tool(name)
+		spawnTool, ok := authority.Tool(SpawnAgentToolName)
 		if !ok {
-			t.Fatalf("%s was not bound", name)
+			t.Fatal("spawn_agent was not bound")
 		}
-		if control.(*agentControlTool).spawn != bound {
-			t.Fatalf("%s bound a different spawn service", name)
+		bound := spawnTool.(*SpawnAgentTool)
+		if bound == live {
+			t.Fatal("authority reused the mutable live spawn tool")
 		}
-	}
+		if bound.manager != live.manager {
+			t.Fatal("bound spawn tool does not share the configured child registry")
+		}
+		for _, name := range []string{WaitAgentToolName, CancelAgentToolName, ListAgentsToolName} {
+			control, ok := authority.Tool(name)
+			if !ok {
+				t.Fatalf("%s was not bound", name)
+			}
+			if control.(*agentControlTool).spawn != bound {
+				t.Fatalf("%s bound a different spawn service", name)
+			}
+		}
 
-	ctx := core.ContextWithSessionID(context.Background(), "binding-agent-parent")
-	spawned := lifecycleResult(t, lifecycleCall(t, spawnTool, ctx, `{"agent_name":"developer","prompt":"work","wait":0}`))
-	if spawned.AgentID == "" {
-		t.Fatalf("spawn = %+v", spawned)
-	}
-	select {
-	case <-runner.entered:
-	case <-time.After(time.Second):
-		t.Fatal("configured runner never received the nested spawn")
-	}
-	// The child is registered in the host's manager, so shutdown/slots remain
-	// authoritative even though the script used a frozen policy view.
-	live.manager.mu.Lock()
-	_, shared := live.manager.agents[spawned.AgentID]
-	live.manager.mu.Unlock()
-	if !shared {
-		t.Fatal("nested child was not registered in the shared child registry")
-	}
-	if current, ok := processAgentEntries.Load(spawned.AgentID); !ok || current.(*agentEntry).manager != live.manager {
-		t.Fatal("nested child was not registered in the process child registry")
-	}
+		ctx := core.ContextWithSessionID(context.Background(), "binding-agent-parent")
+		spawned := lifecycleResult(t, lifecycleCall(t, spawnTool, ctx, `{"agent_name":"developer","prompt":"work","wait":0}`))
+		if spawned.AgentID == "" {
+			t.Fatalf("spawn = %+v", spawned)
+		}
+		select {
+		case <-runner.entered:
+		case <-time.After(time.Second):
+			t.Fatal("configured runner never received the nested spawn")
+		}
+		// The child is registered in the host's manager, so shutdown/slots remain
+		// authoritative even though the script used a frozen policy view.
+		live.manager.mu.Lock()
+		_, shared := live.manager.agents[spawned.AgentID]
+		live.manager.mu.Unlock()
+		if !shared {
+			t.Fatal("nested child was not registered in the shared child registry")
+		}
+		if current, ok := processAgentEntries.Load(spawned.AgentID); !ok || current.(*agentEntry).manager != live.manager {
+			t.Fatal("nested child was not registered in the process child registry")
+		}
 
-	var observed []session.AgentRun
-	waitCtx := agentwait.WithObserver(ctx, func(row session.AgentRun) { observed = append(observed, row) })
-	wait := bindingTool(t, authority, WaitAgentToolName)
-	out := lifecycleCall(t, wait, waitCtx, `{"agent_ids":["`+spawned.AgentID+`"],"max_wait":1}`)
-	if !strings.Contains(out.Content, `"status":"running"`) {
-		t.Fatalf("nested wait = %s", out.Content)
-	}
-	// A positive nested wait must satisfy agentwait bookkeeping for the host's
-	// turn finalization, using the originating session lineage.
-	if len(observed) != 1 || observed[0].ID != spawned.AgentID || observed[0].ParentSessionID != "binding-agent-parent" {
-		t.Fatalf("agentwait observation = %+v", observed)
-	}
+		var observed []session.AgentRun
+		waitCtx := agentwait.WithObserver(ctx, func(row session.AgentRun) { observed = append(observed, row) })
+		wait := bindingTool(t, authority, WaitAgentToolName)
+		out := lifecycleCall(t, wait, waitCtx, `{"agent_ids":["`+spawned.AgentID+`"],"max_wait":1}`)
+		if !strings.Contains(out.Content, `"status":"running"`) {
+			t.Fatalf("nested wait = %s", out.Content)
+		}
+		// A positive nested wait must satisfy agentwait bookkeeping for the host's
+		// turn finalization, using the originating session lineage.
+		if len(observed) != 1 || observed[0].ID != spawned.AgentID || observed[0].ParentSessionID != "binding-agent-parent" {
+			t.Fatalf("agentwait observation = %+v", observed)
+		}
 
-	list := bindingTool(t, authority, ListAgentsToolName)
-	if out := lifecycleCall(t, list, ctx, `{}`); !strings.Contains(out.Content, spawned.AgentID) {
-		t.Fatalf("nested list = %s", out.Content)
-	}
+		list := bindingTool(t, authority, ListAgentsToolName)
+		if out := lifecycleCall(t, list, ctx, `{}`); !strings.Contains(out.Content, spawned.AgentID) {
+			t.Fatalf("nested list = %s", out.Content)
+		}
 
-	cancel := bindingTool(t, authority, CancelAgentToolName)
-	if out := lifecycleCall(t, cancel, ctx, `{"agent_id":"`+spawned.AgentID+`"}`); !strings.Contains(out.Content, `"status":"cancelled"`) {
-		t.Fatalf("nested cancel = %s", out.Content)
-	}
-	close(runner.release)
+		cancel := bindingTool(t, authority, CancelAgentToolName)
+		if out := lifecycleCall(t, cancel, ctx, `{"agent_id":"`+spawned.AgentID+`"}`); !strings.Contains(out.Content, `"status":"cancelled"`) {
+			t.Fatalf("nested cancel = %s", out.Content)
+		}
+		close(runner.release)
 
-	authority.Close()
-	live.manager.mu.Lock()
-	draining := live.manager.draining
-	live.manager.mu.Unlock()
-	if draining {
-		t.Fatal("ending one cell closed the shared child registry")
-	}
+		authority.Close()
+		live.manager.mu.Lock()
+		draining := live.manager.draining
+		live.manager.mu.Unlock()
+		if draining {
+			t.Fatal("ending one cell closed the shared child registry")
+		}
+	})
 }
 
 func bindingTool(t *testing.T, authority core.CodeModeAuthority, name string) core.Tool {

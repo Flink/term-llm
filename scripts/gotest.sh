@@ -18,7 +18,8 @@ unset GOTEST_RUN
 
 gomodcache="$(go env GOMODCACHE)"
 gocache="$(go env GOCACHE)"
-tmp="$(mktemp -d "${TMPDIR:-/tmp}/term-llm-gotest.XXXXXX")"
+tmpbase="${TMPDIR:-/tmp}"
+tmp="$(mktemp -d "${tmpbase%/}/term-llm-gotest.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$tmp/home" "$tmp/config" "$tmp/data" "$tmp/cache" "$tmp/tmp"
 

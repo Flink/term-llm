@@ -13,6 +13,7 @@ import (
 )
 
 func TestOversizedRequestDoesNotPoisonHealthyChannel(t *testing.T) {
+	t.Parallel()
 	limits := Limits{MaxFrameBytes: 8 << 10, MaxRequestBodyBytes: 1 << 20}
 	normalized := limits.withDefaults()
 	var dispatches atomic.Int32
@@ -51,7 +52,9 @@ func TestOversizedRequestDoesNotPoisonHealthyChannel(t *testing.T) {
 }
 
 func TestChannelLossTerminatesRequestsWithoutCompletingTruncatedResponses(t *testing.T) {
+	t.Parallel()
 	t.Run("before headers", func(t *testing.T) {
+		t.Parallel()
 		started := make(chan struct{})
 		handlerDone := make(chan struct{})
 		channelDone := make(chan struct{})
@@ -88,6 +91,7 @@ func TestChannelLossTerminatesRequestsWithoutCompletingTruncatedResponses(t *tes
 		{name: "mid SSE", contentType: "text/event-stream", first: "data: first\n\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
 			firstSent := make(chan struct{})
 			handlerDone := make(chan struct{})
 			lateWrite := make(chan error, 1)
@@ -131,6 +135,7 @@ func TestChannelLossTerminatesRequestsWithoutCompletingTruncatedResponses(t *tes
 }
 
 func TestCancellationUnparksBackpressuredSenderAndKeepsChannelUsable(t *testing.T) {
+	t.Parallel()
 	backpressured := make(chan struct{}, 1)
 	writeResult := make(chan error, 1)
 	lateWriteResult := make(chan error, 1)

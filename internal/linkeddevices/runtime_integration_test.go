@@ -121,7 +121,7 @@ func TestRuntimePairsConnectsAndRevokesRealDevice(t *testing.T) {
 		select {
 		case <-ctx.Done():
 			t.Fatal("pairing request did not become pending")
-		case <-time.After(10 * time.Millisecond):
+		case <-time.After(time.Millisecond):
 			status := runtime.Status()
 			if len(status.PendingRequests) == 1 {
 				pendingID = status.PendingRequests[0].ID
@@ -175,7 +175,7 @@ func TestRuntimePairsConnectsAndRevokesRealDevice(t *testing.T) {
 		select {
 		case <-ctx.Done():
 			t.Fatal("disconnected device remained counted as live")
-		case <-time.After(10 * time.Millisecond):
+		case <-time.After(time.Millisecond):
 		}
 	}
 	select {
@@ -269,6 +269,7 @@ func TestRuntimePairsConnectsAndRevokesRealDevice(t *testing.T) {
 }
 
 func TestRuntimeDiagnosticsReportActualPionLifecycleAndRequest(t *testing.T) {
+	t.Parallel()
 	brokerHandler, err := peerbroker.NewHandler(peerbroker.Config{})
 	if err != nil {
 		t.Fatal(err)
@@ -289,7 +290,7 @@ func TestRuntimeDiagnosticsReportActualPionLifecycleAndRequest(t *testing.T) {
 	})
 	runtime, err := linkeddevices.New(linkeddevices.Options{
 		DataDir: t.TempDir(), Target: "diagnostics", StoreInstanceID: "diagnostics-store", BasePath: "/",
-		Authenticated: true, BrokerURL: broker.URL, Handler: handler,
+		Authenticated: true, BrokerURL: broker.URL, Endpoint: linkedDevicesLoopbackEndpoint(), Handler: handler,
 		Now: clock.Next, Diagnostics: collector.Observe,
 	})
 	if err != nil {
@@ -300,7 +301,7 @@ func TestRuntimeDiagnosticsReportActualPionLifecycleAndRequest(t *testing.T) {
 	defer cancel()
 	sas := make(chan string, 1)
 	device, err := testdevice.New(testdevice.Config{
-		StatePath: t.TempDir() + "/device.json", Now: clock.Next,
+		StatePath: t.TempDir() + "/device.json", Endpoint: linkedDevicesLoopbackEndpoint(), Now: clock.Next,
 		OnSAS: func(code string) { sas <- code },
 	})
 	if err != nil {
@@ -358,6 +359,7 @@ func TestRuntimeDiagnosticsReportActualPionLifecycleAndRequest(t *testing.T) {
 }
 
 func TestConcurrentRequestsFailAcrossReconnectWithoutMutationReplay(t *testing.T) {
+	t.Parallel()
 	brokerHandler, err := peerbroker.NewHandler(peerbroker.Config{})
 	if err != nil {
 		t.Fatal(err)
@@ -400,7 +402,7 @@ func TestConcurrentRequestsFailAcrossReconnectWithoutMutationReplay(t *testing.T
 	collector := newRuntimeDiagnosticCollector()
 	runtime, err := linkeddevices.New(linkeddevices.Options{
 		DataDir: t.TempDir(), Target: "failure-generation", StoreInstanceID: "failure-generation-store", BasePath: "/",
-		Authenticated: true, BrokerURL: broker.URL, Handler: handler, Diagnostics: collector.Observe,
+		Authenticated: true, BrokerURL: broker.URL, Endpoint: linkedDevicesLoopbackEndpoint(), Handler: handler, Diagnostics: collector.Observe,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -409,7 +411,7 @@ func TestConcurrentRequestsFailAcrossReconnectWithoutMutationReplay(t *testing.T
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	sas := make(chan string, 1)
-	device, err := testdevice.New(testdevice.Config{StatePath: t.TempDir() + "/device.json", OnSAS: func(code string) { sas <- code }})
+	device, err := testdevice.New(testdevice.Config{StatePath: t.TempDir() + "/device.json", Endpoint: linkedDevicesLoopbackEndpoint(), OnSAS: func(code string) { sas <- code }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1075,6 +1077,7 @@ func (b *replaceableBroker) replace(handler http.Handler) {
 }
 
 func TestReconnectCancelsInvitationThatBrokerLeaseCannotRetain(t *testing.T) {
+	t.Parallel()
 	first, err := peerbroker.NewHandler(peerbroker.Config{})
 	if err != nil {
 		t.Fatal(err)
@@ -1083,9 +1086,10 @@ func TestReconnectCancelsInvitationThatBrokerLeaseCannotRetain(t *testing.T) {
 	broker := httptest.NewServer(switcher)
 	defer broker.Close()
 	defer first.Close()
+
 	runtime, err := linkeddevices.New(linkeddevices.Options{
 		DataDir: t.TempDir(), Target: "reconnect-invite", StoreInstanceID: "reconnect-invite-store", BasePath: "/",
-		Authenticated: true, BrokerURL: broker.URL, Handler: http.NotFoundHandler(),
+		Authenticated: true, BrokerURL: broker.URL, Handler: http.NotFoundHandler(), ReconnectInitial: 10 * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1114,6 +1118,7 @@ func TestReconnectCancelsInvitationThatBrokerLeaseCannotRetain(t *testing.T) {
 }
 
 func TestRuntimeRecoversBrokerRestartAndStopResume(t *testing.T) {
+	t.Parallel()
 	first, err := peerbroker.NewHandler(peerbroker.Config{})
 	if err != nil {
 		t.Fatal(err)
@@ -1126,7 +1131,8 @@ func TestRuntimeRecoversBrokerRestartAndStopResume(t *testing.T) {
 	collector := newRuntimeDiagnosticCollector()
 	runtime, err := linkeddevices.New(linkeddevices.Options{
 		DataDir: t.TempDir(), Target: "restart", StoreInstanceID: "restart-store", BasePath: "/",
-		Authenticated: true, BrokerURL: broker.URL, Handler: http.NotFoundHandler(), Diagnostics: collector.Observe,
+		Authenticated: true, BrokerURL: broker.URL, Endpoint: linkedDevicesLoopbackEndpoint(), Handler: http.NotFoundHandler(), Diagnostics: collector.Observe,
+		ReconnectInitial: 10 * time.Millisecond,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1136,7 +1142,7 @@ func TestRuntimeRecoversBrokerRestartAndStopResume(t *testing.T) {
 	defer cancel()
 	sas := make(chan string, 1)
 	device, err := testdevice.New(testdevice.Config{
-		DeviceName: "Restart device", StatePath: t.TempDir() + "/device.json",
+		DeviceName: "Restart device", StatePath: t.TempDir() + "/device.json", Endpoint: linkedDevicesLoopbackEndpoint(),
 		OnSAS: func(code string) { sas <- code },
 	})
 	if err != nil {
@@ -1367,7 +1373,7 @@ func waitRuntimeStatus(t *testing.T, ctx context.Context, runtime *linkeddevices
 		select {
 		case <-ctx.Done():
 			t.Fatal("timed out waiting for linked devices status")
-		case <-time.After(10 * time.Millisecond):
+		case <-time.After(time.Millisecond):
 		}
 	}
 }

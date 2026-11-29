@@ -12,6 +12,7 @@ import (
 )
 
 func TestBindingScriptDiagnostics(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, code, message, location string
 	}{
@@ -48,6 +49,7 @@ func TestBindingScriptDiagnostics(t *testing.T) {
 // path: primitive exceptions must not be probed for stack, and a throwing stack
 // getter must not recursively replace the original diagnostic.
 func TestBindingHostExceptionDiagnostics(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	r := wazero.NewRuntimeWithConfig(ctx, wazero.NewRuntimeConfig().WithCompilationCache(compilationCache))
 	defer r.Close(ctx)
@@ -81,6 +83,7 @@ func TestBindingHostExceptionDiagnostics(t *testing.T) {
 }
 
 func TestBindingUnknownToolDiagnostics(t *testing.T) {
+	t.Parallel()
 	h := &probeHost{}
 	r := Run(context.Background(), Input{Code: `await tools.missing_tool({});`}, []string{"fast"}, h, nil)
 	if r.Status != "failed" || r.StateCommitted {
@@ -118,8 +121,10 @@ text((await tools.fast({})).n);
 }
 
 func TestBindingDiagnosticRollbackAndPartialOutput(t *testing.T) {
+	t.Parallel()
 	for _, failure := range []string{`throw Error('original');`, `await tools.missing_tool({});`} {
 		t.Run(failure, func(t *testing.T) {
+			t.Parallel()
 			in := Input{Code: `text('partial'); store('x',2); ` + failure, State: json.RawMessage(`{"x":1}`)}
 			r := Run(context.Background(), in, nil, nil, nil)
 			if r.Status != "failed" || r.StateCommitted || len(r.State) != 0 || len(r.Output) != 1 || string(r.Output[0].Value) != `"partial"` {

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/term-llm/term-llm/internal/formatutil"
@@ -140,6 +141,7 @@ func TestWaitForJobsByJobIDsRecordsPinnedRun(t *testing.T) {
 	}))
 	defer server.Close()
 	tool := NewWaitForJobsToolWithClient(&jobsBackedAgentClient{baseURL: server.URL, httpClient: server.Client()})
+	tool.pollIntervalOverride = time.Millisecond
 	output, err := tool.Execute(context.Background(), json.RawMessage(`{"job_ids":["job_1"]}`))
 	if err != nil || output.IsError {
 		t.Fatalf("wait_for_jobs: %+v %v", output, err)

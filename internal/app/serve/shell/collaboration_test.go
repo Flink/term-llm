@@ -633,29 +633,31 @@ func TestCollaborativeShellRejectsBrowserInputWithoutCommandOutput(t *testing.T)
 }
 
 func TestCollaborativeShellMissingPrecommandProbeDesynchronizes(t *testing.T) {
-	manager := NewManager(time.Minute, func(string) bool { return true })
-	defer manager.Close()
-	process := &countingServeShellProcess{Process: &recordingServeShellProcess{done: make(chan Exit)}}
-	shell := NewShell("sh_no_probe", "session", "/")
-	shell.process = process
-	shell.collaborationEnabled = true
-	shell.collaborationState = CollaborationReady
-	manager.mu.Lock()
-	manager.shells["session"] = shell
-	manager.mu.Unlock()
-	controller := &Controller{Manager: func() (*Manager, error) { return manager, nil }}
-	result, err := controller.Execute(context.Background(), "session", tools.SharedShellArgs{
-		Command: "printf unreachable", TimeoutSeconds: 1, ExpectedShellID: shell.id, OutputLimit: 1024,
+	synctest.Test(t, func(t *testing.T) {
+		manager := NewManager(time.Minute, func(string) bool { return true })
+		defer manager.Close()
+		process := &countingServeShellProcess{Process: &recordingServeShellProcess{done: make(chan Exit)}}
+		shell := NewShell("sh_no_probe", "session", "/")
+		shell.process = process
+		shell.collaborationEnabled = true
+		shell.collaborationState = CollaborationReady
+		manager.mu.Lock()
+		manager.shells["session"] = shell
+		manager.mu.Unlock()
+		controller := &Controller{Manager: func() (*Manager, error) { return manager, nil }}
+		result, err := controller.Execute(context.Background(), "session", tools.SharedShellArgs{
+			Command: "printf unreachable", TimeoutSeconds: 1, ExpectedShellID: shell.id, OutputLimit: 1024,
+		})
+		if tools.CollaborativeShellErrorKind(err) != "protocol_failure" || result.TimedOut {
+			t.Fatalf("result=%+v err=%v", result, err)
+		}
+		shell.mu.Lock()
+		state := shell.collaborationState
+		shell.mu.Unlock()
+		if state != CollaborationDesynchronized || process.interruptCount() != 1 {
+			t.Fatalf("state=%s interrupts=%d", state, process.interruptCount())
+		}
 	})
-	if tools.CollaborativeShellErrorKind(err) != "protocol_failure" || result.TimedOut {
-		t.Fatalf("result=%+v err=%v", result, err)
-	}
-	shell.mu.Lock()
-	state := shell.collaborationState
-	shell.mu.Unlock()
-	if state != CollaborationDesynchronized || process.interruptCount() != 1 {
-		t.Fatalf("state=%s interrupts=%d", state, process.interruptCount())
-	}
 }
 
 func TestCollaborativeShellPinnedBindingFailsClosedAfterExitOrReplacement(t *testing.T) {
@@ -1413,21 +1415,6 @@ func TestCollaborativeShellRealPTYStatePersistence(t *testing.T) {
 	shell.mu.Unlock()
 	controller := &Controller{Manager: func() (*Manager, error) { return manager, nil }}
 	ctx := tools.ContextWithCollaborativeShellRunBinding(context.Background(), tools.CollaborativeShellRunBinding{Required: true, ShellID: shell.id})
-	<-shell.commandLease
-	leaseResult := make(chan tools.ShellResult, 1)
-	leaseErr := make(chan error, 1)
-	go func() {
-		result, err := controller.Execute(ctx, "session", tools.SharedShellArgs{
-			Command: "printf lease-acquired", TimeoutSeconds: 1, ExpectedShellID: shell.id, OutputLimit: 1 << 20,
-		})
-		leaseResult <- result
-		leaseErr <- err
-	}()
-	time.Sleep(1100 * time.Millisecond)
-	shell.commandLease <- struct{}{}
-	if result, err := <-leaseResult, <-leaseErr; err != nil || !strings.Contains(result.Stdout, "lease-acquired") || result.TimedOut {
-		t.Fatalf("post-lease timeout result = %+v, %v", result, err)
-	}
 	command := "printf 'browser=%s:%s\\n' \"$BROWSER_COLLAB\" \"$PWD\"; export COLLAB_TEST=visible; printf '%s:%s' \"$COLLAB_TEST\" \"$PWD\""
 	result, err := controller.Execute(ctx, "session", tools.SharedShellArgs{
 		Command: command, TimeoutSeconds: 3,
@@ -1544,4 +1531,58 @@ func TestCollaborativeShellRealPTYStatePersistence(t *testing.T) {
 	if result, err := <-interactive, <-interactiveErr; err != nil || !strings.Contains(result.Stdout, "answer=human reply") {
 		t.Fatalf("interactive result = %+v, %v", result, err)
 	}
+}
+
+// The command deadline must start after the lease is acquired, not while queued.
+// Drive the same Controller path with explicit markers so waiting longer than a
+// command budget costs no wall time; real PTY state persistence is tested above.
+func TestCollaborativeShellCommandTimeoutStartsAfterLease(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		manager := NewManager(time.Minute, func(string) bool { return true })
+		defer manager.Close()
+		shell := NewShell("sh_lease", "session", "/")
+		process := &bufferedServeShellProcess{done: make(chan Exit)}
+		shell.process = process
+		shell.collaborationEnabled = true
+		shell.collaborationState = CollaborationReady
+		manager.shells["session"] = shell
+		controller := &Controller{Manager: func() (*Manager, error) { return manager, nil }}
+		ctx := tools.ContextWithCollaborativeShellRunBinding(context.Background(), tools.CollaborativeShellRunBinding{Required: true, ShellID: shell.id})
+		<-shell.commandLease
+		resultC := make(chan tools.ShellResult, 1)
+		errC := make(chan error, 1)
+		go func() {
+			result, err := controller.Execute(ctx, "session", tools.SharedShellArgs{
+				Command: "printf lease-acquired", TimeoutSeconds: 1, ExpectedShellID: shell.id, OutputLimit: 1 << 20,
+			})
+			resultC <- result
+			errC <- err
+		}()
+		synctest.Wait()
+		time.Sleep(1100 * time.Millisecond)
+		synctest.Wait()
+		if writes := process.snapshotWrites(); len(writes) != 0 {
+			t.Fatalf("command wrote before acquiring lease: %q", writes)
+		}
+		select {
+		case result := <-resultC:
+			t.Fatalf("command finished while waiting for lease: %+v", result)
+		default:
+		}
+		shell.commandLease <- struct{}{}
+		synctest.Wait()
+		writes := process.snapshotWrites()
+		if len(writes) != 1 {
+			t.Fatalf("post-lease command writes: %q", writes)
+		}
+		nonce := serveShellTestNoncePattern.FindString(string(writes[0]))
+		if nonce == "" {
+			t.Fatal("command nonce missing")
+		}
+		shell.AppendOutput([]byte("\x1b]7770;P;" + nonce + "\x07\x1b]7770;B;" + nonce + "\x07lease-acquired\x1b]7770;E;" + nonce + ";0\x07"))
+		result, err := <-resultC, <-errC
+		if err != nil || !strings.Contains(result.Stdout, "lease-acquired") || result.TimedOut || result.ExitCode != 0 {
+			t.Fatalf("post-lease timeout result = %+v, %v", result, err)
+		}
+	})
 }

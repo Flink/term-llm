@@ -10,6 +10,7 @@ import (
 )
 
 func TestReleaseAutoWaitsForGitHubWorkflow(t *testing.T) {
+	t.Parallel()
 	tempDir := t.TempDir()
 	logPath := filepath.Join(tempDir, "commands.log")
 	statePath := filepath.Join(tempDir, "gh-list-count")

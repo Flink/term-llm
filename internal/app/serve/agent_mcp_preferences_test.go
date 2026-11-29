@@ -15,6 +15,7 @@ import (
 )
 
 func TestRunnerAgentMCPPreferences(t *testing.T) {
+	server := newServeMCPHTTPTestServer(t)
 	for _, tc := range []struct {
 		name       string
 		preference string
@@ -38,7 +39,6 @@ func TestRunnerAgentMCPPreferences(t *testing.T) {
 		{name: "missing", preference: "{mcp: [removed]}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			server := mcp.ServerConfig{Command: os.Args[0], Env: map[string]string{runServeMCPHandlerTestServerEnv: "1"}}
 			writeServeMCPConfig(t, map[string]mcp.ServerConfig{"original": server, "selected": server})
 			body := "default_provider: debug\nagents:\n  preferences:\n    custom: " + tc.preference + "\n"
 			if tc.denied {
@@ -49,7 +49,7 @@ func TestRunnerAgentMCPPreferences(t *testing.T) {
 			if err := os.MkdirAll(dir, 0700); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(dir, "agent.yaml"), []byte("name: custom\nmcp: [{name: original}]\n"), 0600); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, "agent.yaml"), []byte("name: custom\nagents_md: false\nskills: none\nmcp: [{name: original}]\n"), 0600); err != nil {
 				t.Fatal(err)
 			}
 			loaded, err := config.Load()

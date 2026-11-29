@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -51,13 +50,7 @@ func TestCmdRunnerUnboundRemoteSettingsRejectAmbientCWD(t *testing.T) {
 }
 
 func TestCmdRunnerResolveSettingsUsesRequestWorkingDir(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git is required for project-instruction discovery")
-	}
-	workingDir := t.TempDir()
-	if err := exec.Command("git", "init", "-q", workingDir).Run(); err != nil {
-		t.Fatalf("git init: %v", err)
-	}
+	workingDir := newEmptyGitRepoForTest(t)
 	const marker = "instructions-from-current-worktree"
 	if err := os.WriteFile(filepath.Join(workingDir, "AGENTS.md"), []byte(marker), 0o644); err != nil {
 		t.Fatalf("write AGENTS.md: %v", err)

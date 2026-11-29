@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -266,19 +267,21 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestMetadataRequestTimeout(t *testing.T) {
-	o := defaultOptions(testOptions(t, nil, "", ""))
-	o.HTTPClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		deadline, ok := r.Context().Deadline()
-		if !ok || time.Until(deadline) > time.Second {
-			t.Error("IMDS timeout missing or too long")
+	synctest.Test(t, func(t *testing.T) {
+		o := defaultOptions(testOptions(t, nil, "", ""))
+		o.HTTPClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			deadline, ok := r.Context().Deadline()
+			if !ok || time.Until(deadline) > time.Second {
+				t.Error("IMDS timeout missing or too long")
+			}
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		})}
+		_, err := imdsProvider(o).Retrieve(context.Background())
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("timeout = %v", err)
 		}
-		<-r.Context().Done()
-		return nil, r.Context().Err()
-	})}
-	_, err := imdsProvider(o).Retrieve(context.Background())
-	if !errors.Is(err, context.DeadlineExceeded) {
-		t.Errorf("timeout = %v", err)
-	}
+	})
 }
 
 func TestMetadataRedirectNotFollowed(t *testing.T) {

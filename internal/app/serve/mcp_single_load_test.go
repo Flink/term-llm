@@ -15,9 +15,10 @@ import (
 )
 
 func TestMCPPolicyRunnerLoadsSelectionOnce(t *testing.T) {
+	server := newServeMCPHTTPTestServer(t)
 	for _, mode := range []string{"implicit", "explicit", "borrowed", "empty", "failed", "denied", "revoked"} {
 		t.Run(mode, func(t *testing.T) {
-			writeServeMCPConfig(t, map[string]mcp.ServerConfig{"selected": {Command: os.Args[0], Env: map[string]string{runServeMCPHandlerTestServerEnv: "1"}}})
+			writeServeMCPConfig(t, map[string]mcp.ServerConfig{"selected": server})
 			writeServePolicy(t, "mcp: {servers: {selected: {agents: [single-load]}}}")
 			root := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "term-llm")
 			dir := filepath.Join(root, "agents", "single-load")

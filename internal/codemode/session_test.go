@@ -63,6 +63,7 @@ func TestSessionLimitsAreInternallyConsistent(t *testing.T) {
 }
 
 func TestSessionCellYieldResumeAndFreshHeap(t *testing.T) {
+	t.Parallel()
 	sink := &sessionSink{}
 	cell, err := StartCell(context.Background(), CellSpec{
 		Input: Input{Code: `globalThis.marker='first'; await sleep(60); text('a'); await sleep(60); text('b'); store('x',1);`},
@@ -95,6 +96,7 @@ func TestSessionCellYieldResumeAndFreshHeap(t *testing.T) {
 }
 
 func TestSessionCellRequestCancellationDoesNotStop(t *testing.T) {
+	t.Parallel()
 	parent, cancel := context.WithCancel(context.Background())
 	sink := &sessionSink{}
 	cell, err := StartCell(parent, CellSpec{
@@ -116,6 +118,7 @@ func TestSessionCellRequestCancellationDoesNotStop(t *testing.T) {
 }
 
 func TestSessionCellExplicitCancel(t *testing.T) {
+	t.Parallel()
 	cell, err := StartCell(context.Background(), CellSpec{Input: Input{Code: `while(true){}`}})
 	if err != nil {
 		t.Fatal(err)
@@ -132,6 +135,7 @@ func TestSessionCellExplicitCancel(t *testing.T) {
 }
 
 func TestSessionStateLimitsAndImageHandles(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		code string
@@ -164,6 +168,7 @@ func TestSessionStateLimitsAndImageHandles(t *testing.T) {
 }
 
 func TestSessionSinkRejectionFailsBeforeCommit(t *testing.T) {
+	t.Parallel()
 	cell, err := StartCell(context.Background(), CellSpec{
 		Input: Input{Code: `store('x',1); image('forged'); text('after');`},
 		Sink: func(kind string, _ json.RawMessage) error {

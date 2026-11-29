@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/term-llm/term-llm/internal/classify"
@@ -19,74 +20,82 @@ func okBackend() *fakeBackend {
 }
 
 func TestAttemptBudgetTimeoutBeforeRankTripsBreaker(t *testing.T) {
-	r := newRR(okBackend(), Options{Budget: 20 * time.Millisecond})
-	for i := 0; i < breakerFailures; i++ {
-		a, err := r.Begin(context.Background())
-		if err != nil {
-			t.Fatalf("attempt %d: %v", i, err)
+	synctest.Test(t, func(t *testing.T) {
+		r := newRR(okBackend(), Options{Budget: 20 * time.Millisecond})
+		for i := 0; i < breakerFailures; i++ {
+			a, err := r.Begin(context.Background())
+			if err != nil {
+				t.Fatalf("attempt %d: %v", i, err)
+			}
+			a.Start()
+			<-a.Context().Done() // expansion consumed the whole budget
+			if err := a.Finish(a.Context().Err()); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("attempt %d: %v", i, err)
+			}
 		}
-		a.Start()
-		<-a.Context().Done() // expansion consumed the whole budget
-		if err := a.Finish(a.Context().Err()); !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("attempt %d: %v", i, err)
+		if _, err := r.Begin(context.Background()); !errors.Is(err, ErrBreakerOpen) {
+			t.Fatalf("breaker not open: %v", err)
 		}
-	}
-	if _, err := r.Begin(context.Background()); !errors.Is(err, ErrBreakerOpen) {
-		t.Fatalf("breaker not open: %v", err)
-	}
+	})
 }
 
 func TestAttemptBeginStartsNoClock(t *testing.T) {
-	r := newRR(okBackend(), Options{Budget: 10 * time.Millisecond})
-	a, err := r.Begin(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	time.Sleep(50 * time.Millisecond)
-	if err := a.Context().Err(); err != nil {
-		t.Fatalf("context expired without Start: %v", err)
-	}
-	if err := a.Finish(nil); err != nil {
-		t.Fatal(err)
-	}
-	if a.Context().Err() == nil {
-		t.Fatal("Finish must cancel the worker context")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		r := newRR(okBackend(), Options{Budget: 10 * time.Millisecond})
+		a, err := r.Begin(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(50 * time.Millisecond)
+		if err := a.Context().Err(); err != nil {
+			t.Fatalf("context expired without Start: %v", err)
+		}
+		if err := a.Finish(nil); err != nil {
+			t.Fatal(err)
+		}
+		if a.Context().Err() == nil {
+			t.Fatal("Finish must cancel the worker context")
+		}
+	})
 }
 
 func TestAttemptStartOnceKeepsRemainingBudget(t *testing.T) {
-	r := newRR(okBackend(), Options{Budget: 300 * time.Millisecond})
-	a, _ := r.Begin(context.Background())
-	t0 := time.Now()
-	a.Start()
-	time.Sleep(150 * time.Millisecond)
-	a.Start() // must not reset the timer
-	<-a.Context().Done()
-	if el := time.Since(t0); el > 400*time.Millisecond {
-		t.Fatalf("budget was reset: %v", el)
-	}
-	if err := a.Finish(nil); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("expired attempt must not succeed: %v", err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		r := newRR(okBackend(), Options{Budget: 300 * time.Millisecond})
+		a, _ := r.Begin(context.Background())
+		t0 := time.Now()
+		a.Start()
+		time.Sleep(150 * time.Millisecond)
+		a.Start() // must not reset the timer
+		<-a.Context().Done()
+		if el := time.Since(t0); el > 400*time.Millisecond {
+			t.Fatalf("budget was reset: %v", el)
+		}
+		if err := a.Finish(nil); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expired attempt must not succeed: %v", err)
+		}
+	})
 }
 
 func TestAttemptRankDoesNotResetBudget(t *testing.T) {
-	fb := &fakeBackend{fn: func(ctx context.Context, _ classify.Request) (*classify.Response, error) {
-		<-ctx.Done()
-		return nil, ctx.Err()
-	}}
-	r := newRR(fb, Options{Budget: 200 * time.Millisecond})
-	a, _ := r.Begin(context.Background())
-	a.Start()
-	time.Sleep(120 * time.Millisecond)
-	t0 := time.Now()
-	_, err := a.Rank("i", "p", mkItems(3))
-	if el := time.Since(t0); el > 160*time.Millisecond {
-		t.Fatalf("Rank got a fresh budget: %v", el)
-	}
-	if err = a.Finish(err); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatal(err)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		fb := &fakeBackend{fn: func(ctx context.Context, _ classify.Request) (*classify.Response, error) {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}}
+		r := newRR(fb, Options{Budget: 200 * time.Millisecond})
+		a, _ := r.Begin(context.Background())
+		a.Start()
+		time.Sleep(120 * time.Millisecond)
+		t0 := time.Now()
+		_, err := a.Rank("i", "p", mkItems(3))
+		if el := time.Since(t0); el > 160*time.Millisecond {
+			t.Fatalf("Rank got a fresh budget: %v", el)
+		}
+		if err = a.Finish(err); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatal(err)
+		}
+	})
 }
 
 func TestAttemptParentCancelNeutral(t *testing.T) {
@@ -312,40 +321,42 @@ func TestAttemptParentCancelWithNilResultIsNeutral(t *testing.T) {
 }
 
 func TestAttemptCauseOrdering(t *testing.T) {
-	// Parent deadline first: neutral even though Start was called.
-	r := newRR(okBackend(), Options{Budget: time.Hour})
-	for i := 0; i < 2*breakerFailures; i++ {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
-		a, err := r.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
+	synctest.Test(t, func(t *testing.T) {
+		// Parent deadline first: neutral even though Start was called.
+		r := newRR(okBackend(), Options{Budget: time.Hour})
+		for i := 0; i < 2*breakerFailures; i++ {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+			a, err := r.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.Start()
+			<-a.Context().Done()
+			if err := a.Finish(a.Context().Err()); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatal(err)
+			}
+			cancel()
 		}
-		a.Start()
-		<-a.Context().Done()
-		if err := a.Finish(a.Context().Err()); !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatal(err)
+		// Own budget first, parent cancelled afterwards: still counts.
+		r2 := newRR(okBackend(), Options{Budget: 10 * time.Millisecond})
+		for i := 0; i < breakerFailures; i++ {
+			ctx, cancel := context.WithCancel(context.Background())
+			a, err := r2.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a.Start()
+			<-a.Context().Done()
+			cancel()
+			if err := a.Finish(nil); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatal(err)
+			}
 		}
-		cancel()
-	}
-	// Own budget first, parent cancelled afterwards: still counts.
-	r2 := newRR(okBackend(), Options{Budget: 10 * time.Millisecond})
-	for i := 0; i < breakerFailures; i++ {
-		ctx, cancel := context.WithCancel(context.Background())
-		a, err := r2.Begin(ctx)
-		if err != nil {
-			t.Fatal(err)
+		if _, err := r2.Begin(context.Background()); !errors.Is(err, ErrBreakerOpen) {
+			t.Fatalf("budget failures not counted: %v", err)
 		}
-		a.Start()
-		<-a.Context().Done()
-		cancel()
-		if err := a.Finish(nil); !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatal(err)
+		if _, err := r.Begin(context.Background()); err != nil {
+			t.Fatalf("parent deadlines counted: %v", err)
 		}
-	}
-	if _, err := r2.Begin(context.Background()); !errors.Is(err, ErrBreakerOpen) {
-		t.Fatalf("budget failures not counted: %v", err)
-	}
-	if _, err := r.Begin(context.Background()); err != nil {
-		t.Fatalf("parent deadlines counted: %v", err)
-	}
+	})
 }

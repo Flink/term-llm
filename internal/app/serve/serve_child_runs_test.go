@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -175,7 +174,7 @@ func TestServeRuntimeFactoryRegistersChildBeforeResult(t *testing.T) {
 			t.Errorf("live child not selectable: %v", err)
 		}
 	})
-	output, err := spawn.Execute(f.ctx, json.RawMessage(`{"agent_name":"drill-child","prompt":"Say hello","model":"debug:fast"}`))
+	output, err := spawn.Execute(f.ctx, json.RawMessage(`{"agent_name":"drill-child","prompt":"`+shortDebugChildPrompt+`","model":"debug:fast"}`))
 	if err != nil || strings.Contains(output.Content, `"error":`) {
 		t.Fatalf("spawn = %s, err = %v", output.Content, err)
 	}
@@ -294,8 +293,12 @@ func TestHostedChildApprovalPolicyUsesServerDefault(t *testing.T) {
 
 func TestHostedChildUsesStandardSteeringAndReportsOutcome(t *testing.T) {
 	f := newChildRunFixture(t, true)
+	const steeringMsg = "prefer v2,markdown*16"
 	var steered bool
-	result, err := f.env.runtime.spawnRunner.RunAgentWithCallback(f.ctx, "drill-child", "Say hello", 0, "spawn-steer", func(_ string, event tools.SubagentEvent) {
+	// Keep Turn 1 paced long enough for the async SubagentEventText callback
+	// to post steering while the engine's consuming window is still open; the
+	// steered follow-up turn finishes in a single unpaced chunk.
+	result, err := f.env.runtime.spawnRunner.RunAgentWithCallback(f.ctx, "drill-child", "markdown*1000,markdown*16", 0, "spawn-steer", func(_ string, event tools.SubagentEvent) {
 		if steered || event.Type != tools.SubagentEventText {
 			return
 		}
@@ -309,7 +312,7 @@ func TestHostedChildUsesStandardSteeringAndReportsOutcome(t *testing.T) {
 		response.mu.Lock()
 		responseID, runEpoch := response.id, response.runEpoch
 		response.mu.Unlock()
-		body := fmt.Sprintf(`{"message":"prefer v2","delivery":"steer","client_message_id":"child-steer-1","steering_id":"child-steer-1","expected_response_id":%q,"expected_run_epoch":%d}`, responseID, runEpoch)
+		body := fmt.Sprintf(`{"message":%q,"delivery":"steer","client_message_id":"child-steer-1","steering_id":"child-steer-1","expected_response_id":%q,"expected_run_epoch":%d}`, steeringMsg, responseID, runEpoch)
 		req := httptest.NewRequest(http.MethodPost, "/v1/sessions/"+handle.childSessionID+"/steering", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		rr := httptest.NewRecorder()
@@ -323,7 +326,7 @@ func TestHostedChildUsesStandardSteeringAndReportsOutcome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !steered || len(result.Interventions) != 1 || result.Interventions[0] != "prefer v2" || result.InterventionDisposition != tools.InterventionConsumed {
+	if !steered || len(result.Interventions) != 1 || result.Interventions[0] != steeringMsg || result.InterventionDisposition != tools.InterventionConsumed {
 		t.Fatalf("standard steering outcome = %+v, steered=%v", result, steered)
 	}
 }
@@ -619,9 +622,13 @@ func TestHostedChildContinuesCompletedSession(t *testing.T) {
 	if !ok {
 		t.Fatal("continue_agent tool missing")
 	}
-	var closedMu sync.Mutex
-	closed := 0
-	hook := func(*serveRuntime) { closedMu.Lock(); closed++; closedMu.Unlock() }
+	closedCh := make(chan struct{}, 1)
+	hook := func(*serveRuntime) {
+		select {
+		case closedCh <- struct{}{}:
+		default:
+		}
+	}
 	previousHook := serveRuntimeClosedHook.Swap(&hook)
 	t.Cleanup(func() { serveRuntimeClosedHook.Store(previousHook) })
 	ctx := core.ContextWithCallID(f.ctx, "continue-drill")
@@ -648,18 +655,10 @@ func TestHostedChildContinuesCompletedSession(t *testing.T) {
 	}
 	// The resumed run is stateful, which startResponseRun never closes; the
 	// child environment must, or every continuation leaks its runtime.
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		closedMu.Lock()
-		n := closed
-		closedMu.Unlock()
-		if n > 0 {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("continued child runtime was never closed")
-		}
-		time.Sleep(10 * time.Millisecond)
+	select {
+	case <-closedCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("continued child runtime was never closed")
 	}
 }
 

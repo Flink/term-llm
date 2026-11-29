@@ -65,9 +65,10 @@ func TestMCPPolicyRunnerFiltersImplicitSelections(t *testing.T) {
 }
 
 func TestMCPPolicyServeNextTurnRefreshesAndCleansSelection(t *testing.T) {
+	server := newServeMCPHTTPTestServer(t)
 	for _, state := range []string{"persisted", "no-store", "no-row"} {
 		t.Run(state, func(t *testing.T) {
-			writeServeMCPConfig(t, map[string]mcp.ServerConfig{"greeter": {Command: os.Args[0], Env: map[string]string{runServeMCPHandlerTestServerEnv: "1"}}})
+			writeServeMCPConfig(t, map[string]mcp.ServerConfig{"greeter": server})
 			writeServePolicy(t, "{}")
 			store := newServeMCPTestStore(t)
 			const id = "next-turn-policy"

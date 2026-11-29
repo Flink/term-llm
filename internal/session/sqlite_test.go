@@ -487,9 +487,7 @@ func TestSQLiteStoreReadsDoNotQueueBehindWriterConnection(t *testing.T) {
 }
 
 func TestSQLiteStoreListByNumberCursorReturnsCompleteSessions(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	store, err := NewSQLiteStore(DefaultConfig())
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
@@ -817,9 +815,7 @@ func TestInitSchemaFailedMigrationRollsBackSchemaAndVersion(t *testing.T) {
 }
 
 func TestSQLiteStoreGetMessagesFromHonorsLimit(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	store, err := NewSQLiteStore(DefaultConfig())
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
@@ -862,9 +858,7 @@ func TestSQLiteStoreGetMessagesFromHonorsLimit(t *testing.T) {
 }
 
 func TestSQLiteStoreMaxMessageSequencesBatchesSessions(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	store, err := NewSQLiteStore(DefaultConfig())
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
@@ -898,9 +892,7 @@ func TestSQLiteStoreMaxMessageSequencesBatchesSessions(t *testing.T) {
 }
 
 func TestSQLiteStoreGetMessagesPageDescendingHonorsBeforeSeqAndLimit(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	store, err := NewSQLiteStore(DefaultConfig())
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
@@ -947,9 +939,7 @@ func TestSQLiteStoreGetMessagesPageDescendingHonorsBeforeSeqAndLimit(t *testing.
 	}
 }
 func TestSQLiteStoreGetLatestVisibleMessageIDSkipsInvisibleTail(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	store, err := NewSQLiteStore(DefaultConfig())
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
@@ -990,9 +980,7 @@ func TestSQLiteStoreGetLatestVisibleMessageIDSkipsInvisibleTail(t *testing.T) {
 }
 
 func TestSQLiteStorePersistsCompactionTailFlag(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	store, err := NewSQLiteStore(DefaultConfig())
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
@@ -1053,9 +1041,7 @@ func TestSQLiteStorePersistsCompactionTailFlag(t *testing.T) {
 }
 
 func TestSQLiteStoreMessageCountExcludesNonChatBubbleRowsOnAdd(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	store, err := NewSQLiteStore(DefaultConfig())
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
@@ -1085,9 +1071,7 @@ func TestSQLiteStoreMessageCountExcludesNonChatBubbleRowsOnAdd(t *testing.T) {
 }
 
 func TestSQLiteStoreMessageCountExcludesNonChatBubbleRowsOnReplaceMessages(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	store, err := NewSQLiteStore(DefaultConfig())
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
@@ -1167,9 +1151,7 @@ func TestSQLiteStoreMigration27BackfillsChatBubbleMessageCount(t *testing.T) {
 }
 
 func TestSQLiteStoreMessageCountTriggersHandleDeleteAndCompactionTailUpdates(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	store, err := NewSQLiteStore(DefaultConfig())
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
@@ -1255,9 +1237,7 @@ func assertListedMessageCount(t *testing.T, store *SQLiteStore, want int) {
 }
 
 func TestSQLiteStoreReplaceMessagesPreservesUnchangedPrefix(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	store, err := NewSQLiteStore(DefaultConfig())
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
@@ -1358,9 +1338,7 @@ func TestSQLiteStoreReplaceMessagesPreservesUnchangedPrefix(t *testing.T) {
 }
 
 func TestSQLiteStoreReplaceMessagesRecomputesActivityMetadata(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	store, err := NewSQLiteStore(DefaultConfig())
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
@@ -1431,9 +1409,7 @@ func queryReplaceActivityMetadata(t *testing.T, store *SQLiteStore, sessionID st
 }
 
 func TestSQLiteStoreReplaceMessagesFallsBackForDuplicateSequences(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	store, err := NewSQLiteStore(DefaultConfig())
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
@@ -1487,9 +1463,7 @@ func TestSQLiteStoreReplaceMessagesFallsBackForDuplicateSequences(t *testing.T) 
 }
 
 func TestSQLiteStoreReplaceMessagesPreservesTurnIndex(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	store, err := NewSQLiteStore(DefaultConfig())
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
@@ -1525,9 +1499,7 @@ func TestSQLiteStoreReplaceMessagesPreservesTurnIndex(t *testing.T) {
 }
 
 func TestSQLiteStoreReplaceMessagesClearsCompactionBoundary(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	store, err := NewSQLiteStore(DefaultConfig())
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
@@ -1557,9 +1529,7 @@ func TestSQLiteStoreReplaceMessagesClearsCompactionBoundary(t *testing.T) {
 }
 
 func TestLoadActiveMessagesClearsStaleCompactionBoundary(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	store, err := NewSQLiteStore(DefaultConfig())
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
@@ -1599,9 +1569,7 @@ func TestLoadActiveMessagesClearsStaleCompactionBoundary(t *testing.T) {
 }
 
 func TestSQLiteStoreSearchEscapesUserQueryForFTS(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	store, err := NewSQLiteStore(DefaultConfig())
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
@@ -1642,9 +1610,7 @@ func TestSQLiteStoreSearchEscapesUserQueryForFTS(t *testing.T) {
 }
 
 func TestSQLiteStoreSearchReturnsDistinctFilteredSessionMatches(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	store, err := NewSQLiteStore(DefaultConfig())
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
@@ -1752,9 +1718,7 @@ func TestSQLiteStoreSearchReturnsDistinctFilteredSessionMatches(t *testing.T) {
 }
 
 func TestSQLiteStorePersistsDeveloperMessages(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	store, err := NewSQLiteStore(DefaultConfig())
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("failed to create sqlite store: %v", err)
 	}
@@ -1784,9 +1748,7 @@ func TestSQLiteStorePersistsDeveloperMessages(t *testing.T) {
 }
 
 func TestSQLiteStorePersistsEventMessages(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	store, err := NewSQLiteStore(DefaultConfig())
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("failed to create sqlite store: %v", err)
 	}
@@ -1820,9 +1782,7 @@ func TestSQLiteStorePersistsEventMessages(t *testing.T) {
 }
 
 func TestSQLiteStoreAddMessageBumpsLastMessageAt(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	store, err := NewSQLiteStore(DefaultConfig())
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
@@ -2118,9 +2078,7 @@ func TestSQLiteStoreMigratesMessagesTableToAllowDeveloperRole(t *testing.T) {
 }
 
 func TestSQLiteStoreGeneratedTitleRoundTrip(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	store, err := NewSQLiteStore(DefaultConfig())
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("failed to create sqlite store: %v", err)
 	}
@@ -2177,9 +2135,7 @@ func TestSQLiteStoreGeneratedTitleRoundTrip(t *testing.T) {
 }
 
 func TestSQLiteStoreUpdateGeneratedTitleDoesNotClobberMetadata(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	store, err := NewSQLiteStore(DefaultConfig())
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("failed to create sqlite store: %v", err)
 	}
@@ -2231,9 +2187,7 @@ func TestSQLiteStoreUpdateGeneratedTitleDoesNotClobberMetadata(t *testing.T) {
 }
 
 func TestSQLiteStoreUpdateGeneratedTitleReturnsErrNotFound(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	store, err := NewSQLiteStore(DefaultConfig())
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("failed to create sqlite store: %v", err)
 	}
@@ -2246,9 +2200,7 @@ func TestSQLiteStoreUpdateGeneratedTitleReturnsErrNotFound(t *testing.T) {
 }
 
 func TestSQLiteStoreSessionOriginRoundTripAndFiltering(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	store, err := NewSQLiteStore(DefaultConfig())
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("failed to create sqlite store: %v", err)
 	}
@@ -2338,9 +2290,7 @@ func TestSQLiteStoreSessionOriginRoundTripAndFiltering(t *testing.T) {
 }
 
 func TestSQLiteStoreUpdateMetricsIncludesCachedTokens(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	store, err := NewSQLiteStore(DefaultConfig())
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("failed to create sqlite store: %v", err)
 	}
@@ -2437,7 +2387,7 @@ func TestSQLiteStoreUpdateMetricsIncludesCachedTokens(t *testing.T) {
 }
 
 func TestUpdateDoesNotClearNamedAgentFromStaleSnapshot(t *testing.T) {
-	store, err := NewSQLiteStore(Config{Enabled: true, Path: filepath.Join(t.TempDir(), "sessions.db")})
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2477,9 +2427,7 @@ func TestUpdateDoesNotClearNamedAgentFromStaleSnapshot(t *testing.T) {
 }
 
 func TestUpdateDoesNotClobberTokenMetrics(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	store, err := NewSQLiteStore(DefaultConfig())
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("failed to create sqlite store: %v", err)
 	}
@@ -2545,9 +2493,7 @@ func TestUpdateDoesNotClobberTokenMetrics(t *testing.T) {
 }
 
 func TestUpdateDoesNotClobberUserTurns(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	store, err := NewSQLiteStore(DefaultConfig())
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("failed to create sqlite store: %v", err)
 	}
@@ -2587,9 +2533,7 @@ func TestUpdateDoesNotClobberUserTurns(t *testing.T) {
 }
 
 func TestSQLiteStoreCreatesMessagesSessionRoleIndex(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	store, err := NewSQLiteStore(DefaultConfig())
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
@@ -2638,9 +2582,7 @@ func TestSQLiteStoreCustomPath(t *testing.T) {
 }
 
 func TestSQLiteStoreProviderStateRoundTrip(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	store, err := NewSQLiteStore(DefaultConfig())
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
@@ -2695,9 +2637,7 @@ func TestSQLiteStoreProviderStateRoundTrip(t *testing.T) {
 }
 
 func TestSQLiteStoreProviderKeyRoundTrip(t *testing.T) {
-	t.Setenv("XDG_DATA_HOME", t.TempDir())
-
-	store, err := NewSQLiteStore(DefaultConfig())
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("failed to create sqlite store: %v", err)
 	}
@@ -3119,7 +3059,7 @@ func TestSQLiteStoreAddMessageConcurrentAutoSequence(t *testing.T) {
 }
 
 func TestSQLiteStoreSidebarListUsesActivityIndexes(t *testing.T) {
-	store, err := NewSQLiteStore(Config{Enabled: true, Path: filepath.Join(t.TempDir(), "sessions.db")})
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}

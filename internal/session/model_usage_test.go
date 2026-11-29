@@ -12,7 +12,7 @@ import (
 // upserts, ordering and the ON DELETE CASCADE are all SQLite behaviour.
 func newModelUsageStore(t *testing.T) *SQLiteStore {
 	t.Helper()
-	store, err := NewSQLiteStore(Config{Enabled: true, Path: filepath.Join(t.TempDir(), "sessions.db")})
+	store, err := NewSQLiteStore(Config{Enabled: true, Path: ":memory:"})
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}

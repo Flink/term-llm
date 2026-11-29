@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/term-llm/term-llm/internal/llm/core"
@@ -52,37 +53,39 @@ func (s *gatedToolStream) Recv() (core.Event, error) {
 func (s *gatedToolStream) Close() error { return nil }
 
 func TestStreamAdapterCloseUnblocksBlockedGuardianEmit(t *testing.T) {
-	adapter := NewStreamAdapter(1)
-	if !adapter.emit(context.Background(), TextEvent("fill")) {
-		t.Fatal("failed to fill adapter buffer")
-	}
-
-	emitDone := make(chan bool, 1)
-	go func() {
-		emitDone <- adapter.EmitGuardian(context.Background(), tools.GuardianEvent{Message: "guardian: approved"})
-	}()
-	// Give the emitter time to block behind the full channel before closing.
-	time.Sleep(20 * time.Millisecond)
-
-	closeDone := make(chan struct{})
-	go func() {
-		adapter.closeEvents()
-		close(closeDone)
-	}()
-
-	select {
-	case <-closeDone:
-	case <-time.After(time.Second):
-		t.Fatal("adapter close blocked behind guardian emit")
-	}
-	select {
-	case accepted := <-emitDone:
-		if accepted {
-			t.Fatal("blocked guardian emit succeeded while adapter was closing")
+	synctest.Test(t, func(t *testing.T) {
+		adapter := NewStreamAdapter(1)
+		if !adapter.emit(context.Background(), TextEvent("fill")) {
+			t.Fatal("failed to fill adapter buffer")
 		}
-	case <-time.After(time.Second):
-		t.Fatal("guardian emit did not unblock when adapter closed")
-	}
+
+		emitDone := make(chan bool, 1)
+		go func() {
+			emitDone <- adapter.EmitGuardian(context.Background(), tools.GuardianEvent{Message: "guardian: approved"})
+		}()
+		// Wait until the emitter blocks behind the full channel before closing.
+		synctest.Wait()
+
+		closeDone := make(chan struct{})
+		go func() {
+			adapter.closeEvents()
+			close(closeDone)
+		}()
+
+		select {
+		case <-closeDone:
+		case <-time.After(time.Second):
+			t.Fatal("adapter close blocked behind guardian emit")
+		}
+		select {
+		case accepted := <-emitDone:
+			if accepted {
+				t.Fatal("blocked guardian emit succeeded while adapter was closing")
+			}
+		case <-time.After(time.Second):
+			t.Fatal("guardian emit did not unblock when adapter closed")
+		}
+	})
 }
 
 func TestStreamAdapterSerializesGuardianBeforeToolEnd(t *testing.T) {
@@ -475,29 +478,33 @@ func (s *retryDelayStream) Recv() (core.Event, error) {
 	if err == nil && !s.delayed && event.Type == core.EventTextDelta {
 		s.delayed = true
 		time.Sleep(60 * time.Millisecond)
+	} else if err == nil && event.Type == core.EventUsage {
+		time.Sleep(time.Millisecond)
 	}
 	return event, err
 }
 
 func TestStreamAdapterRetryWaitExcludedFromReplacementTTFT(t *testing.T) {
-	stream := &retryDelayStream{testStream: testStream{events: []core.Event{
-		{Type: core.EventAttemptDiscard},
-		{Type: core.EventRetry, RetryWaitSecs: 0.04},
-		{Type: core.EventTextDelta, Text: "replacement"},
-		{Type: core.EventUsage, Use: &core.Usage{InputTokens: 2, OutputTokens: 3}},
-	}}}
-	adapter := NewStreamAdapter(10)
-	adapter.Stats().RequestStart()
-	go adapter.ProcessStream(context.Background(), stream)
-	for range adapter.Events() {
-	}
-	calls, _ := adapter.Stats().UsageCalls()
-	if len(calls) != 1 || !calls[0].ObservedOutput {
-		t.Fatalf("replacement call = %+v", calls)
-	}
-	if calls[0].TTFT < 10*time.Millisecond || calls[0].TTFT > 45*time.Millisecond {
-		t.Fatalf("replacement TTFT = %s, want retry wait excluded", calls[0].TTFT)
-	}
+	synctest.Test(t, func(t *testing.T) {
+		stream := &retryDelayStream{testStream: testStream{events: []core.Event{
+			{Type: core.EventAttemptDiscard},
+			{Type: core.EventRetry, RetryWaitSecs: 0.04},
+			{Type: core.EventTextDelta, Text: "replacement"},
+			{Type: core.EventUsage, Use: &core.Usage{InputTokens: 2, OutputTokens: 3}},
+		}}}
+		adapter := NewStreamAdapter(10)
+		adapter.Stats().RequestStart()
+		go adapter.ProcessStream(context.Background(), stream)
+		for range adapter.Events() {
+		}
+		calls, _ := adapter.Stats().UsageCalls()
+		if len(calls) != 1 || !calls[0].ObservedOutput {
+			t.Fatalf("replacement call = %+v", calls)
+		}
+		if calls[0].TTFT < 10*time.Millisecond || calls[0].TTFT > 45*time.Millisecond {
+			t.Fatalf("replacement TTFT = %s, want retry wait excluded", calls[0].TTFT)
+		}
+	})
 }
 
 func TestStreamAdapterAssociatesUsageWithModelSwitches(t *testing.T) {

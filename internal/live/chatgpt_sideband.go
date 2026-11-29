@@ -28,11 +28,19 @@ const (
 
 // sidebandConfig configures the control-channel connection.
 type sidebandConfig struct {
-	BaseURL   string
-	CallID    string
-	SessionID string
-	Auth      AuthFunc
-	Dialer    *websocket.Dialer
+	BaseURL        string
+	CallID         string
+	SessionID      string
+	Auth           AuthFunc
+	Dialer         *websocket.Dialer
+	InitialBackoff time.Duration // zero uses sidebandInitialBackoff
+}
+
+func (c sidebandConfig) initialBackoff() time.Duration {
+	if c.InitialBackoff > 0 {
+		return c.InitialBackoff
+	}
+	return sidebandInitialBackoff
 }
 
 // sideband is the provider control channel: it delivers events and carries
@@ -93,7 +101,7 @@ func (s *sideband) Events() <-chan Event { return s.events }
 func (s *sideband) run(endpoint string, conn *websocket.Conn) {
 	defer close(s.finished)
 	defer close(s.events)
-	backoff := sidebandInitialBackoff
+	backoff := s.cfg.initialBackoff()
 	failures := 0
 	for {
 		s.readPump(conn)
@@ -129,7 +137,7 @@ func (s *sideband) redial(endpoint string, backoff *time.Duration, failures *int
 		conn, err := s.dial(ctx, endpoint, true)
 		cancel()
 		if err == nil {
-			*backoff = sidebandInitialBackoff
+			*backoff = s.cfg.initialBackoff()
 			*failures = 0
 			return conn, nil
 		}

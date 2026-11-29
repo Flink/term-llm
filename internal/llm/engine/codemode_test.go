@@ -27,7 +27,15 @@ func (t codeTestTool) Spec() core.ToolSpec            { return core.ToolSpec{Nam
 func (t codeTestTool) Execute(ctx context.Context, args json.RawMessage) (core.ToolOutput, error) {
 	return t.run(ctx, args)
 }
-func newCodeEngine() *Engine { return NewEngine(mockprovider.NewMockProvider("code-test"), nil) }
+func newCodeEngine() *Engine {
+	return NewEngine(mockprovider.NewMockProvider("code-test"), nil)
+}
+
+func newFastSettleCodeEngine() *Engine {
+	e := newCodeEngine()
+	e.codeModeSessions.outputSettle = time.Millisecond
+	return e
+}
 func admitTestCell(t *testing.T, e *Engine) *nestedCell {
 	t.Helper()
 	c, err := e.admitCodeCell(context.Background(), "outer", corestream.Sender{})

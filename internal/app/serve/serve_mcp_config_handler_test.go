@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 
@@ -213,7 +212,8 @@ func TestMCPConfigRegistryInstallAndSessionEnable(t *testing.T) {
 	}
 
 	// A server added after the runtime was created can be enabled by PATCH.
-	install := mcpConfigRequest(t, srv, "POST", "/v1/mcp/servers", `{"kind":"config","name":"greeter","config":{"command":"`+os.Args[0]+`","env":{"`+runServeMCPHandlerTestServerEnv+`":"1"}}}`)
+	greeter := newServeMCPHTTPTestServer(t)
+	install := mcpConfigRequest(t, srv, "POST", "/v1/mcp/servers", `{"kind":"config","name":"greeter","config":{"type":"http","url":"`+greeter.URL+`"}}`)
 	if install.Code != 201 {
 		t.Fatalf("install greeter: %d %s", install.Code, install.Body.String())
 	}

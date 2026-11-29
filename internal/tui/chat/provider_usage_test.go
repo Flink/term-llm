@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/term-llm/term-llm/internal/llm/providerusage"
@@ -77,15 +78,17 @@ func TestCmdProviderUsageReportsFetchErrors(t *testing.T) {
 }
 
 func TestCmdProviderUsageWithoutFetcher(t *testing.T) {
-	m := newCmdTestModel(&mockStore{})
-	m.providerKey = "chatgpt"
-	m.setTextareaValue("/usage")
-	updated, cmd := m.ExecuteCommand("/usage")
-	m = updated.(*Model)
-	if cmd != nil {
-		_ = cmd()
-	}
-	if !strings.Contains(m.footerMessage, "not available") || m.textarea.Value() != "/usage" {
-		t.Fatalf("footer = %q draft = %q", m.footerMessage, m.textarea.Value())
-	}
+	synctest.Test(t, func(t *testing.T) {
+		m := newCmdTestModel(&mockStore{})
+		m.providerKey = "chatgpt"
+		m.setTextareaValue("/usage")
+		updated, cmd := m.ExecuteCommand("/usage")
+		m = updated.(*Model)
+		if cmd != nil {
+			_ = cmd()
+		}
+		if !strings.Contains(m.footerMessage, "not available") || m.textarea.Value() != "/usage" {
+			t.Fatalf("footer = %q draft = %q", m.footerMessage, m.textarea.Value())
+		}
+	})
 }
