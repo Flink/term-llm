@@ -312,7 +312,7 @@ func TestDeferredBoundaryDoesNotClobberPostCompactionStreamingContext(t *testing
 	}
 }
 
-func TestEnsureContextMessagesResetsBaselineWhenMutatingPrefix(t *testing.T) {
+func TestOpenTurnResetsBaselineWhenMutatingPrefix(t *testing.T) {
 	baseMessages := []session.Message{
 		{Role: core.RoleUser, Parts: []core.Part{{Type: core.PartText, Text: "hello"}}, TextContent: "hello", Sequence: 0},
 		{Role: core.RoleAssistant, Parts: []core.Part{{Type: core.PartText, Text: "hi"}}, TextContent: "hi", Sequence: 1},
@@ -346,7 +346,9 @@ func TestEnsureContextMessagesResetsBaselineWhenMutatingPrefix(t *testing.T) {
 			m.engine.SetContextEstimateBaseline(100_000, len(baseMessages))
 			tt.setup(m)
 
-			m.ensureContextMessages()
+			if _, err := m.openTurn(m.newUserTurn([]core.Part{{Type: core.PartText, Text: "next"}}, "next"), "next"); err != nil {
+				t.Fatal(err)
+			}
 
 			if total, count := m.engine.ContextEstimateBaseline(); total != 0 || count != 0 {
 				t.Fatalf("ContextEstimateBaseline() = (%d, %d), want (0, 0)", total, count)

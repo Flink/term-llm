@@ -131,45 +131,83 @@ func PromptForGrokAuth() (*credentials.GrokCredentials, error) {
 	fmt.Fprintln(grokAuthOutput, "Grok subscription provider requires xAI authentication.")
 	sigCtx, stop := grokAuthContext()
 	defer stop()
-	device, err := grokOAuthClient.RequestDeviceCode(sigCtx)
+	var waiting bool
+	creds, err := loginGrok(sigCtx, func(event DeviceCodeEvent) error {
+		fmt.Fprintln(grokAuthOutput, "\nTo sign in with Grok:")
+		if event.VerificationURLComplete != "" {
+			fmt.Fprintf(grokAuthOutput, "  Open: %s\n", event.VerificationURLComplete)
+		}
+		fmt.Fprintf(grokAuthOutput, "  Or open: %s\n  Code:    %s\n\n", event.VerificationURL, event.UserCode)
+		fmt.Fprint(grokAuthOutput, "Waiting for approval (Ctrl-C to cancel)...")
+		waiting = true
+		return nil
+	})
+	if err != nil {
+		if waiting && !errors.Is(err, ErrOAuthCredentialSave) {
+			fmt.Fprintln(grokAuthOutput)
+		}
+		return nil, err
+	}
+	fmt.Fprintln(grokAuthOutput, " done!\nAuthentication successful!")
+	return creds, nil
+}
+
+// LoginGrokDevice signs in without prompting or opening a browser. It emits the
+// device instructions before polling and returns success only after saving.
+func LoginGrokDevice(ctx context.Context, emit func(DeviceCodeEvent) error) error {
+	_, err := loginGrok(ctx, emit)
+	return err
+}
+
+func loginGrok(ctx context.Context, emit func(DeviceCodeEvent) error) (*credentials.GrokCredentials, error) {
+	device, err := grokOAuthClient.RequestDeviceCode(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("start Grok authentication: %w", err)
 	}
 	if err := oauth.ValidateGrokDeviceCodeForDisplay(device); err != nil {
 		return nil, fmt.Errorf("start Grok authentication: %w", err)
 	}
-	fmt.Fprintln(grokAuthOutput, "\nTo sign in with Grok:")
-	if device.VerificationURIComplete != "" {
-		fmt.Fprintf(grokAuthOutput, "  Open: %s\n", device.VerificationURIComplete)
+	if err := emit(DeviceCodeEvent{
+		VerificationURL: device.VerificationURI, VerificationURLComplete: device.VerificationURIComplete,
+		UserCode: device.UserCode, ExpiresIn: device.ExpiresIn,
+	}); err != nil {
+		return nil, err
 	}
-	fmt.Fprintf(grokAuthOutput, "  Or open: %s\n  Code:    %s\n\n", device.VerificationURI, device.UserCode)
-	fmt.Fprint(grokAuthOutput, "Waiting for approval (Ctrl-C to cancel)...")
-	token, err := grokOAuthClient.PollDeviceToken(sigCtx, device)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	creds, err := authorizeGrokDevice(ctx, device)
 	if err != nil {
-		fmt.Fprintln(grokAuthOutput)
 		return nil, fmt.Errorf("Grok authentication failed: %w", err)
 	}
-	accountID, err := grokOAuthClient.UserInfo(sigCtx, token.AccessToken)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := credentials.SaveGrokCredentials(creds); err != nil {
+		return nil, &oauthCredentialSaveError{fmt.Errorf("save Grok credentials: %w", err)}
+	}
+	return creds, nil
+}
+
+func authorizeGrokDevice(ctx context.Context, device *oauth.GrokDeviceCode) (*credentials.GrokCredentials, error) {
+	token, err := grokOAuthClient.PollDeviceToken(ctx, device)
 	if err != nil {
-		fmt.Fprintln(grokAuthOutput)
-		return nil, fmt.Errorf("Grok authentication failed: %w", err)
+		return nil, err
+	}
+	accountID, err := grokOAuthClient.UserInfo(ctx, token.AccessToken)
+	if err != nil {
+		return nil, err
 	}
 	expiresAt, err := oauth.GrokExpiryUnix(time.Now().Unix(), token.ExpiresIn)
 	if err != nil {
-		fmt.Fprintln(grokAuthOutput)
-		return nil, fmt.Errorf("Grok authentication failed: %w", err)
+		return nil, err
 	}
-	creds := &credentials.GrokCredentials{
+	return &credentials.GrokCredentials{
 		AccessToken:  token.AccessToken,
 		RefreshToken: token.RefreshToken,
 		ExpiresAt:    expiresAt,
 		AccountID:    accountID,
-	}
-	if err := credentials.SaveGrokCredentials(creds); err != nil {
-		return nil, fmt.Errorf("save Grok credentials: %w", err)
-	}
-	fmt.Fprintln(grokAuthOutput, " done!\nAuthentication successful!")
-	return creds, nil
+	}, nil
 }
 
 // LogoutGrok best-effort revokes the refresh token and always removes the same

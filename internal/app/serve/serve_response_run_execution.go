@@ -160,15 +160,9 @@ func (s *serveServer) executeResponseRun(runCtx context.Context, releaseReload, 
 				return
 			}
 		}
-		errType := "invalid_request_error"
-		errMessage := err.Error()
-		if runTimedOut || errors.Is(err, context.DeadlineExceeded) {
-			errType = "timeout_error"
-			errMessage = responseRunDeadlineMessage(runCtx, s.responseTimeout())
-		} else if errors.Is(err, errServeSessionBusy) {
-			errType = "conflict_error"
-		} else if errors.Is(err, errServeSessionPersistence) {
-			errType = "server_error"
+		errType, errMessage := responseRunErrorType(err), err.Error()
+		if runTimedOut || errType == "timeout_error" {
+			errType, errMessage = "timeout_error", responseRunDeadlineMessage(runCtx, s.responseTimeout())
 		}
 		// A busy rejection never owned this turn's runtime. Do not persist it,
 		// even when a concurrent timeout changes its client-facing error type.
@@ -280,4 +274,17 @@ func (s *serveServer) bindResponseRunCallbacks(runCtx context.Context, runtime *
 		progress.close()
 	}
 
+}
+
+// responseRunErrorType classifies a failed response run for its client.
+func responseRunErrorType(err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout_error"
+	case errors.Is(err, errServeSessionBusy):
+		return "conflict_error"
+	case errors.Is(err, errServeSessionPersistence):
+		return "server_error"
+	}
+	return "invalid_request_error"
 }

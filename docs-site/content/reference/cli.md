@@ -187,6 +187,10 @@ Sign in to OAuth providers (ChatGPT, Grok, GitHub Copilot)
 
 Sign in to an OAuth provider
 
+| Flag | Type | Description |
+|---|---|---|
+| `--json` | bool | Emit JSON sign-in events for ChatGPT or Grok without opening a browser |
+
 ### `term-llm auth logout`
 
 Clear stored credentials for an OAuth provider
@@ -1405,6 +1409,7 @@ Install or reconcile a service (defaults to web)
 | `--no-start` | bool | Write managed files without enabling or starting the service |
 | `--print-setup-code` | bool | Explicitly print the temporary enrollment code even to redirected output |
 | `--refresh-env` | bool | Replace the saved PATH/SHELL/LANG/XDG environment with this shell's on reinstall |
+| `--register-only` | bool | On macOS, register a fresh service with login autostart off, without starting or replacing a service |
 | `--secret` | stringArray | Securely prompt for a named credential (repeatable; never a value on argv) |
 | `--secrets-file` | string | Import literal KEY=value credentials from a private file |
 | `--working-directory` | string | Working directory (default: home; preserved on reinstall) |
@@ -1583,6 +1588,26 @@ Add tags to a session
 ### `term-llm sessions untag`
 
 Remove tags from a session
+
+### `term-llm setup`
+
+Inspect and configure local providers
+
+### `term-llm setup apply`
+
+Apply local provider selections from JSON on stdin
+
+| Flag | Type | Description |
+|---|---|---|
+| `--json` | bool | Use the versioned JSON interface |
+
+### `term-llm setup inspect`
+
+Inspect configuration and local provider credentials
+
+| Flag | Type | Description |
+|---|---|---|
+| `--json` | bool | Use the versioned JSON interface |
 
 ### `term-llm skills`
 

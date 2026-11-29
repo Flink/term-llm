@@ -421,12 +421,15 @@ func TestServeRuntimeOwnedEngineResetsStatelessConversation(t *testing.T) {
 	}
 }
 
-func TestServeRuntimeNonPersistentRunsStillExecute(t *testing.T) {
+// A run without a store still executes. A run whose store cannot set up its
+// session must not: stateful or not, its turn would never be saved.
+func TestServeRuntimeRunsOnlyWhenItsSessionCanPersist(t *testing.T) {
 	storeErr := errors.New("database unavailable")
 	tests := []struct {
 		name     string
 		stateful bool
 		store    session.Store
+		refused  bool
 	}{
 		{
 			name:     "stateless with failing store",
@@ -435,6 +438,7 @@ func TestServeRuntimeNonPersistentRunsStillExecute(t *testing.T) {
 				Store: newServeRuntimeTestStore(),
 				err:   storeErr,
 			},
+			refused: true,
 		},
 		{
 			name:     "stateful with store disabled",
@@ -460,6 +464,12 @@ func TestServeRuntimeNonPersistentRunsStillExecute(t *testing.T) {
 				core.Request{SessionID: "sess-non-persistent"},
 				func(core.Event) error { return nil },
 			)
+			if tc.refused {
+				if !errors.Is(err, errServeSessionPersistence) || len(provider.Requests) != 0 {
+					t.Fatalf("RunWithEvents() error = %v with %d provider requests, want %v and none", err, len(provider.Requests), errServeSessionPersistence)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatalf("RunWithEvents() error = %v", err)
 			}
@@ -1580,7 +1590,10 @@ func TestServeRuntimePersistsInputBeforeFirstProviderEvent(t *testing.T) {
 	}
 }
 
-func TestServeRuntimeRetriesInitialSnapshotBeforeAppending(t *testing.T) {
+// A failed initial snapshot refuses the run before the provider is called, so
+// no answer or tool effect can belong to an unsaved turn. The caller's retry of
+// the same input then commits the whole transcript.
+func TestServeRuntimeRefusesRunWhenInitialSnapshotFails(t *testing.T) {
 	store := newServeRuntimeTestStore()
 	store.replaceFailures[1] = errors.New("initial snapshot failed")
 
@@ -1602,16 +1615,33 @@ func TestServeRuntimeRetriesInitialSnapshotBeforeAppending(t *testing.T) {
 		},
 	}
 
-	result, err := rt.Run(context.Background(), true, false, []core.Message{serveRuntimeTextMessage(core.RoleUser, "current user")}, core.Request{
-		SessionID:   "sess-1",
-		Tools:       []core.ToolSpec{tool.Spec()},
-		ToolChoice:  core.ToolChoice{Mode: core.ToolChoiceAuto},
-		MaxTurns:    4,
-		Search:      false,
-		Debug:       false,
-		DebugRaw:    false,
-		Temperature: 0,
-	})
+	run := func() (serveRunResult, error) {
+		return rt.Run(context.Background(), true, false, []core.Message{serveRuntimeTextMessage(core.RoleUser, "current user")}, core.Request{
+			SessionID:  "sess-1",
+			Tools:      []core.ToolSpec{tool.Spec()},
+			ToolChoice: core.ToolChoice{Mode: core.ToolChoiceAuto},
+			MaxTurns:   4,
+		})
+	}
+	if _, err := run(); !errors.Is(err, errServeSessionPersistence) {
+		t.Fatalf("Run() with failed initial snapshot error = %v, want %v", err, errServeSessionPersistence)
+	}
+	if provider.calls != 0 {
+		t.Fatalf("provider calls after refused run = %d, want 0", provider.calls)
+	}
+	rt.sideQuestion.mu.Lock()
+	anchored := append([]core.Message(nil), rt.sideQuestion.anchor.Messages...)
+	rt.sideQuestion.mu.Unlock()
+	for _, msg := range anchored {
+		if core.MessageText(msg) == "current user" {
+			t.Fatal("side questions see the refused, unsaved input")
+		}
+	}
+	if sess, err := store.Get(context.Background(), "sess-1"); err != nil || sess.Status != session.StatusError {
+		t.Fatalf("session after refused run = %+v (%v), want status %q", sess, err, session.StatusError)
+	}
+
+	result, err := run()
 	if err != nil {
 		t.Fatalf("Run() error = %v", err)
 	}

@@ -52,14 +52,18 @@ type fileSettings struct {
 }
 
 func readFileSettings(path string) (*fileSettings, error) {
-	settings := &fileSettings{path: path, empty: true}
 	if path == "" {
-		return settings, nil
+		return &fileSettings{empty: true}, nil
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
+	return parseFileSettings(path, data)
+}
+
+func parseFileSettings(path string, data []byte) (*fileSettings, error) {
+	settings := &fileSettings{path: path, empty: true}
 	var values map[string]any
 	if err := yaml.Unmarshal(data, &values); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
@@ -248,4 +252,71 @@ func decodeSettings(settings map[string]any, cfg *Config, path string) error {
 	}
 	cfg.MCP = policy
 	return nil
+}
+
+// loadUnresolved is Load without credential resolution.
+func loadUnresolved() (*Config, error) {
+	path, err := FindConfigFile()
+	if err != nil {
+		return nil, err
+	}
+	file, err := readFileSettings(path)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read config: %w", err)
+	}
+
+	return decodeConfig(file, (*Config).materializeProxy)
+}
+
+func decodeConfig(file *fileSettings, prepareProxy func(*Config, *fileSettings) error) (*Config, error) {
+	var cfg Config
+	if err := decodeSettings(file.mergedSettings(), &cfg, file.path); err != nil {
+		return nil, fmt.Errorf("failed to unmarshal config: %w", err)
+	}
+	applyProviderModelConfigs(&cfg, providerModelConfigsFromFile(file))
+	if err := validateProviderModels(&cfg); err != nil {
+		return nil, err
+	}
+	markReasoningConfigPresence(&cfg.Reasoning, file)
+	markProviderConfigPresence(&cfg, file)
+	if err := prepareProxy(&cfg, file); err != nil {
+		return nil, err
+	}
+	if err := cfg.ValidateCommit(); err != nil {
+		return nil, err
+	}
+	if err := cfg.Guardian.Classify.Validate(); err != nil {
+		return nil, err
+	}
+	if err := cfg.Tools.GrepRerank.Validate(); err != nil {
+		return nil, err
+	}
+	if err := cfg.Guardian.Fallback.Validate(cfg.Guardian.Backend); err != nil {
+		return nil, err
+	}
+	if err := cfg.ValidateAsk(); err != nil {
+		return nil, err
+	}
+	if err := cfg.ValidateApprovalModes(); err != nil {
+		return nil, err
+	}
+	if err := cfg.ValidateToolDiscovery(); err != nil {
+		return nil, err
+	}
+	if err := cfg.ValidateProviderDiscovery(); err != nil {
+		return nil, err
+	}
+	if err := cfg.ValidateLifecycle(); err != nil {
+		return nil, err
+	}
+	if err := cfg.ValidateShare(); err != nil {
+		return nil, err
+	}
+	if err := cfg.ValidateLive(); err != nil {
+		return nil, err
+	}
+	if cfg.Providers == nil {
+		cfg.Providers = make(map[string]ProviderConfig)
+	}
+	return &cfg, cfg.initializeLinkedDevices()
 }

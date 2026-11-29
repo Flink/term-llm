@@ -27,7 +27,7 @@ Examples:
 
 func init() {
 	rootCmd.AddCommand(serviceCmd)
-	var noStart, dryRun, yes, refreshEnv bool
+	var noStart, registerOnly, dryRun, yes, refreshEnv bool
 	var binary, directory, secretsFile string
 	var secretNames []string
 	install := &cobra.Command{Use: "install [web|hub] [-- serve flags]", Short: "Install or reconcile a service (defaults to web)", RunE: func(cmd *cobra.Command, args []string) error {
@@ -47,9 +47,10 @@ func init() {
 		if !userservice.ValidKind(kind) {
 			return fmt.Errorf("choose web or hub")
 		}
-		return serviceApp.Install(cmd, kind, launch, service.InstallOptions{Binary: binary, Directory: directory, SecretsFile: secretsFile, SecretNames: secretNames, NoStart: noStart, DryRun: dryRun, Yes: yes, RefreshEnv: refreshEnv, Custom: cmd.ArgsLenAtDash() >= 0})
+		return serviceApp.Install(cmd, kind, launch, service.InstallOptions{Binary: binary, Directory: directory, SecretsFile: secretsFile, SecretNames: secretNames, NoStart: noStart, RegisterOnly: registerOnly, DryRun: dryRun, Yes: yes, RefreshEnv: refreshEnv, Custom: cmd.ArgsLenAtDash() >= 0})
 	}}
 	install.Flags().BoolVar(&noStart, "no-start", false, "Write managed files without enabling or starting the service")
+	install.Flags().BoolVar(&registerOnly, "register-only", false, "On macOS, register a fresh service with login autostart off, without starting or replacing a service")
 	install.Flags().BoolVar(&dryRun, "dry-run", false, "Print the launch plan and native definition without writing files or secrets")
 	install.Flags().BoolVarP(&yes, "yes", "y", false, "Do not prompt to open the browser")
 	install.Flags().StringVar(&binary, "binary", "", "Executable to supervise (default: this executable)")

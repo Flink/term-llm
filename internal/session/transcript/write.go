@@ -132,3 +132,26 @@ func ReadLinkedToolReceipt(ctx context.Context, store session.Store, sessionID, 
 	}
 	return notificationdb.LinkedToolReceipt{}, nil
 }
+
+// AppendTurnInput stores the rows that open a turn, in order, before the model
+// is called: a turn whose input is not durable must not run. Stores with batch
+// capability, which every writable session store has, commit every row or none
+// and count user turns in the same transaction. Others stop at the first row
+// that is not stored and may keep the rows before it.
+func AppendTurnInput(ctx context.Context, store session.Store, sessionID string, rows ...*session.Message) error {
+	if writer, ok := store.(session.BatchTranscriptRevisionWriter); ok && session.SupportsBatchTranscriptWriter(store) {
+		if _, err := writer.AppendMessagesWithTranscriptRev(ctx, sessionID, rows); err != nil {
+			return fmt.Errorf("save turn input to session %s: %w", sessionID, err)
+		}
+		return nil
+	}
+	for _, row := range rows {
+		if err := store.AddMessage(ctx, sessionID, row); err != nil {
+			return fmt.Errorf("save %s message to session %s: %w", row.Role, sessionID, err)
+		}
+		if row.Role == core.RoleUser {
+			_ = store.IncrementUserTurns(ctx, sessionID)
+		}
+	}
+	return nil
+}

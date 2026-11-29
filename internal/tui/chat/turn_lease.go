@@ -199,10 +199,6 @@ func (l *turnLease) release(outcome session.ResponseRunState) (finalized *attent
 		ctx, cancel := context.WithTimeout(context.Background(), turnLeaseReleaseTimeout)
 		defer cancel()
 		rev, ok := l.transcriptRev(ctx)
-		if ok && l.noteRev != nil {
-			// This process owned the turn, so every revision up to here is its own.
-			l.noteRev(l.sessionID, rev)
-		}
 		attention, err := l.store.FinalizeResponseRun(ctx, session.ResponseRunTerminal{
 			ResponseID:      l.fence.ResponseID,
 			OwnerInstanceID: l.fence.OwnerInstanceID,
@@ -211,6 +207,12 @@ func (l *turnLease) release(outcome session.ResponseRunState) (finalized *attent
 			FinalRev:        rev,
 			EndedAt:         time.Now(),
 		})
+		if err == nil && ok && l.noteRev != nil {
+			// Finalizing proves this process still owned the turn, so every revision
+			// up to here is its own. A lost lease means another process may have
+			// written since: the next turn must see that as a stale transcript.
+			l.noteRev(l.sessionID, rev)
+		}
 		if err == nil && attention.Changed && l.attention != nil {
 			finalized = &attentionFinalizedMsg{sessionID: l.sessionID, state: attention, store: l.attention}
 		}

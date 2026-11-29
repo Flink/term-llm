@@ -46,6 +46,7 @@ type InstallOptions struct {
 	Binary, Directory, SecretsFile string
 	SecretNames                    []string
 	NoStart, DryRun, Yes, Custom   bool
+	RegisterOnly                   bool
 	// RefreshEnv replaces the recorded account environment (PATH, SHELL,
 	// LANG, XDG locations) with the invoking shell's on reinstall.
 	RefreshEnv bool
@@ -154,6 +155,14 @@ func (a App) installUserService(cmd *cobra.Command, kind string, args []string, 
 	if err != nil {
 		return err
 	}
+	return a.installInEnvironment(cmd, e, kind, args, opts)
+}
+
+func (a App) installInEnvironment(cmd *cobra.Command, e serviceEnvironment, kind string, args []string, opts InstallOptions) error {
+	if opts.RegisterOnly && e.native.OS != "darwin" {
+		return fmt.Errorf("--register-only requires macOS/launchd")
+	}
+	opts.NoStart = opts.NoStart || opts.RegisterOnly
 	path := e.specPath(kind)
 	if !opts.DryRun {
 		unlock, err := e.lock(kind)
@@ -163,8 +172,8 @@ func (a App) installUserService(cmd *cobra.Command, kind string, args []string, 
 		defer unlock()
 	}
 	old, oldErr := userservice.Load(path)
-	if oldErr != nil && !os.IsNotExist(oldErr) {
-		return oldErr
+	if err := checkInstallTarget(path, opts, oldErr); err != nil {
+		return err
 	}
 	if !opts.Custom && oldErr == nil {
 		args = old.Args
@@ -184,7 +193,7 @@ func (a App) installUserService(cmd *cobra.Command, kind string, args []string, 
 		return err
 	}
 	if opts.DryRun {
-		return printServiceDryRun(cmd, e, kind, spec, path)
+		return printServiceDryRun(cmd, e, kind, spec, path, opts.RegisterOnly)
 	}
 
 	if !opts.NoStart {
@@ -202,39 +211,17 @@ func (a App) installUserService(cmd *cobra.Command, kind string, args []string, 
 		}
 	}
 
-	count, err := countServiceInstallCredentials(spec)
+	imported, code, err := a.prepareServiceInstall(cmd, e, kind, &spec, opts)
 	if err != nil {
 		return err
 	}
-	imported, names, err := a.collectServiceSecrets(cmd, e, kind, spec, opts)
-	if err != nil {
-		return err
-	}
-	if err = storeServiceSecrets(cmd, e, kind, &spec, imported, names); err != nil {
-		return err
-	}
-	if _, err = e.credentials(kind).Load(cmd.Context(), spec.Secrets); err != nil {
-		return err
-	}
-	if err = userservice.Save(path, spec); err != nil {
-		return err
-	}
-	code := ""
-	if spec.Auth == "passkey" {
-		if count == 0 {
-			code, err = e.newEnrollment(spec, false, count)
-			if err != nil {
-				return err
-			}
-		}
-	}
-	definitionReplaced, err := e.native.Install(spec, path)
+	definitionReplaced, err := installNativeDefinition(e, spec, path, opts)
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Installed %s user service. Configuration: %s\n", kind, path)
 	if opts.NoStart {
-		a.reportServiceNotStarted(cmd, spec, kind, code)
+		a.reportServiceNotStarted(cmd, spec, kind, code, opts.RegisterOnly)
 		return nil
 	}
 	if err = e.native.Reconcile(cmd.Context(), kind, serviceInstallNeedsRestart(oldErr, old, spec, imported, code, definitionReplaced)); err != nil {
@@ -245,6 +232,67 @@ func (a App) installUserService(cmd *cobra.Command, kind string, args []string, 
 	}
 	a.reportServiceInstalled(cmd, e, spec, kind, code, opts)
 	return nil
+}
+
+func checkInstallTarget(path string, opts InstallOptions, oldErr error) error {
+	if opts.RegisterOnly && !os.IsNotExist(oldErr) {
+		return fmt.Errorf("refusing fresh registration: service specification already exists or cannot be inspected at %s", path)
+	}
+	if oldErr != nil && !os.IsNotExist(oldErr) {
+		return oldErr
+	}
+	return nil
+}
+
+func installNativeDefinition(e serviceEnvironment, spec userservice.Spec, path string, opts InstallOptions) (bool, error) {
+	if opts.RegisterOnly {
+		return false, e.native.InstallFresh(spec, path)
+	}
+	return e.native.Install(spec, path)
+}
+
+func (a App) prepareServiceInstall(cmd *cobra.Command, e serviceEnvironment, kind string, spec *userservice.Spec, opts InstallOptions) (map[string]string, string, error) {
+	count, err := countServiceInstallCredentials(*spec)
+	if err != nil {
+		return nil, "", err
+	}
+	imported, names, err := a.collectServiceSecrets(cmd, e, kind, *spec, opts)
+	if err != nil {
+		return nil, "", err
+	}
+	if opts.RegisterOnly {
+		// Persist the disabled override before making the RunAtLoad plist
+		// visible to launchd. A failed disable must publish nothing.
+		if err := e.native.CheckFreshRegistration(cmd.Context(), kind); err != nil {
+			return nil, "", err
+		}
+		if err := e.native.SetEnabled(cmd.Context(), kind, false); err != nil {
+			return nil, "", err
+		}
+	}
+	if err = storeServiceSecrets(cmd, e, kind, spec, imported, names); err != nil {
+		return nil, "", err
+	}
+	if _, err = e.credentials(kind).Load(cmd.Context(), spec.Secrets); err != nil {
+		return nil, "", err
+	}
+	save := userservice.Save
+	if opts.RegisterOnly {
+		save = userservice.SaveFresh
+	}
+	if err = save(e.specPath(kind), *spec); err != nil {
+		return nil, "", err
+	}
+	code := ""
+	if spec.Auth == "passkey" {
+		if count == 0 {
+			code, err = e.newEnrollment(*spec, false, count)
+			if err != nil {
+				return nil, "", err
+			}
+		}
+	}
+	return imported, code, nil
 }
 
 func (a App) buildServiceInstallSpec(e serviceEnvironment, kind string, args []string, opts InstallOptions, old *userservice.Spec) (userservice.Spec, error) {
@@ -322,10 +370,13 @@ func defaultServiceAuthFile(spec *userservice.Spec, kind string) {
 	}
 }
 
-func printServiceDryRun(cmd *cobra.Command, e serviceEnvironment, kind string, spec userservice.Spec, path string) error {
+func printServiceDryRun(cmd *cobra.Command, e serviceEnvironment, kind string, spec userservice.Spec, path string, registerOnly bool) error {
 	data, err := e.native.Render(spec, path)
 	if err != nil {
 		return err
+	}
+	if registerOnly {
+		fmt.Fprintln(cmd.OutOrStdout(), "Registration only: login autostart off; do not start.")
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Service: %s\nAuth: %s\nURL: %s\nWorking directory: %s\nNative file: %s\n\n%s", kind, spec.Auth, spec.URL, spec.Directory, e.native.Path(kind), data)
 	return nil
@@ -416,8 +467,12 @@ func storeServiceSecrets(cmd *cobra.Command, e serviceEnvironment, kind string, 
 	return nil
 }
 
-func (a App) reportServiceNotStarted(cmd *cobra.Command, spec userservice.Spec, kind, code string) {
-	fmt.Fprintf(cmd.OutOrStdout(), "Not started. Run: term-llm service start %s\n", kind)
+func (a App) reportServiceNotStarted(cmd *cobra.Command, spec userservice.Spec, kind, code string, registerOnly bool) {
+	if registerOnly {
+		fmt.Fprintf(cmd.OutOrStdout(), "Not started. Autostart: off. To start once: term-llm service start %s --no-enable\n", kind)
+	} else {
+		fmt.Fprintf(cmd.OutOrStdout(), "Not started. Run: term-llm service start %s\n", kind)
+	}
 	if code != "" {
 		a.printServiceEnrollment(cmd, spec, code, false)
 	}

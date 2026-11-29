@@ -1756,7 +1756,7 @@ func (rt *serveRuntime) runOnce(ctx context.Context, stateful bool, replaceHisto
 	defer restoreAllowedTools()
 	rt.Touch()
 	persisted := rt.ensurePersistedSession(ctx, req.SessionID, inputMessages)
-	if stateful && rt.store != nil && req.SessionID != "" && !persisted {
+	if rt.store != nil && req.SessionID != "" && !persisted {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return serveRunResult{}, fmt.Errorf("%w: %w", errServeSessionPersistence, ctxErr)
 		}
@@ -1804,20 +1804,6 @@ func (rt *serveRuntime) runOnce(ctx context.Context, stateful bool, replaceHisto
 			activityController.ReleaseActivity(context.Background(), req.SessionID, activityReservation.ID)
 		}
 	}()
-
-	if stateful {
-		initialBoundary := make([]core.Message, 0, len(baseHistory)+len(inputMessages)+1)
-		if rt.systemPrompt != "" && !containsSystemMessage(baseHistory) && !containsSystemMessage(inputMessages) {
-			initialBoundary = append(initialBoundary, core.SystemText(rt.systemPrompt))
-		}
-		initialBoundary = append(initialBoundary, baseHistory...)
-		initialBoundary = append(initialBoundary, inputMessages...)
-		// The run is committed but not yet observable through hasActiveRun, so
-		// publishing branchable state here would let a side question branch a
-		// session this run is about to resume. Publish the messages and the
-		// provider identity only; the next completed turn republishes state.
-		rt.advanceSideQuestionTranscript(initialBoundary)
-	}
 
 	runCtx, runCancel := context.WithCancel(ctx)
 	defer runCancel()
@@ -1874,7 +1860,10 @@ func (rt *serveRuntime) runOnce(ctx context.Context, stateful bool, replaceHisto
 	rt.configureContextManagementForRequest(req)
 
 	persistence := newServeRunPersistence(rt, req.SessionID, turnIndex, runSpec, baseHistory, inputMessages, systemPromptInjected, injectedPlatform)
-	persistence.persistInitial(ctx, replacingExistingHistory)
+	if !persistence.persistInitial(ctx, replacingExistingHistory) {
+		rt.persistRunError(ctx, req.SessionID, persisted, errServeSessionPersistence)
+		return serveRunResult{}, errServeSessionPersistence
+	}
 	persistence.mu.Lock()
 	initialBoundaryPublished := true
 	if run := responseRunFromContext(runCtx); run != nil && persistence.appendOnlyPersisted {
@@ -1887,6 +1876,7 @@ func (rt *serveRuntime) runOnce(ctx context.Context, stateful bool, replaceHisto
 			rt.historyPersisted = true
 		}
 		if !persistence.initialPersisted || !initialBoundaryPublished {
+			rt.persistRunError(ctx, req.SessionID, persisted, errServeSessionPersistence)
 			return serveRunResult{}, errServeSessionPersistence
 		}
 		if activityReservation != nil {
@@ -1895,6 +1885,11 @@ func (rt *serveRuntime) runOnce(ctx context.Context, stateful bool, replaceHisto
 			}
 			activityCommitted = true
 		}
+	}
+	if stateful {
+		// Side questions see only durable input. Publish the messages and provider
+		// identity, not branchable state; the next completed turn republishes it.
+		rt.advanceSideQuestionTranscript(messages)
 	}
 
 	if err := rt.acceptResponseEffortChange(ctx, req.SessionID); err != nil {

@@ -156,6 +156,15 @@ func PromptForChatGPTAuth() (*credentials.ChatGPTCredentials, error) {
 		return nil, fmt.Errorf("authentication failed: %w", err)
 	}
 
+	creds, err := saveChatGPTLogin(oauthCreds)
+	if err != nil {
+		return nil, err
+	}
+	fmt.Fprintln(os.Stderr, "Authentication successful!")
+	return creds, nil
+}
+
+func saveChatGPTLogin(oauthCreds *oauth.ChatGPTCredentials) (*credentials.ChatGPTCredentials, error) {
 	creds := &credentials.ChatGPTCredentials{
 		AccessToken:  oauthCreds.AccessToken,
 		RefreshToken: oauthCreds.RefreshToken,
@@ -163,10 +172,9 @@ func PromptForChatGPTAuth() (*credentials.ChatGPTCredentials, error) {
 		AccountID:    oauthCreds.AccountID,
 	}
 	if err := credentials.SaveChatGPTCredentials(creds); err != nil {
-		return nil, fmt.Errorf("failed to save credentials: %w", err)
+		return nil, &oauthCredentialSaveError{fmt.Errorf("failed to save credentials: %w", err)}
 	}
 
-	fmt.Fprintln(os.Stderr, "Authentication successful!")
 	return creds, nil
 }
 

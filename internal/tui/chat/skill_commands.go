@@ -1,7 +1,6 @@
 package chat
 
 import (
-	"context"
 	"fmt"
 	"slices"
 	"sort"
@@ -232,17 +231,6 @@ func (m *Model) executeMainSkillActivation(activation *skills.Activation, displa
 	return updated, cmd
 }
 
-// appendTurnPreamble writes the rows that belong directly before a claimed
-// user turn: a deferred model-switch marker, then the pending direct skill
-// activation, which /undo removes together with the turn.
-func (m *Model) appendTurnPreamble() {
-	m.appendPendingModelSwitchMarker()
-	if activation := m.pendingSkillActivation; activation != nil {
-		m.pendingSkillActivation = nil
-		m.persistSkillActivationContext(activation)
-	}
-}
-
 // SetSkillsSetup installs the session-bound skill registry used for slash
 // discovery and direct activation. The setup is reused across keystrokes; its
 // registry cache notices ordinary SKILL.md edits through file fingerprints.
@@ -414,30 +402,21 @@ func (m *Model) restoreSkillAllowedTools() {
 	m.skillDynamicRegistryPrevious = nil
 }
 
-func (m *Model) persistSkillActivationContext(activation *skills.Activation) {
-	if activation == nil || activation.Skill == nil || m.sess == nil {
-		return
-	}
-	m.ensureContextMessages()
-	provenance := skillActivationProvenance(activation)
+// skillActivationMessage is the developer row that carries a direct skill
+// activation's instructions; /undo removes it together with its turn.
+func skillActivationMessage(sessionID string, activation *skills.Activation) *session.Message {
 	instructions := skills.RenderActivationInstructions(activation)
-	message := &session.Message{
-		SessionID: m.sess.ID,
+	return &session.Message{
+		SessionID: sessionID,
 		Role:      core.RoleDeveloper,
 		Parts: []core.Part{
-			{Type: core.PartSkillActivation, SkillActivation: provenance},
+			{Type: core.PartSkillActivation, SkillActivation: skillActivationProvenance(activation)},
 			{Type: core.PartText, Text: instructions},
 		},
 		TextContent: instructions,
 		CreatedAt:   time.Now(),
 		Sequence:    -1,
 	}
-	m.messages = append(m.messages, *message)
-	if m.store != nil {
-		_ = m.store.AddMessage(context.Background(), m.sess.ID, message)
-		m.messages[len(m.messages)-1].ID = message.ID
-	}
-	m.invalidateHistoryCache()
 }
 
 func skillActivationProvenance(activation *skills.Activation) *core.SkillActivationProvenance {

@@ -381,13 +381,15 @@ func Run(ctx context.Context, args []string, opts Options, deps Dependencies) er
 	// An Ask override does not relabel the saved session. Never attach the
 	// override's reported window to the original provider/model on disk.
 	keepReportedWindow := !resuming || (savedEstimate.Provider == askSelected.Provider && savedEstimate.Model == askSelected.Model)
-	persistenceCallbacks := PrepareAskPersistenceCallbacks(
+	persistenceCallbacks, err := PrepareAskPersistenceCallbacks(
 		ctx, cfg, store, &sess, engine, &turnStartTime, instructions, historyHasSystem,
 		resuming, keepReportedWindow, messages, conversationStartedAt, preparedInput.Message, question, CompactionHooks{Record: compactionUsages.add},
 	)
-	if persistenceCallbacks.Persistence != nil && persistenceCallbacks.Persistence.InitialUserPersisted {
-		keepStagedInput = true
+	if err != nil {
+		return err
 	}
+	// The stored user row references staged input, so it must outlive this run.
+	keepStagedInput = persistenceCallbacks.Persistence != nil
 	persistenceCallbacks.WrapOutputTool(outputTool != nil, &outputToolMessages, &outputToolMessagesMu)
 	askPersistence := persistenceCallbacks.Persistence
 	responseCompletedCallback := persistenceCallbacks.ResponseCompleted

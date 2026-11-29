@@ -742,11 +742,7 @@ func (s *serveServer) executeResponseRunModelSwap(runCtx context.Context, runtim
 		exec.markRolledBack()
 		s.restoreModelSwapRollback(runCtx, sessionID, exec, runtime, "failed", "naive")
 		appendProgress("failed", fmt.Sprintf("Model swap failed; restored %s.", exec.plan.previousLabel()))
-		errType := "invalid_request_error"
-		if errors.Is(err, errServeSessionBusy) {
-			errType = "conflict_error"
-		}
-		failRun(errType, err)
+		failRun(responseRunErrorType(err), err)
 		return
 	}
 

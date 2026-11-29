@@ -393,15 +393,6 @@ func (m *Model) deferModelSwitchMarker(marker core.ModelSwapMarker) {
 	m.pendingModelSwitch = &pending
 }
 
-func (m *Model) appendPendingModelSwitchMarker() {
-	if m.pendingModelSwitch == nil {
-		return
-	}
-	marker := *m.pendingModelSwitch
-	m.pendingModelSwitch = nil
-	m.appendModelSwitchMarker(marker)
-}
-
 func (m *Model) appendModelSwitchMarker(marker core.ModelSwapMarker) {
 	if m.sess == nil {
 		return

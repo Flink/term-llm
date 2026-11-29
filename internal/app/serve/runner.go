@@ -23,6 +23,7 @@ import (
 	runpkg "github.com/term-llm/term-llm/internal/run"
 	"github.com/term-llm/term-llm/internal/runtimeoutput"
 	"github.com/term-llm/term-llm/internal/session"
+	transcriptstore "github.com/term-llm/term-llm/internal/session/transcript"
 	"github.com/term-llm/term-llm/internal/tools"
 )
 
@@ -800,11 +801,13 @@ func (r *cmdRunner) runProgressive(ctx context.Context, runtime *serveRuntime, e
 		persistStore = nil
 	}
 	if persistStore != nil && sess != nil {
+		rows := make([]*session.Message, 0, len(messages))
 		for _, msg := range messages {
-			_ = persistStore.AddMessage(ctx, sess.ID, session.NewMessage(sess.ID, msg, -1))
-			if msg.Role == core.RoleUser {
-				_ = persistStore.IncrementUserTurns(ctx, sess.ID)
-			}
+			rows = append(rows, session.NewMessage(sess.ID, msg, -1))
+		}
+		if err := transcriptstore.AppendTurnInput(ctx, persistStore, sess.ID, rows...); err != nil {
+			runtime.persistStatus(ctx, sess.ID, session.StatusError)
+			return runpkg.Result{}, fmt.Errorf("%w: %w", errServeSessionPersistence, err)
 		}
 		persistResponseCompleted = func(cbCtx context.Context, turnIndex int, assistantMsg core.Message, metrics core.TurnMetrics) error {
 			sessionMsg := session.NewMessage(sess.ID, assistantMsg, -1)

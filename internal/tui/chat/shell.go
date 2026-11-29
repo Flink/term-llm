@@ -696,13 +696,15 @@ func directShellVisibleResult(content string) (string, bool) {
 
 func (m *Model) sendDirectShellResult(command, content string) (tea.Model, tea.Cmd) {
 	m.clearFooterMessage()
+	if err := m.claimPendingTurnLease(); err != nil {
+		m.keepShellResultDraft(content)
+		return m.showFooterWarning(turnLeaseRefusal(err))
+	}
 	var preSendCmds []tea.Cmd
 	if cmd := m.applyPendingStreamModelSwitch(); cmd != nil {
 		preSendCmds = append(preSendCmds, cmd)
 	}
 	m.recordCurrentModelUse()
-	m.ensureContextMessages()
-	m.appendPendingModelSwitchMarker()
 	m.activeBranchAnchorID = lastSafeBranchMessageID(m.messages)
 
 	userMsg := &session.Message{
@@ -713,31 +715,26 @@ func (m *Model) sendDirectShellResult(command, content string) (tea.Model, tea.C
 		CreatedAt:   time.Now(),
 		Sequence:    -1,
 	}
-	m.messages = append(m.messages, *userMsg)
-	m.invalidateHistoryCache()
-	if m.store != nil {
-		if err := m.store.AddMessage(context.Background(), m.sess.ID, userMsg); err == nil && userMsg.ID > 0 {
-			m.messages[len(m.messages)-1].ID = userMsg.ID
-			m.activeBranchAnchorID = userMsg.ID
-		}
-		_ = m.store.IncrementUserTurns(context.Background(), m.sess.ID)
-		m.sess.UserTurns++
-		if m.sess.Summary == "" {
-			m.sess.Summary = session.TruncateSummary("! " + command)
-			_ = m.store.Update(context.Background(), m.sess)
-		}
+	followUps, err := m.openTurn(userMsg, "! "+command)
+	if err != nil {
+		m.keepShellResultDraft(content)
+		return m.refuseUnsavedUserTurn(err, preSendCmds)
 	}
-	if cmd := m.scheduleTitleFallbackCmd(); cmd != nil {
-		preSendCmds = append(preSendCmds, cmd)
-	}
-	if m.userMessageCount() == 1 {
-		if cmd := m.maybeNameHandoverCmd("! " + command); cmd != nil {
-			preSendCmds = append(preSendCmds, cmd)
-		}
-	}
+	preSendCmds = append(preSendCmds, followUps...)
 	userDisplay, ok := directShellVisibleResult(content)
 	if !ok {
 		userDisplay = content
 	}
 	return m.beginUserResponse(content, userDisplay, preSendCmds)
+}
+
+// keepShellResultDraft puts an unsent shell result in the composer as a pasted
+// block, so Enter sends it without running a command with side effects again.
+func (m *Model) keepShellResultDraft(content string) {
+	m.pasteSeq++
+	if m.pasteChunks == nil {
+		m.pasteChunks = make(map[int]string)
+	}
+	m.pasteChunks[m.pasteSeq] = content
+	m.textarea.InsertString(pastePlaceholder(m.pasteSeq, content))
 }

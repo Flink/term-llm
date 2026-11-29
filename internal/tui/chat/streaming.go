@@ -482,69 +482,6 @@ func (m *Model) conversationMessages() []core.Message {
 	return messages
 }
 
-func (m *Model) ensureContextMessages() {
-	hasSystemMsg := false
-	for _, msg := range m.messages {
-		if msg.Role == core.RoleSystem {
-			hasSystemMsg = true
-		}
-	}
-
-	if m.config.Chat.Instructions != "" && !hasSystemMsg {
-		sysMsg := &session.Message{
-			SessionID:   m.sess.ID,
-			Role:        core.RoleSystem,
-			Parts:       []core.Part{{Type: core.PartText, Text: m.config.Chat.Instructions}},
-			TextContent: m.config.Chat.Instructions,
-			CreatedAt:   time.Now(),
-			Sequence:    -1,
-		}
-		if m.store != nil {
-			_ = m.store.AddMessage(context.Background(), m.sess.ID, sysMsg)
-		}
-		m.prependMessage(*sysMsg)
-	}
-
-	start := time.Now()
-	existingMessages := m.conversationMessages()
-	_, hasStart := llm.ConversationStartFrom(existingMessages)
-	canBegin := !hasStart
-	for _, message := range existingMessages {
-		if message.Role == core.RoleUser || message.Role == core.RoleAssistant || message.Role == core.RoleTool {
-			canBegin = false
-			break
-		}
-	}
-	if canBegin && m.currentAgent.TimeGroundingEnabled() {
-		startMsg := session.NewMessage(m.sess.ID, llm.ConversationStartMessage(start), -1)
-		startMsg.CreatedAt = start
-		if m.store != nil {
-			_ = m.store.AddMessage(context.Background(), m.sess.ID, startMsg)
-		}
-		m.insertDeveloperMessage(*startMsg)
-	}
-
-	if !m.shouldInjectPlatformDeveloperMessage() {
-		return
-	}
-
-	devText := strings.TrimSpace(m.platformDeveloperMessage)
-	platformMessage := llm.PlatformContextMessage(devText)
-	devMsg := session.NewMessage(m.sess.ID, platformMessage, -1)
-	devMsg.CreatedAt = time.Now()
-	if m.store != nil {
-		_ = m.store.AddMessage(context.Background(), m.sess.ID, devMsg)
-	}
-	m.insertDeveloperMessage(*devMsg)
-
-	if m.sess != nil {
-		m.sess.Origin = m.currentOrigin
-		if m.store != nil {
-			_ = m.store.Update(context.Background(), m.sess)
-		}
-	}
-}
-
 // claimPendingTurnLease claims the session's turn for the send that follows,
 // before anything about that turn is persisted or applied. A claim that never
 // reaches startStream must not linger as a running row, so a displaced claim is
@@ -558,27 +495,6 @@ func (m *Model) claimPendingTurnLease() error {
 		m.releaseTurnLease(m.pendingTurnLease.Swap(lease), session.ResponseRunCancelled)
 	}
 	return nil
-}
-
-// persistUserTurn appends the user row as the first fenced write of the claimed
-// turn and keeps the session's turn bookkeeping in sync.
-func (m *Model) persistUserTurn(userMsg *session.Message, content string) {
-	if m.store == nil {
-		return
-	}
-	userCtx := m.pendingTurnLease.Load().context(context.Background())
-	if err := m.store.AddMessage(userCtx, m.sess.ID, userMsg); err == nil && userMsg.ID > 0 {
-		// The active user is the first completed and durable boundary of this run.
-		m.messages[len(m.messages)-1].ID = userMsg.ID
-		m.activeBranchAnchorID = userMsg.ID
-	}
-	_ = m.store.IncrementUserTurns(context.Background(), m.sess.ID)
-	m.sess.UserTurns++ // Keep in-memory value in sync
-	// Update session summary from first user message
-	if m.sess.Summary == "" {
-		m.sess.Summary = session.TruncateSummary(content)
-		_ = m.store.Update(context.Background(), m.sess)
-	}
 }
 
 func (m *Model) sendMessage(content string) (tea.Model, tea.Cmd) {
@@ -662,32 +578,15 @@ func (m *Model) sendMessage(content string) (tea.Model, tea.Cmd) {
 	// fork fallback.
 	m.activeBranchAnchorID = lastSafeBranchMessageID(m.messages)
 
-	// Ensure system, immutable start-time, and platform context messages exist
-	// before the first user turn.
-	m.ensureContextMessages()
-
-	// Deferred model-switch markers (Ctrl+R) and a pending direct skill
-	// activation are written only once the turn is claimed, so drafting never
-	// spams scrollback and a refused turn leaves no skill instructions behind.
-	m.appendTurnPreamble()
-
-	// Create user message and store it
-	userMsg := m.newUserTurn(parts, displayText)
-	m.messages = append(m.messages, *userMsg)
-	m.invalidateHistoryCache()
-	m.persistUserTurn(userMsg, content)
-
-	if cmd := m.scheduleTitleFallbackCmd(); cmd != nil {
-		preSendCmds = append(preSendCmds, cmd)
+	// System, start-time and platform context, a deferred model-switch marker
+	// (Ctrl+R) and a pending direct skill activation are written with the user
+	// row once the turn is claimed, so drafting never spams scrollback and a
+	// refused turn leaves none of them behind.
+	followUps, err := m.openTurn(m.newUserTurn(parts, displayText), content)
+	if err != nil {
+		return m.refuseUnsavedUserTurn(err, preSendCmds)
 	}
-
-	// Name the handover file from the first user message so it carries a
-	// descriptive filename from the start.
-	if m.userMessageCount() == 1 {
-		if cmd := m.maybeNameHandoverCmd(content); cmd != nil {
-			preSendCmds = append(preSendCmds, cmd)
-		}
-	}
+	preSendCmds = append(preSendCmds, followUps...)
 
 	// Print user message permanently to scrollback (inline mode)
 	theme := m.styles.Theme()

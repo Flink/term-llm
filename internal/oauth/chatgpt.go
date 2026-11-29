@@ -14,7 +14,9 @@ import (
 	"net/url"
 	"os/exec"
 	"runtime"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -114,7 +116,7 @@ func openBrowser(url string) error {
 }
 
 // exchangeCodeForTokens exchanges the authorization code for tokens
-func exchangeCodeForTokens(code, codeVerifier string) (*ChatGPTTokenResponse, error) {
+func exchangeCodeForTokens(ctx context.Context, code, codeVerifier string) (*ChatGPTTokenResponse, error) {
 	data := url.Values{
 		"grant_type":    {"authorization_code"},
 		"client_id":     {ChatGPTClientID},
@@ -123,7 +125,7 @@ func exchangeCodeForTokens(code, codeVerifier string) (*ChatGPTTokenResponse, er
 		"code_verifier": {codeVerifier},
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
 	req, err := http.NewRequestWithContext(ctx, "POST", ChatGPTTokenEndpoint, strings.NewReader(data.Encode()))
@@ -297,128 +299,144 @@ func extractAccountIDFromJWT(token string) string {
 	return ""
 }
 
-// AuthenticateChatGPT runs the full OAuth flow and returns credentials
+// ErrChatGPTCallbackUnavailable indicates the local OAuth port could not be bound.
+var ErrChatGPTCallbackUnavailable = errors.New("ChatGPT OAuth callback listener unavailable")
+
+// ErrChatGPTAccessDenied indicates the user denied browser authorization.
+var ErrChatGPTAccessDenied = errors.New("ChatGPT authorization was denied")
+
+// AuthenticateChatGPT runs the browser OAuth flow for a terminal user.
 func AuthenticateChatGPT(ctx context.Context) (*ChatGPTCredentials, error) {
-	// Generate PKCE verifier and challenge
+	return AuthenticateChatGPTWithBrowser(ctx, func(authURL string) error {
+		fmt.Printf("\nIf your browser does not open automatically, visit this URL to sign in:\n\n  %s\n\n", authURL)
+		if err := openBrowser(authURL); err != nil {
+			fmt.Printf("(Could not launch browser automatically: %v)\n", err)
+		}
+		return nil
+	})
+}
+
+// AuthenticateChatGPTWithBrowser hands off the authorization URL only after the
+// loopback listener is ready. The recipient is responsible for opening it.
+func AuthenticateChatGPTWithBrowser(ctx context.Context, ready func(string) error) (*ChatGPTCredentials, error) {
+	listener, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(ChatGPTCallbackPort)))
+	if err != nil {
+		return nil, fmt.Errorf("%w on port %d: %w", ErrChatGPTCallbackUnavailable, ChatGPTCallbackPort, err)
+	}
+	return authenticateChatGPTWithListener(ctx, listener, ready)
+}
+
+func authenticateChatGPTWithListener(ctx context.Context, listener net.Listener, ready func(string) error) (*ChatGPTCredentials, error) {
+	defer listener.Close()
 	codeVerifier, err := generateCodeVerifier()
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate code verifier: %w", err)
 	}
-	codeChallenge := generateCodeChallenge(codeVerifier)
-
-	// Generate state for CSRF protection
 	state, err := generateState()
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate state: %w", err)
 	}
-
-	// Build authorization URL
-	authURL := buildAuthorizationURL(codeChallenge, state)
-
-	// Start local callback server
-	codeChan := make(chan string, 1)
-	errChan := make(chan error, 1)
-
-	listener, err := net.Listen("tcp", fmt.Sprintf(":%d", ChatGPTCallbackPort))
+	authURL := buildAuthorizationURL(generateCodeChallenge(codeVerifier), state)
+	code, err := waitForChatGPTCallback(ctx, listener, state, authURL, ready)
 	if err != nil {
-		return nil, fmt.Errorf("failed to start callback server on port %d: %w", ChatGPTCallbackPort, err)
+		return nil, err
 	}
+	tokenResp, err := exchangeCodeForTokens(ctx, code, codeVerifier)
+	if err != nil {
+		return nil, err
+	}
+	return chatGPTCredentialsFromToken(tokenResp), nil
+}
 
+func chatGPTCredentialsFromToken(tokenResp *ChatGPTTokenResponse) *ChatGPTCredentials {
+	accountID := ""
+	if tokenResp.IDToken != "" {
+		accountID = extractAccountIDFromJWT(tokenResp.IDToken)
+	}
+	if accountID == "" && tokenResp.AccessToken != "" {
+		accountID = extractAccountIDFromJWT(tokenResp.AccessToken)
+	}
+	return &ChatGPTCredentials{
+		AccessToken:  tokenResp.AccessToken,
+		RefreshToken: tokenResp.RefreshToken,
+		ExpiresAt:    time.Now().Unix() + int64(tokenResp.ExpiresIn),
+		AccountID:    accountID,
+	}
+}
+
+type chatGPTCallback struct {
+	code string
+	err  error
+}
+
+func waitForChatGPTCallback(ctx context.Context, listener net.Listener, state, authURL string, ready func(string) error) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	callbacks := make(chan chatGPTCallback, 1)
+	var once sync.Once
 	server := &http.Server{
+		ReadHeaderTimeout: 5 * time.Second,
+		WriteTimeout:      5 * time.Second,
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path != "/auth/callback" {
-				http.NotFound(w, r)
-				return
+			result := handleChatGPTCallback(w, r, state)
+			if result.code != "" || result.err != nil {
+				once.Do(func() { callbacks <- result })
 			}
+		}),
+	}
+	serveDone := make(chan error, 1)
+	go func() { serveDone <- server.Serve(listener) }()
+	defer server.Close()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if err := ready(authURL); err != nil {
+		return "", err
+	}
+	select {
+	case result := <-callbacks:
+		// Let the handler flush its response before closing the connection.
+		shutdown, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		_ = server.Shutdown(shutdown)
+		return result.code, result.err
+	case err := <-serveDone:
+		return "", fmt.Errorf("callback server error: %w", err)
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
 
-			// Validate state
-			if r.URL.Query().Get("state") != state {
-				errChan <- fmt.Errorf("state mismatch: possible CSRF attack")
-				http.Error(w, "Invalid state parameter", http.StatusBadRequest)
-				return
-			}
-
-			// Check for error
-			if errMsg := r.URL.Query().Get("error"); errMsg != "" {
-				errDesc := r.URL.Query().Get("error_description")
-				errChan <- fmt.Errorf("OAuth error: %s - %s", errMsg, errDesc)
-				http.Error(w, errDesc, http.StatusBadRequest)
-				return
-			}
-
-			// Get authorization code
-			code := r.URL.Query().Get("code")
-			if code == "" {
-				errChan <- fmt.Errorf("no authorization code received")
-				http.Error(w, "No code received", http.StatusBadRequest)
-				return
-			}
-
-			// Send success response
-			w.Header().Set("Content-Type", "text/html")
-			w.Write([]byte(`<!DOCTYPE html>
+func handleChatGPTCallback(w http.ResponseWriter, r *http.Request, state string) chatGPTCallback {
+	if r.URL.Path != "/auth/callback" || r.Method != http.MethodGet {
+		http.NotFound(w, r)
+		return chatGPTCallback{}
+	}
+	query := r.URL.Query()
+	if query.Get("state") != state {
+		http.Error(w, "Invalid state parameter", http.StatusBadRequest)
+		return chatGPTCallback{} // Unrelated local requests cannot abort sign-in.
+	}
+	if code := query.Get("error"); code != "" {
+		http.Error(w, "Authorization failed", http.StatusBadRequest)
+		if code == "access_denied" {
+			return chatGPTCallback{err: ErrChatGPTAccessDenied}
+		}
+		return chatGPTCallback{err: errors.New("ChatGPT browser authorization failed")}
+	}
+	code := query.Get("code")
+	if code == "" {
+		http.Error(w, "No code received", http.StatusBadRequest)
+		return chatGPTCallback{err: errors.New("no authorization code received")}
+	}
+	w.Header().Set("Content-Type", "text/html")
+	w.Write([]byte(`<!DOCTYPE html>
 <html>
 <head><title>Authentication Successful</title></head>
 <body style="font-family: system-ui; text-align: center; padding: 50px;">
 <h1>Authentication Successful!</h1>
-<p>You can close this window and return to the terminal.</p>
+<p>You can close this window and return to term-llm.</p>
 </body>
 </html>`))
-
-			codeChan <- code
-		}),
-	}
-
-	// Start server in goroutine
-	go func() {
-		if err := server.Serve(listener); err != nil && err != http.ErrServerClosed {
-			errChan <- fmt.Errorf("callback server error: %w", err)
-		}
-	}()
-
-	defer server.Shutdown(context.Background())
-
-	// Always print the URL so the user has a fallback if the browser
-	// doesn't actually open (e.g. headless container, xdg-open returning
-	// success with no DISPLAY, remote SSH session).
-	fmt.Printf("\nIf your browser does not open automatically, visit this URL to sign in:\n\n  %s\n\n", authURL)
-
-	if err := openBrowser(authURL); err != nil {
-		fmt.Printf("(Could not launch browser automatically: %v)\n", err)
-	}
-
-	// Wait for callback or timeout
-	select {
-	case code := <-codeChan:
-		// Exchange code for tokens
-		tokenResp, err := exchangeCodeForTokens(code, codeVerifier)
-		if err != nil {
-			return nil, err
-		}
-
-		// Extract account ID from JWT
-		accountID := ""
-		if tokenResp.IDToken != "" {
-			accountID = extractAccountIDFromJWT(tokenResp.IDToken)
-		}
-		if accountID == "" && tokenResp.AccessToken != "" {
-			accountID = extractAccountIDFromJWT(tokenResp.AccessToken)
-		}
-
-		return &ChatGPTCredentials{
-			AccessToken:  tokenResp.AccessToken,
-			RefreshToken: tokenResp.RefreshToken,
-			ExpiresAt:    time.Now().Unix() + int64(tokenResp.ExpiresIn),
-			AccountID:    accountID,
-		}, nil
-
-	case err := <-errChan:
-		return nil, err
-
-	case <-ctx.Done():
-		return nil, ctx.Err()
-
-	case <-time.After(5 * time.Minute):
-		return nil, fmt.Errorf("authentication timed out after 5 minutes")
-	}
+	return chatGPTCallback{code: code}
 }

@@ -67,7 +67,7 @@ func TestServiceStartRestartHaveDebugFlag(t *testing.T) {
 
 func TestServiceIndependentControlFlags(t *testing.T) {
 	for _, tc := range []struct{ command, flag string }{
-		{"status", "json"}, {"start", "no-enable"}, {"restart", "no-enable"}, {"stop", "keep-enabled"},
+		{"install", "register-only"}, {"status", "json"}, {"start", "no-enable"}, {"restart", "no-enable"}, {"stop", "keep-enabled"},
 	} {
 		child, _, err := serviceCmd.Find([]string{tc.command})
 		if err != nil {

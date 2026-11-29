@@ -139,14 +139,34 @@ func Load(path string) (Spec, error) {
 	return s, s.Validate()
 }
 func Save(path string, s Spec) error {
-	if err := s.Validate(); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(s, "", "  ")
+	data, err := encodeSpec(s)
 	if err != nil {
 		return err
 	}
-	return WritePrivate(path, append(data, '\n'))
+	return WritePrivate(path, data)
+}
+
+// SaveFresh writes the specification without replacing an existing file.
+func SaveFresh(path string, s Spec) error {
+	data, err := encodeSpec(s)
+	if err != nil {
+		return err
+	}
+	if err := PrivateDir(filepath.Dir(path)); err != nil {
+		return err
+	}
+	return writeNewFile(path, data)
+}
+
+func encodeSpec(s Spec) ([]byte, error) {
+	if err := s.Validate(); err != nil {
+		return nil, err
+	}
+	data, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
 }
 
 // RunnerEnvironment avoids inheriting an unrelated shell/manager's credentials

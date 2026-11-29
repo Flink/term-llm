@@ -74,6 +74,7 @@ One line per root-module package, generated from package doc comments by `make d
 - `internal/app/serve/wire` — owns the shared HTTP JSON, SSE, compression, and steering projection helpers.
 - `internal/app/service` — implements `term-llm service` install and management of the per-user web and hub services.
 - `internal/app/sessions` — implements the `term-llm sessions` command family.
+- `internal/app/setup` — implements the versioned local provider onboarding interface.
 - `internal/app/transcribe` — implements the transcribe command's application logic.
 - `internal/app/upgrade` — implements `term-llm upgrade`, installing a release through internal/update.
 - `internal/app/uploads` — validates and reads first-party web attachments and resizes images for models.

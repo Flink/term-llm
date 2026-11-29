@@ -28,7 +28,16 @@ func providerProxyRoot(raw string) (string, error) {
 		return "", err
 	}
 	u, err := url.Parse(root)
-	if err != nil || u.Path == "" || strings.Contains(u.Path, "//") || strings.Contains(u.EscapedPath(), "%") {
+	if err != nil {
+		return "", err
+	}
+	return canonicalProviderProxyRoot(u)
+}
+
+func canonicalProviderProxyRoot(u *url.URL) (string, error) {
+	u.Path = strings.TrimRight(u.Path, "/")
+	u.RawPath = strings.TrimRight(u.RawPath, "/")
+	if u.Path == "" || strings.Contains(u.Path, "//") || strings.Contains(u.EscapedPath(), "%") {
 		return "", fmt.Errorf("proxy.url must include a canonical route path")
 	}
 	port := u.Port()

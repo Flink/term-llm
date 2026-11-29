@@ -251,18 +251,5 @@ func AuthenticateChatGPTDevice(ctx context.Context, dc *ChatGPTDeviceCode) (*Cha
 		return nil, err
 	}
 
-	accountID := ""
-	if tokenResp.IDToken != "" {
-		accountID = extractAccountIDFromJWT(tokenResp.IDToken)
-	}
-	if accountID == "" && tokenResp.AccessToken != "" {
-		accountID = extractAccountIDFromJWT(tokenResp.AccessToken)
-	}
-
-	return &ChatGPTCredentials{
-		AccessToken:  tokenResp.AccessToken,
-		RefreshToken: tokenResp.RefreshToken,
-		ExpiresAt:    time.Now().Unix() + int64(tokenResp.ExpiresIn),
-		AccountID:    accountID,
-	}, nil
+	return chatGPTCredentialsFromToken(tokenResp), nil
 }

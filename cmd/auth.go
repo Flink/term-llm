@@ -22,10 +22,21 @@ Examples:
 }
 
 var authLoginCmd = &cobra.Command{
-	Use:               "login [provider]",
-	Short:             "Sign in to an OAuth provider",
-	Args:              cobra.MaximumNArgs(1),
-	RunE:              authapp.RunLogin,
+	Use:   "login [provider]",
+	Short: "Sign in to an OAuth provider",
+	Args: func(cmd *cobra.Command, args []string) error {
+		if enabled, _ := cmd.Flags().GetBool("json"); enabled {
+			return nil // JSON mode reports invalid provider arguments as an event.
+		}
+		return cobra.MaximumNArgs(1)(cmd, args)
+	},
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if enabled, _ := cmd.Flags().GetBool("json"); enabled {
+			return authapp.RunLoginJSON(cmd, args)
+		}
+		return authapp.RunLogin(cmd, args)
+	},
+	Annotations:       map[string]string{"isolated-startup": "true"},
 	ValidArgsFunction: authapp.ProviderCompletion,
 }
 
@@ -46,6 +57,7 @@ var authLogoutCmd = &cobra.Command{
 
 func init() {
 	rootCmd.AddCommand(authCmd)
+	authLoginCmd.Flags().Bool("json", false, "Emit JSON sign-in events for ChatGPT or Grok without opening a browser")
 	authCmd.AddCommand(authLoginCmd)
 	authCmd.AddCommand(authStatusCmd)
 	authCmd.AddCommand(authLogoutCmd)

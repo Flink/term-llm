@@ -624,9 +624,8 @@ func TestInitializeAskPersistencePreservesStructuredUserMessage(t *testing.T) {
 		{Type: core.PartFile, Text: "notice", FilePath: "/tmp/stdin.txt", FileData: &core.ToolFileData{Filename: "stdin.txt", MediaType: "text/plain", SizeBytes: 12}},
 		{Type: core.PartText, Text: "question"},
 	}}
-	persistence := initializeAskPersistence(ctx, nil, store, sess, "", false, false, nil, sess.CreatedAt, user, "question")
-	if persistence == nil || !persistence.InitialUserPersisted {
-		t.Fatal("structured user message was not persisted")
+	if _, err := initializeAskPersistence(ctx, nil, store, sess, "", false, false, nil, sess.CreatedAt, user, "question"); err != nil {
+		t.Fatalf("structured user message was not persisted: %v", err)
 	}
 	messages, err := store.GetMessages(ctx, sess.ID, 0, 0)
 	if err != nil {

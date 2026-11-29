@@ -390,6 +390,12 @@ func TestServeRuntimeCollaborativeActivityPersistenceFailureReleasesCursor(t *te
 	if cursor != 0 || reserved || len(provider.Requests) != 0 {
 		t.Fatalf("after boundary rejection cursor=%d reservation=%t requests=%d", cursor, reserved, len(provider.Requests))
 	}
+	store.mu.Lock()
+	status := store.sessions["session"].Status
+	store.mu.Unlock()
+	if status != session.StatusError {
+		t.Fatalf("session status after boundary rejection = %q, want %q", status, session.StatusError)
+	}
 	shell.AppendOutput([]byte("new activity\n"))
 	if err := run(context.Background()); err != nil {
 		t.Fatal(err)
