@@ -1,6 +1,31 @@
 /* Home timeline: summary, scope, controls, stacked bars, breakdown rail and
    footer. Each chart bar has a transparent hit rect so pointer, tap and
-   keyboard share one target, and the tooltip sits beside the selected bar. */
+   keyboard share one target. Hover shows a pointer-transparent peek card;
+   a click pins full interval details in a panel under the chart. */
+
+.timeline {
+  --timeline-ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* ≥ and ≈ annotate an amount; they should not shout as loud as it. */
+.timeline-qualifier {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.timeline-total .timeline-qualifier {
+  font-size: 0.55em;
+  vertical-align: 0.2em;
+}
+
+.timeline-unmeasured {
+  color: var(--muted);
+}
+
+.timeline-breakdown li b.timeline-unmeasured {
+  font-size: 0.78rem;
+  font-weight: 500;
+}
 
 .timeline {
   padding: 1rem 0 0;
@@ -282,11 +307,8 @@
   margin-top: 1.75rem;
 }
 
-/* Without a breakdown rail (empty or failed data) the plot owns the row. */
 .timeline-plot {
   position: relative;
-  flex: 1 1 32rem;
-  min-width: 0;
 }
 
 .timeline-plot svg {
@@ -298,24 +320,56 @@
 
 .timeline-plot [data-bucket] {
   cursor: pointer;
+
+  /* The hit column draws the focus ring, following its rounded corners. */
+  outline: none;
 }
 
-.timeline-plot:has(.timeline-tooltip:not([hidden])) [data-bucket]:not(.selected) {
-  opacity: 0.55;
+/* Without a breakdown rail (empty or failed data) the chart column owns the row. */
+.timeline-main {
+  flex: 1 1 32rem;
+  min-width: 0;
 }
 
 .timeline-hit {
-  fill: transparent;
+  fill: var(--text);
+  fill-opacity: 0;
+  transition: fill-opacity 160ms ease;
 }
 
-.timeline-plot [data-bucket]:is(:hover, .selected) .timeline-hit {
-  fill: rgb(32 36 44 / 5%);
+.timeline-plot [data-bucket].hovered .timeline-hit {
+  fill-opacity: 0.045;
+}
+
+.timeline-plot [data-bucket].selected .timeline-hit {
+  fill-opacity: 0.085;
 }
 
 .timeline-plot [data-bucket]:focus-visible .timeline-hit {
-  fill: rgb(32 36 44 / 7%);
-  stroke: var(--text);
-  stroke-width: 1;
+  fill-opacity: 0.06;
+  stroke: var(--muted);
+  stroke-width: 2;
+}
+
+.timeline-stack rect {
+  transition: opacity 180ms ease;
+}
+
+.timeline-spotlight .timeline-stack rect:not(.timeline-spotlit) {
+  opacity: 0.16;
+}
+
+.timeline-enter .timeline-stack {
+  transform-box: fill-box;
+  transform-origin: 50% 100%;
+  animation: timeline-grow 620ms var(--timeline-ease) both;
+  animation-delay: min(calc(var(--i, 0) * 22ms), 400ms);
+}
+
+@keyframes timeline-grow {
+  from {
+    transform: scaleY(0);
+  }
 }
 
 .timeline-grid,
@@ -331,103 +385,299 @@
 .timeline-axis {
   fill: var(--muted);
   font-size: 11px;
+  font-weight: 500;
 }
 
-.timeline-tooltip {
+.timeline-axis-current {
+  fill: var(--text);
+  font-weight: 600;
+}
+
+.timeline-live {
+  fill: var(--ok);
+  animation: timeline-live 2.4s ease-in-out infinite;
+}
+
+@keyframes timeline-live {
+  50% {
+    fill-opacity: 0.25;
+  }
+}
+
+.timeline-peek {
   position: absolute;
-  top: 1.5rem;
+  top: 0;
+  left: 0;
   z-index: 2;
-  width: 230px;
-  max-width: calc(100% - 1rem);
-  padding: 0.7rem 0.85rem;
-  background: var(--surface);
+  min-width: 13.5rem;
+  max-width: min(17rem, 100%);
+  padding: 0.55rem 0.7rem 0.5rem;
+  background: rgb(255 255 255 / 90%);
+  backdrop-filter: blur(12px) saturate(1.3);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   box-shadow:
-    0 10px 30px rgb(15 23 42 / 12%),
-    0 2px 6px rgb(15 23 42 / 6%);
-  font-size: 0.8rem;
+    0 1px 1px rgb(15 23 42 / 4%),
+    0 8px 24px -4px rgb(15 23 42 / 14%);
+  font-size: 0.78rem;
+  line-height: 1.35;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translate3d(var(--peek-x, 0), var(--peek-y, 0), 0) scale(0.97);
+  transform-origin: var(--peek-origin, left) top;
+  transition:
+    opacity 140ms ease,
+    visibility 0s linear 140ms,
+    transform 220ms var(--timeline-ease);
 }
 
-.timeline-tooltip-heading {
+.timeline-peek.visible {
+  opacity: 1;
+  visibility: visible;
+  transform: translate3d(var(--peek-x, 0), var(--peek-y, 0), 0);
+  transition:
+    opacity 140ms ease,
+    transform 220ms var(--timeline-ease);
+}
+
+/* Appear in place rather than sliding in from the last position. */
+.timeline-peek.timeline-peek-instant {
+  transition: opacity 140ms ease;
+}
+
+.timeline-peek-head {
   display: flex;
-  align-items: flex-start;
   justify-content: space-between;
-  gap: 0.5rem;
-  margin-bottom: 0.35rem;
+  align-items: baseline;
+  gap: 1rem;
 }
 
-.timeline-tooltip-heading strong {
+.timeline-peek-head span {
+  color: var(--muted);
+  font-size: 0.74rem;
+  font-weight: 550;
+}
+
+.timeline-peek-head b {
+  font-size: 0.92rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+}
+
+.timeline-peek-empty .timeline-peek-head b {
   color: var(--muted);
   font-size: 0.78rem;
   font-weight: 550;
 }
 
-.timeline-tooltip-close {
-  flex: none;
-  width: 1.5rem;
-  height: 1.5rem;
-  min-height: 1.5rem;
-  margin: -0.2rem -0.35rem 0 0;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-md);
-  background: none;
-  color: var(--muted);
-  font-size: 1rem;
-  line-height: 1;
-  pointer-events: auto;
+.timeline-peek-rows {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.18rem 0.5rem;
+  margin-top: 0.35rem;
+  padding-top: 0.4rem;
+  border-top: 1px solid var(--border);
 }
 
-.timeline-tooltip-below {
-  top: 100%;
-}
-
-.timeline-tooltip-wide {
-  width: 32rem;
-}
-
-.timeline-tooltip-wide .timeline-tooltip-list {
-  columns: 2;
-  column-gap: 1rem;
-}
-
-.timeline-tooltip-item {
-  break-inside: avoid;
-}
-
-.timeline-tooltip-row {
-  display: flex;
-  align-items: baseline;
-  gap: 0.45rem;
-}
-
-.timeline-tooltip-row > span {
-  flex: 1;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.timeline-tooltip-row b,
-.timeline-tooltip-total b {
-  font-weight: 600;
+.timeline-peek-rows > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.timeline-tooltip-note {
-  padding-inline-start: 1rem;
+.timeline-peek-rows > b {
+  font-weight: 600;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.timeline-peek-rows .timeline-floor {
+  color: var(--warn);
+}
+
+.timeline-peek-rows .timeline-peek-more {
+  grid-column: 2 / -1;
   color: var(--muted);
   font-size: 0.72rem;
 }
 
-.timeline-tooltip-total {
+.timeline-detail {
+  display: grid;
+  grid-template-rows: 1fr;
+  animation: timeline-detail-open 280ms var(--timeline-ease);
+}
+
+.timeline-detail[hidden] {
+  display: none;
+}
+
+@keyframes timeline-detail-open {
+  from {
+    grid-template-rows: 0fr;
+    opacity: 0;
+  }
+}
+
+.timeline-detail-card {
+  min-height: 0;
+  overflow: hidden;
+  margin-top: 1rem;
+  padding: 0.7rem 0.9rem 0.45rem;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+
+.timeline-detail-head {
   display: flex;
-  justify-content: space-between;
-  gap: 0.5rem;
-  margin-top: 0.35rem;
-  padding-top: 0.4rem;
-  border-top: 1px solid var(--border);
+  align-items: center;
+  gap: 0.35rem;
+  margin-bottom: 0.35rem;
+}
+
+.timeline-detail-head strong {
+  min-width: 0;
+  padding-inline: 0.25rem;
+  font-size: 0.85rem;
   font-weight: 650;
+}
+
+.timeline-detail-total {
+  margin-inline: auto 0.4rem;
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.timeline-detail .timeline-detail-step {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  min-height: 1.75rem;
+  padding: 0;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--muted);
+  font-size: 0.95rem;
+  line-height: 1;
+}
+
+.timeline-detail .timeline-detail-step:hover:not(:disabled) {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.timeline-detail-step:disabled {
+  opacity: 0.4;
+}
+
+.timeline-detail-scroll {
+  max-height: min(50vh, 28rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.timeline-detail table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+
+.timeline-detail :is(th, td) {
+  padding: 0.36rem 0.5rem;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.timeline-detail thead th {
+  padding-block: 0.3rem;
+  color: var(--muted);
+  font-size: 0.7rem;
+  font-weight: 550;
+}
+
+.timeline-detail tbody :is(th, td) {
+  border-top: 1px solid var(--border);
+}
+
+.timeline-detail :is(th, td):first-child {
+  padding-inline-start: 0;
+  text-align: left;
+}
+
+.timeline-detail :is(th, td):last-child {
+  padding-inline-end: 0;
+}
+
+.timeline-detail tbody th {
+  font-weight: 550;
+}
+
+/* Narrow screens: let labels wrap so every column fits without scrolling. */
+@media (width <= 40rem) {
+  .timeline-detail-card {
+    padding-inline: 0.7rem;
+  }
+
+  .timeline-detail-head {
+    flex-wrap: wrap;
+  }
+
+  .timeline-detail-head strong {
+    flex: 1 0 100%;
+    order: -1;
+    padding: 0 0 0.2rem;
+  }
+
+  .timeline-detail :is(th, td) {
+    padding-inline: 0.3rem;
+  }
+
+  .timeline-detail :is(thead th, tbody th) {
+    white-space: normal;
+  }
+
+  .timeline-detail thead th {
+    vertical-align: bottom;
+  }
+}
+
+.timeline-detail tbody th > span {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.timeline-detail-amount {
+  font-weight: 650;
+}
+
+.timeline-detail-empty {
+  color: var(--muted);
+}
+
+.timeline-detail-warn {
+  color: var(--warn);
+}
+
+.timeline-detail .timeline-detail-more {
+  margin: 0.35rem 0 0.15rem;
+  padding: 0.2rem 0;
+  background: none;
+  border: 0;
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 550;
+}
+
+.timeline-detail .timeline-detail-more:hover {
+  background: none;
+  color: var(--text);
 }
 
 .timeline-swatch {
@@ -436,7 +686,7 @@
   align-self: center;
   width: 8px;
   height: 8px;
-  border-radius: var(--radius-sm);
+  border-radius: 50%;
 }
 
 .timeline-breakdown {
@@ -532,8 +782,10 @@
 
 .timeline-breakdown-name {
   min-width: 0;
-  overflow-wrap: anywhere;
+  overflow: hidden;
   font-size: 0.86rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .timeline-breakdown li b {
@@ -658,10 +910,9 @@
 }
 
 @media (pointer: coarse) {
-  .timeline-tooltip-close {
+  .timeline-detail .timeline-detail-step {
     width: 2.75rem;
     height: 2.75rem;
-    margin: -0.5rem -0.55rem 0 0;
   }
 
   .timeline-pick {
@@ -675,9 +926,22 @@
   color: var(--muted);
 }
 
-.timeline-tooltip > [role='status'] {
-  max-height: min(50vh, 26rem);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  pointer-events: auto;
+.timeline-enter .timeline-breakdown-meter > span {
+  transform-origin: left;
+  animation: timeline-fill 700ms var(--timeline-ease) both;
+  animation-delay: calc(120ms + min(var(--i, 0), 10) * 40ms);
+}
+
+@keyframes timeline-fill {
+  from {
+    transform: scaleX(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .timeline *,
+  .timeline-peek {
+    transition-duration: 0s !important;
+    animation: none !important;
+  }
 }

@@ -1,5 +1,23 @@
 import type { TimelineSeries } from '../src/api/proxy-timeline';
-import { el } from './dom';
+import { el, type Child } from './dom';
+
+/** Render an amount with its ≥/≈ qualifier as a quieter annotation. */
+export function amountNodes(text: string): Child[] {
+  const match = /^([≥≈]) (.+)$/.exec(text);
+  if (!match) return [text];
+  const qualifier = el('span', match[1]!);
+  // ≥ means part of the amount is missing; ≈ only that it's estimated.
+  qualifier.className =
+    match[1] === '≥' ? 'timeline-qualifier timeline-floor' : 'timeline-qualifier';
+  return [qualifier, ` ${match[2]}`];
+}
+
+/** An amount cell: qualifier styled, unmeasured values muted. */
+export function amountView<K extends 'b' | 'td'>(tag: K, text: string) {
+  const node = el(tag, ...amountNodes(text));
+  if (text === 'Not measured') node.classList.add('timeline-unmeasured');
+  return node;
+}
 
 export interface ShareRow {
   key: string;
@@ -72,6 +90,7 @@ export function breakdownView(
     swatch.style.backgroundColor = colour(row.key);
     const name = el('span', row.label);
     name.className = 'timeline-breakdown-name';
+    name.title = row.label;
     const share = el(
       'span',
       row.amount !== undefined && total > 0 ? `${Math.round((row.amount / total) * 100)}%` : '',
@@ -83,11 +102,12 @@ export function breakdownView(
     if (row.amount !== undefined && largest > 0) {
       const fill = el('span');
       fill.style.width = `${(row.amount / largest) * 100}%`;
+      fill.style.setProperty('--i', String(rows.indexOf(row)));
       fill.style.backgroundColor = colour(row.key);
       meter.append(fill);
     }
     meter.setAttribute('aria-hidden', 'true');
-    const amount = el('b', format(row));
+    const amount = amountView('b', format(row));
     const content = [swatch, name, amount, share, meter];
     const detail = note ? el('small', note(row)) : undefined;
     if (detail) {

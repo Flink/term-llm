@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { fireEvent, getByRole, getByText, waitFor } from '@testing-library/preact';
+import { fireEvent, getByRole, getByText, queryByRole, waitFor } from '@testing-library/preact';
 import {
   ProxyClient,
   type ProxyState,
@@ -73,6 +73,11 @@ function mount(
   document.body.append(view);
   return { view, load };
 }
+function detailRows(view: HTMLElement): (string | null)[][] {
+  return Array.from(view.querySelectorAll('.timeline-detail tbody tr'), (row) =>
+    Array.from(row.children, (cell) => cell.textContent),
+  );
+}
 afterEach(() => {
   document.body.replaceChildren();
   window.history.replaceState(null, '', window.location.pathname);
@@ -96,41 +101,93 @@ it('shows a compact empty state with working controls instead of empty chart tar
   const { view } = mount(data([]));
   expect(view.querySelector('.timeline-plot')).toHaveTextContent('No proxy activity');
   expect(view.querySelector('[data-bucket]')).toBeNull();
-  expect(view.querySelector('.timeline-tooltip')).toBeEmptyDOMElement();
+  expect(view.querySelector('.timeline-detail')).toHaveAttribute('hidden');
+  expect(view.querySelector('.timeline-peek')).not.toHaveClass('visible');
   fireEvent.click(getByRole(view, 'button', { name: '7d' }));
   await waitFor(() => expect(view.querySelectorAll('[data-bucket]')).toHaveLength(2));
 });
-it('selects by pointer, tap and keyboard, showing amounts, clients and missing counts', () => {
+it('previews by pointer and pins by tap or keyboard, showing amounts, clients and missing counts', () => {
   const { view } = mount(data([series({ unknown_cost: 2 })]));
   const bar = view.querySelector('[data-bucket="0"]')!;
+  const peek = view.querySelector('.timeline-peek')!;
+  const detail = view.querySelector('.timeline-detail')!;
+  fireEvent.pointerMove(bar);
+  expect(peek).toHaveClass('visible');
+  expect(peek).toHaveAttribute('aria-hidden', 'true');
+  expect(peek.querySelector('.timeline-peek-rows')).toHaveTextContent('Kitchen Mac≥ US$1.20');
+  expect(bar).toHaveAttribute('aria-pressed', 'false');
+  expect(detail).toHaveAttribute('hidden');
   fireEvent.click(bar);
   expect(bar).toHaveAttribute('aria-pressed', 'true');
-  const tooltip = view.querySelector('.timeline-tooltip');
-  expect(tooltip?.querySelector('.timeline-tooltip-row')).toHaveTextContent('Kitchen Mac');
-  expect(tooltip?.querySelector('.timeline-tooltip-row b')).toHaveTextContent('≥ US$1.20');
-  expect(tooltip?.querySelector('.timeline-tooltip-note')).toHaveTextContent(
-    '2 requests with incomplete cost data',
-  );
+  expect(detail).not.toHaveAttribute('hidden');
+  expect(Array.from(detail.querySelectorAll('thead th'), (cell) => cell.textContent)).toEqual([
+    'Model',
+    'Cost',
+    'Incomplete',
+  ]);
+  expect(detailRows(view)).toEqual([['Kitchen Mac', '≥ US$1.20', '2']]);
   expect(view.querySelector('.timeline-total')).toHaveTextContent('≥ US$1.20');
   fireEvent.keyDown(bar, { key: 'ArrowRight' });
-  expect(view.querySelector('[data-bucket="1"]')).toHaveFocus();
-  expect(view.querySelector('.timeline-tooltip')).toHaveTextContent('No activity');
+  const next = view.querySelector('[data-bucket="1"]')!;
+  expect(next).toHaveFocus();
+  expect(next).toHaveAttribute('aria-pressed', 'true');
+  expect(detail).toHaveTextContent('No activity');
+  fireEvent.keyDown(next, { key: 'Enter' });
+  expect(next).toHaveAttribute('aria-pressed', 'false');
+  expect(detail).toHaveAttribute('hidden');
 });
-it('keeps bucket details dismissed when the pointer is exposed to the chart underneath', () => {
+it('dismisses pinned details back to the bar without reopening a preview', () => {
   const { view } = mount();
   const first = view.querySelector('[data-bucket="0"]')!;
   const second = view.querySelector('[data-bucket="1"]')!;
-  const tip = view.querySelector('.timeline-tooltip')!;
+  const peek = view.querySelector('.timeline-peek')!;
+  const detail = view.querySelector('.timeline-detail')!;
   fireEvent.click(first);
   fireEvent.click(getByRole(view, 'button', { name: 'Dismiss bucket details' }));
-  expect(tip).toHaveAttribute('hidden');
+  expect(detail).toHaveAttribute('hidden');
   expect(first).toHaveFocus();
-  // Removing the card can expose a slot and dispatch a boundary event without mouse motion.
+  expect(peek).not.toHaveClass('visible');
+  // A layout change can dispatch a boundary event without mouse motion.
   fireEvent.pointerEnter(second);
-  expect(tip).toHaveAttribute('hidden');
+  expect(peek).not.toHaveClass('visible');
   fireEvent.pointerMove(second);
-  expect(tip).not.toHaveAttribute('hidden');
-  expect(second).toHaveAttribute('aria-pressed', 'true');
+  expect(peek).toHaveClass('visible');
+  expect(second).toHaveAttribute('aria-pressed', 'false');
+});
+it('keeps pinned details while previewing other intervals; Escape closes one layer at a time', () => {
+  const { view } = mount();
+  const first = view.querySelector('[data-bucket="0"]')!;
+  const second = view.querySelector('[data-bucket="1"]')!;
+  const peek = view.querySelector('.timeline-peek')!;
+  const detail = view.querySelector('.timeline-detail')!;
+  fireEvent.click(first);
+  fireEvent.pointerMove(second);
+  expect(peek.querySelector('.timeline-peek-head')).toHaveTextContent('Nov 17');
+  expect(peek.querySelector('.timeline-peek-head')).toHaveTextContent('No activity');
+  expect(first).toHaveAttribute('aria-pressed', 'true');
+  expect(detail.querySelector('strong')).toHaveTextContent('Nov 16, 2026');
+  fireEvent.keyDown(second, { key: 'Escape' });
+  expect(detail).toHaveAttribute('hidden');
+  expect(peek).toHaveClass('visible');
+  fireEvent.keyDown(second, { key: 'Escape' });
+  expect(peek).not.toHaveClass('visible');
+});
+it('spotlights a rail series across the chart', () => {
+  const { view } = mount(data([series(), series({ key: 'other', label: 'Studio' })]));
+  const plot = view.querySelector('.timeline-plot')!;
+  const row = Array.from(view.querySelectorAll<HTMLElement>('[data-series-key]')).find(
+    (button) => button.dataset.seriesKey === 'other',
+  )!;
+  fireEvent.pointerOver(row);
+  expect(plot).toHaveClass('timeline-spotlight');
+  expect(
+    Array.from(
+      plot.querySelectorAll<SVGElement>('.timeline-spotlit'),
+      (rect) => rect.dataset.series,
+    ),
+  ).toEqual(['other']);
+  fireEvent.pointerLeave(view.querySelector('.timeline-body')!);
+  expect(plot).not.toHaveClass('timeline-spotlight');
 });
 it('shows the interval’s top 20 by the active metric and currency without truncating its total', () => {
   const rows = Array.from({ length: 22 }, (_, i) =>
@@ -150,41 +207,42 @@ it('shows the interval’s top 20 by the active metric and currency without trun
     series({ ...rows[0]!, costs: [{ currency: 'USD', micros: 500_000_000, estimated: false }] }),
   ];
   const { view } = mount(initial);
-  const hover = (i: number) => fireEvent.pointerMove(view.querySelector(`[data-bucket="${i}"]`)!);
-  const tip = view.querySelector<HTMLElement>('.timeline-tooltip')!;
-  const names = () =>
-    Array.from(tip.querySelectorAll('.timeline-tooltip-row span'), (el) => el.textContent);
-  hover(0);
-  expect(tip).toHaveTextContent('Top 20 of 22');
+  const bar = (i: number) => view.querySelector(`[data-bucket="${i}"]`)!;
+  const peek = view.querySelector('.timeline-peek')!;
+  const detail = view.querySelector('.timeline-detail')!;
+  const names = () => detailRows(view).map((row) => row[0]);
+  fireEvent.pointerMove(bar(0));
+  expect(
+    Array.from(peek.querySelectorAll('.timeline-peek-rows > span'), (el) => el.textContent),
+  ).toEqual(['Model 21', 'Model 20', 'Model 19', 'Model 18', 'Model 17', '+16 more']);
+  expect(peek.querySelector('.timeline-peek-head')).toHaveTextContent('US$231.00');
+  fireEvent.click(bar(0));
   expect(names()).toEqual(
     rows
       .slice(2)
       .reverse()
       .map((row) => row.label),
   );
-  expect(tip.querySelector('.timeline-tooltip-total')).toHaveTextContent('US$231.00');
-  const more = tip.querySelector('details')!;
-  expect(more.querySelector('summary')).toHaveTextContent('2 more contributors');
-  more.open = true;
-  fireEvent(more, new Event('toggle'));
+  expect(detail.querySelector('.timeline-detail-total')).toHaveTextContent('US$231.00');
+  fireEvent.click(getByRole(detail as HTMLElement, 'button', { name: '2 more contributors' }));
   expect(names().slice(20)).toEqual(['Model 1', 'Model 0']);
-  hover(1);
+  fireEvent.click(getByRole(detail as HTMLElement, 'button', { name: 'Next interval' }));
+  expect(bar(1)).toHaveAttribute('aria-pressed', 'true');
   expect(names()).toEqual(['Model 0']);
-  expect(tip).not.toHaveTextContent('Top 20');
-  expect(tip.querySelector('summary')).toBeNull();
+  expect(getByRole(detail as HTMLElement, 'button', { name: 'Next interval' })).toBeDisabled();
+  expect(queryByRole(detail as HTMLElement, 'button', { name: /more contributors/ })).toBeNull();
+  fireEvent.click(getByRole(detail as HTMLElement, 'button', { name: 'Previous interval' }));
   fireEvent.change(getByRole(view, 'combobox', { name: 'Currency' }), { target: { value: 'AUD' } });
-  hover(0);
   expect(names()[0]).toBe('Model 7');
   fireEvent.click(getByRole(view, 'button', { name: 'Tokens' }));
-  hover(0);
-  expect(names()).toEqual(rows.slice(0, 20).map((row) => row.label));
+  expect(names().slice(0, 20)).toEqual(rows.slice(0, 20).map((row) => row.label));
 });
 it('uses actual usage tokens without double counting cache/reasoning client-side', () => {
   const { view } = mount();
   fireEvent.click(getByRole(view, 'button', { name: 'Tokens' }));
   expect(view.querySelector('.timeline-total')).toHaveTextContent('1,500 tokens');
   fireEvent.click(view.querySelector('[data-bucket="0"]')!);
-  expect(view.querySelector('.timeline-tooltip')).toHaveTextContent('1,500 tokens');
+  expect(view.querySelector('.timeline-detail')).toHaveTextContent('1,500 tokens');
 });
 it('never fabricates zero for legacy missing tokens or unpriced/plan-only costs', () => {
   const { view } = mount(
@@ -198,7 +256,7 @@ it('never fabricates zero for legacy missing tokens or unpriced/plan-only costs'
   const slot = view.querySelector('[data-bucket="0"]')!;
   expect(slot.querySelectorAll('rect')).toHaveLength(1); // Only the hit target, not a zero bar.
   fireEvent.focus(slot);
-  expect(view.querySelector('.timeline-tooltip')).toHaveTextContent('Not measured');
+  expect(view.querySelector('.timeline-peek')).toHaveTextContent('Not measured');
   fireEvent.click(getByRole(view, 'button', { name: 'Tokens' }));
   expect(view.querySelector('.timeline-total')).toHaveTextContent('Not measured');
   expect(view.querySelector('.timeline-footer')).toHaveTextContent(
@@ -219,10 +277,11 @@ it('plots plan estimates by default and identifies the plan amount without calli
   expect(view.querySelector('.timeline-total')).toHaveTextContent('≈ US$0.03');
   expect(view).toHaveTextContent('Plan estimates aren’t charges.');
   fireEvent.click(view.querySelector('[data-bucket="0"]')!);
-  expect(view.querySelector('.timeline-tooltip')).toHaveTextContent('US$0.02 plan estimate');
+  expect(detailRows(view)).toEqual([['Kitchen Mac', '≈ US$0.03', 'US$0.02', '1']]);
+  expect(view.querySelector('.timeline-detail thead')).toHaveTextContent('Plan estimate');
   fireEvent.click(getByRole(view, 'button', { name: 'Tokens' }));
   expect(getByRole(view, 'heading', { level: 2 })).toHaveTextContent('Tokens');
-  expect(view.querySelector('.timeline-tooltip')).not.toHaveTextContent('plan estimate');
+  expect(view.querySelector('.timeline-detail')).not.toHaveTextContent('Plan estimate');
   expect(view.querySelector('.timeline-heading small')).not.toBeVisible();
 });
 it('separates currencies explicitly and never sums USD with AUD', () => {
@@ -330,15 +389,15 @@ it('offers model grouping for both cost and token metrics', async () => {
   expect(view.querySelector('.timeline-total')).toHaveTextContent('1,500 tokens');
   expect(view.querySelector('.timeline-breakdown')).toHaveTextContent('Kitchen Mac');
 });
-it('formats tooltip and accessible bucket label in the returned local timezone', () => {
+it('formats details and accessible bucket label in the returned local timezone', () => {
   const { view } = mount();
   const bar = view.querySelector<SVGGElement>('[data-bucket="0"]')!;
   fireEvent.click(bar);
-  expect(view.querySelector('.timeline-tooltip')).toHaveTextContent('Nov 16, 2026');
+  expect(view.querySelector('.timeline-detail')).toHaveTextContent('Nov 16, 2026');
   expect(bar.getAttribute('aria-label')).toBe(
-    view.querySelector('.timeline-tooltip strong')?.textContent,
+    view.querySelector('.timeline-detail strong')?.textContent,
   );
-  expect(view.querySelector('.timeline-tooltip')).not.toHaveTextContent('+0000');
+  expect(view.querySelector('.timeline-detail')).not.toHaveTextContent('+0000');
 });
 
 it('includes minutes and offset for hourly buckets while keeping axis ticks compact', () => {
@@ -352,14 +411,26 @@ it('includes minutes and offset for hourly buckets while keeping axis ticks comp
       label: 'server label',
       series: [series()],
     },
+    {
+      start: '2026-10-03T16:00:00Z',
+      end: '2026-10-03T16:20:00Z',
+      label: 'server label',
+      series: [],
+    },
   ];
   const { view } = mount(hourly);
   const bar = view.querySelector<SVGGElement>('[data-bucket="0"]')!;
   expect(bar.getAttribute('aria-label')).toContain('2:30 AM GMT+11');
   fireEvent.click(bar);
-  expect(view.querySelector('.timeline-tooltip strong')).toHaveTextContent('2:30 AM GMT+11');
+  expect(view.querySelector('.timeline-detail strong')).toHaveTextContent('2:30 AM GMT+11');
+  fireEvent.pointerMove(bar);
+  expect(view.querySelector('.timeline-peek-head')).toHaveTextContent('2:30 AM – 3:00 AM');
+  fireEvent.pointerMove(view.querySelector('[data-bucket="1"]')!);
+  expect(view.querySelector('.timeline-peek-head')).toHaveTextContent('3:00 AM – now');
   const ticks = [...view.querySelectorAll('.timeline-axis')].map((tick) => tick.textContent);
   expect(ticks).toContain('2:30 AM');
+  // The final interval ends at the server's response time: it is in progress.
+  expect(ticks).toContain('• Now');
   expect(ticks.some((tick) => tick?.includes('GMT'))).toBe(false);
 });
 
@@ -481,7 +552,10 @@ it('keeps missing counts additive exactly once across grouped series', () => {
   const incomplete = '1 request with incomplete cost data';
   expect(view.querySelector('.timeline-footer')).toHaveTextContent(incomplete);
   fireEvent.click(view.querySelector('[data-bucket="0"]')!);
-  expect(view.querySelector('.timeline-tooltip')?.textContent?.split(incomplete)).toHaveLength(2);
+  expect(detailRows(view)).toEqual([
+    ['Kitchen Mac', '≥ US$1.20', '1'],
+    ['Studio', '≈ US$1.20', '—'],
+  ]);
 });
 it('does not restore stale data when metric changes after a failed range request', async () => {
   const { view } = mount(data(), vi.fn().mockRejectedValue(new Error('offline')));

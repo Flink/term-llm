@@ -346,13 +346,29 @@ test('Home timeline fits and renders the chart and breakdown on desktop and mobi
   );
   if (testInfo.project.name === 'mobile') {
     await bars.nth(20).tap();
+    await expect(chart.locator('.timeline-peek')).toBeHidden();
   } else {
+    // The preview card is pointer-transparent: a neighbouring bar under it stays reachable.
+    const peek = chart.locator('.timeline-peek');
+    await bars.nth(25).hover();
+    await expect(peek).toBeVisible();
+    const covered = await page.evaluate(() => {
+      const card = document.querySelector('.timeline-peek')!.getBoundingClientRect();
+      return Array.from(document.querySelectorAll('[data-bucket]'), (bar, index) => {
+        const box = bar.getBoundingClientRect();
+        return box.right > card.left && box.left < card.right ? index : -1;
+      }).filter((index) => index >= 0 && index !== 25);
+    });
+    expect(covered.length).toBeGreaterThan(0);
+    await bars.nth(covered[0]!).hover();
+    await expect(bars.nth(covered[0]!)).toHaveClass(/hovered/);
     await bars.nth(19).focus();
     await bars.nth(19).press('ArrowRight');
     await expect(bars.nth(20)).toBeFocused();
+    await bars.nth(20).press('Enter');
   }
   await expect(bars.nth(20)).toHaveAttribute('aria-pressed', 'true');
-  await expect(chart.locator('.timeline-tooltip')).toContainText('Claude Opus 4.7');
+  await expect(chart.locator('.timeline-detail')).toContainText('Claude Opus 4.7');
   const expectNoOverflow = () =>
     expect
       .poll(() =>
@@ -393,14 +409,15 @@ test('Home names even one-off expensive models and exposes the four token compon
   const rare = rail.locator('li').filter({ hasText: 'Rare Pro' });
   await expect(rare).toContainText('Input: 4 · Output: 3 · Cache read: 2 · Cache write: 1');
   await page.locator('[data-bucket="29"]').focus();
-  await expect(page.locator('.timeline-tooltip')).toContainText(
+  await page.locator('[data-bucket="29"]').press('Enter');
+  await expect(page.locator('.timeline-detail')).toContainText(
     'Input: 4 · Output: 3 · Cache read: 2 · Cache write: 1',
   );
   await page.getByRole('button', { name: 'Cost', exact: true }).click();
   await expect(mix).toHaveCount(0);
 });
 
-test('A crowded interval shows its top 20 and the rest can be reached from the card', async ({
+test('A crowded interval previews its leaders and pins its top 20 with the rest reachable', async ({
   page,
   isMobile,
 }) => {
@@ -417,20 +434,25 @@ test('A crowded interval shows its top 20 and the rest can be reached from the c
   await page.goto(home);
   const bar = page.locator('[data-bucket="0"]');
   if (isMobile) await bar.tap();
-  else await bar.hover();
-  const tip = page.locator('.timeline-tooltip');
-  await expect(tip).toContainText('Top 20 of 23');
-  const rows = tip.locator('.timeline-tooltip-row');
+  else {
+    await bar.hover();
+    const peek = page.locator('.timeline-peek');
+    await expect(peek).toContainText('Contributor 22');
+    await expect(peek).toContainText('+18 more');
+    await bar.click();
+  }
+  const detail = page.locator('.timeline-detail');
+  const rows = detail.locator('tbody tr');
   await expect(rows).toHaveCount(20);
   await expect(rows.first()).toContainText('Contributor 22');
-  await expect(tip.locator('.timeline-tooltip-total')).toContainText('US$276.00');
-  const more = tip.getByText('3 more contributors');
+  await expect(detail.locator('.timeline-detail-total')).toContainText('US$276.00');
+  const more = detail.getByRole('button', { name: '3 more contributors' });
   if (isMobile) await more.tap();
   else await more.click();
   await expect(rows).toHaveCount(23);
   await expect(rows.last()).toContainText('Contributor 0');
-  await tip.getByRole('button', { name: 'Dismiss bucket details' }).click();
-  await expect(tip).toBeHidden();
+  await detail.getByRole('button', { name: 'Dismiss bucket details' }).click();
+  await expect(detail).toBeHidden();
 });
 
 test('Client row scopes the model timeline; regrouping retains filters and reselecting clears only that level', async ({

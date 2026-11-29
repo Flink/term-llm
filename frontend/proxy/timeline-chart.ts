@@ -1,4 +1,4 @@
-import type { MoneyTimeline, TimelineSeries } from '../src/api/proxy-timeline';
+import type { MoneyTimeline, TimelineBucket, TimelineSeries } from '../src/api/proxy-timeline';
 
 export function svg<K extends keyof SVGElementTagNameMap>(
   tag: K,
@@ -30,7 +30,8 @@ export interface ChartSpec {
   tick: (value: number, step: number) => string;
   ariaLabel: string;
   bucketLabel: (start: string) => string;
-  axisLabel: (start: string, last: boolean) => string;
+  /** `current` marks the interval that is still in progress. */
+  axisLabel: (bucket: TimelineBucket, last: boolean) => { text: string; current: boolean };
   unit: number;
   uid: string;
 }
@@ -52,7 +53,8 @@ export function drawChart(spec: ChartSpec): SVGSVGElement {
   const { max, step } = niceScale(Math.max(...sums), spec.unit);
   const y = (v: number) => bottom - ((bottom - top) * v) / max;
   for (let tick = 0; tick <= 4; tick++) {
-    const at = y(step * tick);
+    // Whole-pixel hairlines stay crisp.
+    const at = Math.round(y(step * tick)) + 0.5;
     chart.append(
       svg('line', {
         x1: left,
@@ -83,7 +85,14 @@ export function drawChart(spec: ChartSpec): SVGSVGElement {
     });
     // Keep time slots tappable even when they have no measurable value.
     bar.append(
-      svg('rect', { x, y: top, width: slot, height: bottom - top, class: 'timeline-hit' }),
+      svg('rect', {
+        x,
+        y: top - 6,
+        width: slot,
+        height: bottom - top + 6,
+        rx: 6,
+        class: 'timeline-hit',
+      }),
     );
     const segments = spec.ordered(bucket.series).flatMap((series) => {
       const amount = spec.value(series);
@@ -104,34 +113,48 @@ export function drawChart(spec: ChartSpec): SVGSVGElement {
         }),
       );
       defs.append(clipPath);
-      const stack = svg('g', { class: 'timeline-stack', 'clip-path': `url(#${clip})` });
+      const stack = svg('g', {
+        class: 'timeline-stack',
+        'clip-path': `url(#${clip})`,
+        style: `--i: ${index}`,
+      });
       let base = bottom;
       for (const { series, amount } of segments) {
         const h = (bottom - top) * (amount / max);
         base -= h;
         const gap = segments.length > 1 && h > 3 ? 1 : 0;
-        stack.append(
-          svg('rect', {
-            x: barX,
-            y: base,
-            width: barWidth,
-            height: h - gap,
-            fill: spec.colour(series.key),
-          }),
-        );
+        const segment = svg('rect', {
+          x: barX,
+          y: base,
+          width: barWidth,
+          height: h - gap,
+          fill: spec.colour(series.key),
+        });
+        segment.dataset.series = series.key;
+        stack.append(segment);
       }
       bar.append(stack);
     }
     chart.append(bar);
     const last = index === count - 1;
-    if (last || (index % every === 0 && count - 1 - index >= every / 2))
-      chart.append(
-        svg(
-          'text',
-          { x: x + slot / 2, y: height - 8, 'text-anchor': 'middle', class: 'timeline-axis' },
-          spec.axisLabel(bucket.start, last),
-        ),
+    if (last || (index % every === 0 && count - 1 - index >= every / 2)) {
+      const { text, current } = spec.axisLabel(bucket, last);
+      const label = svg(
+        'text',
+        {
+          x: x + slot / 2,
+          y: height - 8,
+          'text-anchor': 'middle',
+          class: current ? 'timeline-axis timeline-axis-current' : 'timeline-axis',
+        },
+        text,
       );
+      if (current) {
+        const live = svg('tspan', { class: 'timeline-live', 'aria-hidden': 'true' }, '• ');
+        label.prepend(live);
+      }
+      chart.append(label);
+    }
   });
   return chart;
 }
