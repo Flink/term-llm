@@ -971,6 +971,7 @@ func appendResponsePassthroughTools(serverTools []core.ToolSpec, passthroughTool
 func (s *serveServer) streamResponses(ctx context.Context, w http.ResponseWriter, runtime *serveRuntime, stateful bool, replaceHistory bool, inputMessages []core.Message, llmReq core.Request, sessionID string, previousResponseID string, resetResponseIDsOnSuccess bool, modelSwap *responseModelSwapExecution, idempotencyKey, idempotencyScope, requestFingerprint string, firstParty bool, onDone, onAdmissionDone func()) bool {
 	ctx, runner, closeForeground := s.typedForegroundClientToolRunner(ctx, runtime, llmReq.Tools, firstParty)
 	defer closeForeground()
+	turn := s.notifications.TurnAdmission(s, ctx, inputMessages, previousResponseID)
 	return s.streamResponseRun(ctx, w, runtime, stateful, replaceHistory, inputMessages, llmReq, sessionID, startResponseRunOptions{
 		clientToolRunner:          runner,
 		previousResponseID:        previousResponseID,
@@ -979,7 +980,8 @@ func (s *serveServer) streamResponses(ctx context.Context, w http.ResponseWriter
 		idempotencyKey:            idempotencyKey,
 		idempotencyScope:          idempotencyScope,
 		requestFingerprint:        requestFingerprint,
-		notificationTurn:          s.notifications.TurnAdmission(s, ctx, inputMessages, previousResponseID),
+		notificationTurn:          turn,
+		startsActiveTurn:          turn != nil && turn.Human, // Ordinary chat messages take this path, not the branch stream.
 		onDone:                    onDone,
 		onAdmissionDone:           onAdmissionDone,
 	})

@@ -6,7 +6,10 @@ Note: Phases 1a (no `ask_user` for model-spawned subagents), 2 (serve
 stopwatch, durable timing, activity API) and 3 (Activity sheet) are
 implemented. Phase 1b (delete the legacy delegated-question bridge, one release
 later) and TUI timing parity remain. Plan revised after review by astra and
-fable; implementation reviewed by astra and neon over two rounds. Supersedes stage ASK of
+fable; implementation reviewed by astra and neon over two rounds, then by an
+adversarial pass (fable) that drove a real server and browser. That pass fixed
+the turn anchor for ordinary messages, which take `streamResponses` rather than
+the branch-only `streamUIResponses`. Supersedes stage ASK of
 `plans/subagent-drilldown-and-steering.md` (subagents asking the user).
 
 ## Problem

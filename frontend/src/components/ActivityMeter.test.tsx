@@ -742,6 +742,38 @@ describe('ActivitySheet time and turn sections', () => {
     }
   });
 
+  it('keeps refreshing end labels when a boundary timer fires before the browser clock gets there', async () => {
+    setup();
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(now);
+    store.childSessionStore.activity.value = activitySnapshot({
+      agents: [activityChild({ live: false, state: 'complete', ended_at: now - 59_000 })],
+    });
+    const advance = async (ms: number) => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    };
+    try {
+      const { container, unmount } = mount(<ActivitySheet onClose={vi.fn()} />);
+      try {
+        const context = container.querySelector('.activity-time-context');
+        // Timers follow a monotonic clock; a coarse or adjusted wall clock can lag it.
+        vi.setSystemTime(now - 50);
+        await advance(1000);
+        expect(context).toHaveTextContent('just now');
+        await advance(50);
+        expect(context).toHaveTextContent('1m ago');
+      } finally {
+        unmount();
+      }
+    } finally {
+      visibility.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it('refreshes relative times on an idle snapshot render without needing a ticker', () => {
     setup();
     const clock = vi.spyOn(Date, 'now').mockReturnValue(now);

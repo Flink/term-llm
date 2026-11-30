@@ -2,8 +2,11 @@ package serve
 
 import (
 	"context"
+	"errors"
+	"strings"
 
 	"github.com/term-llm/term-llm/internal/llm/core"
+	"github.com/term-llm/term-llm/internal/session"
 )
 
 func (p *serveRunPersistence) assistantSnapshot(ctx context.Context, turnIndex int, assistant core.Message) error {
@@ -81,4 +84,27 @@ func (p *serveRunPersistence) commitCompletedTurn(ctx context.Context, turnIndex
 		// belongs to instead of reading it while output is in flight.
 		p.rt.refreshSideQuestionSnapshot(p.rt.sideQuestionBoundary(p.buildSnapshotLocked(), lastDurableID, durableComplete))
 	}
+}
+
+var errUsageNotCheckpointed = errors.New("usage checkpoint has no durable session")
+
+// usageCheckpoint makes the spend of a provider-run tool loop durable while the
+// loop is still running, so a long delegated run does not read as zero tokens
+// until it ends. Only token counters move here: the turn, its tool calls and its
+// time are counted once, by turnCompleted, which receives whatever usage no
+// checkpoint took.
+func (p *serveRunPersistence) usageCheckpoint(ctx context.Context, _ int, usage core.Usage) error {
+	rt := p.rt
+	if !p.persisted || rt.store == nil || rt.sessionMeta == nil || strings.TrimSpace(p.sessionID) == "" {
+		return errUsageNotCheckpointed
+	}
+	if err := rt.store.UpdateMetrics(ctx, p.sessionID, 0, 0, usage.InputTokens, usage.OutputTokens, usage.CachedInputTokens, usage.CacheWriteTokens); err != nil {
+		return err
+	}
+	rt.sessionMeta.InputTokens += usage.InputTokens
+	rt.sessionMeta.OutputTokens += usage.OutputTokens
+	rt.sessionMeta.CachedInputTokens += usage.CachedInputTokens
+	rt.sessionMeta.CacheWriteTokens += usage.CacheWriteTokens
+	rt.recordDurableModelUsage(ctx, p.sessionID, rt.usageModel(), session.ModelUsageMain, usage, 0, 0)
+	return nil
 }

@@ -293,7 +293,12 @@ export function ActivitySheet({ onClose }: { onClose: () => void }) {
         const timer = window.setInterval(tick, 1000);
         cancelTimer = () => window.clearInterval(timer);
       } else {
-        const timer = window.setTimeout(tick, Math.max(0, refreshAt - Date.now()));
+        // Timers are monotonic; a coarse or adjusted wall clock can still be
+        // short of the boundary, and an unchanged render would not re-arm.
+        const timer = window.setTimeout(
+          () => (Date.now() < refreshAt ? schedule() : tick()),
+          Math.max(0, refreshAt - Date.now()),
+        );
         cancelTimer = () => window.clearTimeout(timer);
       }
     };

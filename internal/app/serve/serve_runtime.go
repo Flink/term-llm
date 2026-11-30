@@ -1918,6 +1918,8 @@ func (rt *serveRuntime) runOnce(ctx context.Context, stateful bool, replaceHisto
 	// results or steering and reset the pending assistant at the turn boundary.
 	rt.engine.SetTurnCompletedCallback(persistence.turnCompleted)
 	defer rt.engine.SetTurnCompletedCallback(nil)
+	rt.engine.SetUsageCheckpointCallback(persistence.usageCheckpoint)
+	defer rt.engine.SetUsageCheckpointCallback(nil)
 
 	// Safety net: on error exits, retry incremental writes without replacing
 	// already-durable rows. If text arrived before any callback fired, retain it

@@ -219,8 +219,12 @@ const (
 	EventToolExecEnd    EventType = "tool_exec_end"   // Emitted when tool execution completes
 	EventHeartbeat      EventType = "heartbeat"       // Emitted while a long-running tool is still active
 	EventUsage          EventType = "usage"
-	EventPhase          EventType = "phase"      // Emitted for high-level phase changes (Thinking, Searching, etc.)
-	EventCompaction     EventType = "compaction" // Emitted after context compaction has been applied by the owner.
+	// EventUsageCheckpoint carries a delta for a completed call in a provider-run
+	// tool loop. It is internal to the engine; the ordinary EventUsage still
+	// includes these counters and arrives once for the whole provider turn.
+	EventUsageCheckpoint EventType = "usage_checkpoint"
+	EventPhase           EventType = "phase"      // Emitted for high-level phase changes (Thinking, Searching, etc.)
+	EventCompaction      EventType = "compaction" // Emitted after context compaction has been applied by the owner.
 	// Emitted when engine-owned compaction begins (CompactionActive=true) and
 	// ends (CompactionActive=false; Err reports the failure when the attempt did
 	// not complete). Phase strings remain display-only; consumers should use

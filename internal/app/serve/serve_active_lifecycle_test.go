@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/llm/engine"
 	"github.com/term-llm/term-llm/internal/llm/mockprovider"
@@ -169,6 +171,55 @@ func TestResponseActiveMainSkillStartsTurn(t *testing.T) {
 	}
 	waitActiveRunSettled(t, run)
 	assertActiveTurn(t, store, id, 2000, started)
+}
+
+// An ordinary first-party message is not a branch, so it takes the general
+// streaming path. It is still the user starting a turn.
+func TestResponseActiveUIMessageStartsTurn(t *testing.T) {
+	ctx := context.Background()
+	srv, store := newServeProjectTestServer(t)
+	srv.projectsEnabled = false
+	srv.cfgRef = &config.Config{DefaultProvider: "mock"}
+	srv.shutdownCh = make(chan struct{})
+	srv.responseLifecycleOnce.Do(func() {})
+	provider := mockprovider.NewMockProvider("mock").AddTextResponse("new answer")
+	rt := &serveRuntime{provider: provider, providerKey: "mock", defaultModel: "mock-model", engine: engine.NewEngine(provider, nil), store: store}
+	sess := &session.Session{ID: session.NewID(), Provider: "mock", ProviderKey: "mock", Model: "mock-model", Mode: session.ModeChat}
+	if err := store.Create(ctx, sess); err != nil {
+		t.Fatal(err)
+	}
+	for _, msg := range []core.Message{core.UserText("old question"), core.AssistantText("old answer")} {
+		if err := store.AddMessage(ctx, sess.ID, session.NewMessage(sess.ID, msg, -1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(SwapProcessSessionInputs(NewSessionInputCoordinator()))
+	ticket, err := ProcessSessionInputs().Acquire(ctx, store, sess.ID, InputBinding("", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.inputs.Store(ticket.Finish(SessionInputSelection{}))
+	manager := newServeSessionManager(time.Minute, 10, nil)
+	t.Cleanup(manager.Close)
+	srv.sessionMgr = manager
+	putTestSession(manager, sess.ID, rt)
+	t.Cleanup(func() { srv.ensureResponseRuns().Close() })
+	body := fmt.Sprintf(`{"input":"new question","client_message_id":"new-turn","previous_response_id":%q,"stream":true}`, srv.latestDurableResponseIDForSession(ctx, sess.ID))
+	req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Term-LLM-UI-Version", "test")
+	req.Header.Set("session_id", sess.ID)
+	rr := httptest.NewRecorder()
+	srv.handleResponses(rr, req)
+	run, ok := srv.responseRuns.get(rr.Header().Get("x-response-id"))
+	if !ok {
+		t.Fatalf("no admitted response: %d %s", rr.Code, rr.Body.String())
+	}
+	waitActiveRunSettled(t, run)
+	row, err := store.Get(ctx, sess.ID)
+	if err != nil || row == nil || !row.HasActiveTime || row.ActiveTurns != 1 || row.TurnStartedAt == nil {
+		t.Fatalf("user message did not start a timed turn: %+v, %v", row, err)
+	}
 }
 
 // Embed only the original non-renewal methods, not the phase 2 timing API.

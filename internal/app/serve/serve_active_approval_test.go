@@ -12,73 +12,86 @@ import (
 	"github.com/term-llm/term-llm/internal/tools"
 )
 
+// A hosted child's human prompts travel on the parent's transport. Each kind
+// must pause the requesting child as well as the parent.
 func TestHostedChildApprovalLandsOnParentRun(t *testing.T) {
-	f, observer := newChildAskUserToolFixture(t, "read_file", "")
-	clock := newFakeActiveClock()
-	f.srv.responseActiveNow = clock.now
-	f.srv.shutdownCh = make(chan struct{})
-	defer func() {
-		if f.srv.responseLifecycleCancel != nil {
-			f.srv.responseLifecycleCancel()
-			f.srv.responseLifecycleWG.Wait()
-		}
-	}()
-	configureServeRuntimeTools(f.env.runtime, serveAgentRuntimeOptions{hasWeb: true})
-	f.env.runtime.toolMgr.ApprovalMgr.SetApprovalMode(tools.ModePrompt)
-	path := filepath.Join(t.TempDir(), "outside.txt")
-	if err := os.WriteFile(path, []byte("hello"), 0600); err != nil {
+	outside := t.TempDir()
+	file := filepath.Join(outside, "outside.txt")
+	if err := os.WriteFile(file, []byte("hello"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	observer.providers = map[string]*mockprovider.MockProvider{"read outside": mockprovider.NewMockProvider("debug").AddToolCall("read-outside", "read_file", map[string]any{"path": path}).AddTextResponse("done")}
-	f.env.runtime.spawnRunner.SetChildRunObserver(observer)
-	parent := newResponseRun("resp_parent_approval", f.parent.ID, "", "fast", 0, nil)
-	timeTestRun(parent, clock)
-	clock.advance(2 * time.Second)
-	ctx, cancel := context.WithTimeout(withResponseRunContext(f.ctx, parent), 5*time.Second)
-	defer cancel()
-	f.env.runtime.approvalCtx = ctx
-	prompts := make(chan string, 1)
-	f.env.runtime.approvalEventFunc = func(event string, payload map[string]any) error {
-		if err := parent.appendEvent(event, payload); err != nil {
-			return err
-		}
-		if event == "response.approval.prompt" {
-			prompts <- stringValue(payload["approval_id"])
-		}
-		return nil
-	}
-	done := make(chan error, 1)
-	go func() {
-		_, err := f.spawn.Execute(ctx, []byte(`{"agent_name":"drill-child","prompt":"read outside","wait":10}`))
-		done <- err
-	}()
-	var approval string
-	select {
-	case approval = <-prompts:
-	case err := <-done:
-		t.Fatalf("child exited without prompting: %v", err)
-	case <-ctx.Done():
-		t.Fatal("child approval never reached parent")
-	}
-	childID := observer.providers["read outside"].RecordedRequests()[0].SessionID
-	child := f.srv.responseRuns.latestRun(childID)
-	if child == nil || child.hasPendingInteraction("approval", approval) || !parent.hasPendingInteraction("approval", approval) {
-		t.Fatal("expected a child tool's approval prompt only on the parent recovery set")
-	}
-	clock.advance(time.Minute)
-	checkActiveRun(t, parent, 2*time.Second, true)
-	checkActiveRun(t, child, 0, true)
-	if err := f.env.runtime.submitApproval(approval, 0, true, false); err != nil {
-		t.Fatal(err)
-	}
-	parent.recordResolvedInteraction("approval", approval, "cancelled-by-user")
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-ctx.Done():
-		t.Fatal("child did not unblock")
+	for _, tc := range []struct {
+		name, tool string
+		args       map[string]any
+	}{
+		{"path approval", "read_file", map[string]any{"path": file}},
+		{"workspace grant", tools.ManageWorkspaceToolName, map[string]any{"action": "grant", "path": outside, "reason": "compare a reference checkout"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, observer := newChildAskUserToolFixture(t, "read_file", "")
+			clock := newFakeActiveClock()
+			f.srv.responseActiveNow = clock.now
+			f.srv.shutdownCh = make(chan struct{})
+			defer func() {
+				if f.srv.responseLifecycleCancel != nil {
+					f.srv.responseLifecycleCancel()
+					f.srv.responseLifecycleWG.Wait()
+				}
+			}()
+			configureServeRuntimeTools(f.env.runtime, serveAgentRuntimeOptions{hasWeb: true})
+			f.env.runtime.toolMgr.ApprovalMgr.SetApprovalMode(tools.ModePrompt)
+			observer.providers = map[string]*mockprovider.MockProvider{"read outside": mockprovider.NewMockProvider("debug").AddToolCall("outside", tc.tool, tc.args).AddTextResponse("done")}
+			f.env.runtime.spawnRunner.SetChildRunObserver(observer)
+			parent := newResponseRun("resp_parent_approval", f.parent.ID, "", "fast", 0, nil)
+			timeTestRun(parent, clock)
+			clock.advance(2 * time.Second)
+			ctx, cancel := context.WithTimeout(withResponseRunContext(f.ctx, parent), 5*time.Second)
+			defer cancel()
+			f.env.runtime.approvalCtx = ctx
+			prompts := make(chan string, 1)
+			f.env.runtime.approvalEventFunc = func(event string, payload map[string]any) error {
+				if err := parent.appendEvent(event, payload); err != nil {
+					return err
+				}
+				if event == "response.approval.prompt" {
+					prompts <- stringValue(payload["approval_id"])
+				}
+				return nil
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, err := f.spawn.Execute(ctx, []byte(`{"agent_name":"drill-child","prompt":"read outside","wait":10}`))
+				done <- err
+			}()
+			var approval string
+			select {
+			case approval = <-prompts:
+			case err := <-done:
+				t.Fatalf("child exited without prompting: %v", err)
+			case <-ctx.Done():
+				t.Fatal("child approval never reached parent")
+			}
+			childID := observer.providers["read outside"].RecordedRequests()[0].SessionID
+			child := f.srv.responseRuns.latestRun(childID)
+			if child == nil || child.hasPendingInteraction("approval", approval) || !parent.hasPendingInteraction("approval", approval) {
+				t.Fatal("expected a child tool's approval prompt only on the parent recovery set")
+			}
+			clock.advance(time.Minute)
+			checkActiveRun(t, parent, 2*time.Second, true)
+			checkActiveRun(t, child, 0, true)
+			if err := f.env.runtime.submitApproval(approval, 0, true, false); err != nil {
+				t.Fatal(err)
+			}
+			parent.recordResolvedInteraction("approval", approval, "cancelled-by-user")
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-ctx.Done():
+				t.Fatal("child did not unblock")
+			}
+		})
 	}
 }
 

@@ -140,6 +140,8 @@ type Engine struct {
 	// onRuntimeSwitch is called after the preceding turn is committed and before
 	// the newly selected runtime can produce output.
 	onRuntimeSwitch RuntimeSwitchCallback
+	// onUsageCheckpoint receives committed usage during a provider-run tool loop.
+	onUsageCheckpoint UsageCheckpointCallback
 	// onCompaction is called after context compaction completes.
 	onCompaction           CompactionCallback
 	callbackMu             sync.RWMutex

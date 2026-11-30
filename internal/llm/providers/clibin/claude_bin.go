@@ -966,6 +966,7 @@ func (p *ClaudeBinProvider) dispatchClaudeEvents(
 	}
 	var (
 		lastUsage             *core.Usage
+		usage                 claudeUsageMeter
 		linesOpen             = true
 		sawTextDelta          bool
 		assistantFallbackText string
@@ -973,6 +974,15 @@ func (p *ClaudeBinProvider) dispatchClaudeEvents(
 		handledTerminalResult bool
 		thinking              claudeThinkingStream
 	)
+	handleLine := func(line string) error {
+		if err := p.handleClaudeLine(ctx, line, debug, send, &lastUsage, &sawTextDelta, &assistantFallbackText, &handledTerminalResult, &thinking, ephemeral); err != nil {
+			return err
+		}
+		if call := usage.observe(line); call != nil {
+			return send.Send(core.Event{Type: core.EventUsageCheckpoint, Use: call})
+		}
+		return nil
+	}
 
 	for linesOpen {
 		// Process all ready stdout lines first to preserve text/tool ordering.
@@ -985,7 +995,7 @@ func (p *ClaudeBinProvider) dispatchClaudeEvents(
 					break
 				}
 				hadLine = true
-				if err := p.handleClaudeLine(ctx, line, debug, send, &lastUsage, &sawTextDelta, &assistantFallbackText, &handledTerminalResult, &thinking, ephemeral); err != nil {
+				if err := handleLine(line); err != nil {
 					return nil, false, false, err
 				}
 			default:
@@ -1003,11 +1013,11 @@ func (p *ClaudeBinProvider) dispatchClaudeEvents(
 				linesOpen = false
 				continue
 			}
-			if err := p.handleClaudeLine(ctx, line, debug, send, &lastUsage, &sawTextDelta, &assistantFallbackText, &handledTerminalResult, &thinking, ephemeral); err != nil {
+			if err := handleLine(line); err != nil {
 				return nil, false, false, err
 			}
 		case req := <-toolReqCh:
-			if err := p.drainClaudeLinesWithGrace(ctx, lineCh, debug, send, &lastUsage, &sawTextDelta, &assistantFallbackText, &handledTerminalResult, &thinking, ephemeral); err != nil {
+			if err := drainCLILinesWithGrace(ctx, lineCh, claudeToolLineDrainGrace, handleLine); err != nil {
 				return nil, false, false, err
 			}
 			toolsExecuted = true
@@ -1203,23 +1213,6 @@ func bufferClaudeAssistantFallback(line string, assistantFallbackText *string) {
 
 func (p *ClaudeBinProvider) handleClaudeToolRequest(req claudeToolRequest, send eventSender) {
 	handleCLIToolRequest(req, send)
-}
-
-func (p *ClaudeBinProvider) drainClaudeLinesWithGrace(
-	ctx context.Context,
-	lineCh <-chan string,
-	debug bool,
-	send eventSender,
-	lastUsage **core.Usage,
-	sawTextDelta *bool,
-	assistantFallbackText *string,
-	handledTerminalResult *bool,
-	thinking *claudeThinkingStream,
-	ephemeral bool,
-) error {
-	return drainCLILinesWithGrace(ctx, lineCh, claudeToolLineDrainGrace, func(line string) error {
-		return p.handleClaudeLine(ctx, line, debug, send, lastUsage, sawTextDelta, assistantFallbackText, handledTerminalResult, thinking, ephemeral)
-	})
 }
 
 // defaultClaudeBinMaxTurns bounds Claude Code's inline tool loop when a request

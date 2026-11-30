@@ -794,7 +794,7 @@ func (m *ApprovalManager) approveWorkspaceGrant(ctx context.Context, path string
 			}
 			prompt := m.lookupPromptUIFunc()
 			if prompt != nil {
-				result, err := prompt(path, isWrite, false, "")
+				result, err := core.WithCodeModeApproval(ctx, func() (ApprovalResult, error) { return prompt(path, isWrite, false, "") })
 				lock.Unlock()
 				if err != nil {
 					return "", err

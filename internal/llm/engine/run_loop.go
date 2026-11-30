@@ -107,6 +107,7 @@ func (e *Engine) runLoop(ctx context.Context, req core.Request, send corestream.
 	turnCallback := e.getTurnCallback()
 	responseCallback := e.getResponseCallback()
 	snapshotCallback := e.getSnapshotCallback()
+	usageCheckpoint := e.usageCheckpointCallback()
 	if task != nil {
 		if persist := turnCallback; persist != nil {
 			turnCallback = func(ctx context.Context, turn int, messages []core.Message, metrics core.TurnMetrics) error {
@@ -189,7 +190,8 @@ func (e *Engine) runLoop(ctx context.Context, req core.Request, send corestream.
 			planner: planner, runID: runID, modelSwitchOrdinal: &modelSwitchOrdinal,
 			originalToolChoice: originalToolChoice, originalTools: &originalTools, forcedChoice: &forcedChoice,
 			turnCallback: turnCallback, responseCallback: responseCallback, snapshotCallback: snapshotCallback,
-			compaction: compaction, recoveredToolWork: &recoveredToolWork, recoveredToolCallIDs: &recoveredToolCallIDs,
+			usageCheckpoint: usageCheckpoint,
+			compaction:      compaction, recoveredToolWork: &recoveredToolWork, recoveredToolCallIDs: &recoveredToolCallIDs,
 			recoveredAtMessageCount: &recoveredAtMessageCount, recoveryPriorErr: &recoveryPriorErr,
 			uncommittedStreamRetries: &uncommittedStreamRetries, uncommittedPriorErr: &uncommittedPriorErr,
 			activeSyncTools: &activeSyncTools, nextTurn: &nextTurn, providerInFlight: &providerInFlight,
