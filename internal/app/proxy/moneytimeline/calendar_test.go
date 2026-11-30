@@ -102,3 +102,18 @@ func TestBucketIndexIncludesCurrentEnd(t *testing.T) {
 		}
 	}
 }
+
+func TestCustomCalendarSkipsNonexistentMidnight(t *testing.T) {
+	loc, err := time.LoadLocation("America/Sao_Paulo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sel := Selection{Range: "custom", From: "2018-11-03", To: "2018-11-05"}
+	chart, err := sel.Calendar(time.Date(2018, 11, 6, 12, 0, 0, 0, loc), loc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(chart.Buckets) != 3 || chart.Buckets[1].Label != "2018-11-04" || chart.Buckets[1].Start.Hour() != 1 || chart.Buckets[2].Start.Hour() != 0 {
+		t.Fatalf("midnight DST gap drifted: %+v", chart.Buckets)
+	}
+}

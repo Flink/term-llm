@@ -1,4 +1,10 @@
-import type { ChartRange, ChartGroup, MoneyTimeline, TimelineScope } from './proxy-timeline';
+import type {
+  ChartRange,
+  ChartGroup,
+  MoneyTimeline,
+  TimelineDates,
+  TimelineScope,
+} from './proxy-timeline';
 import type {
   SerializedPublicKeyCredential,
   WebAuthnCreationWireOptions,
@@ -554,6 +560,7 @@ export class ProxyAPIError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly retryAfter?: string,
   ) {
     super(message);
     this.name = 'ProxyAPIError';
@@ -634,6 +641,7 @@ export class ProxyClient {
         (await curatedError(response)) ??
           messages[response.status] ??
           `Proxy request failed (${response.status}).`,
+        response.status === 503 ? (response.headers.get('Retry-After') ?? undefined) : undefined,
       );
     }
     if (text) return (await response.text()) as T;
@@ -907,14 +915,21 @@ export class ProxyClient {
     group: ChartGroup = 'total',
     timezone?: string,
     scope?: TimelineScope,
+    dates?: TimelineDates,
+    signal?: AbortSignal,
   ): Promise<MoneyTimeline> {
     const params = new URLSearchParams({ range, group });
+    if (range === 'custom' && dates) {
+      params.set('from', dates.from);
+      params.set('to', dates.to);
+      if (dates.grain) params.set('grain', dates.grain);
+    }
     if (timezone) params.set('timezone', timezone);
     for (const group of ['client', 'provider', 'model'] as const) {
       const key = scope?.[group];
       if (key !== undefined) params.set(`scope_${group}`, key);
     }
-    return this.request(`timeline?${params.toString()}`);
+    return this.request(`timeline?${params.toString()}`, 'GET', undefined, false, true, signal);
   }
   summary(): Promise<MoneySummary> {
     return this.request('summary');

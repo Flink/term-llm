@@ -36,7 +36,7 @@ One line per root-module package, generated from package doc comments by `make d
 - `internal/app/proxy/grantscope` — fingerprints the upstream scope of proxy client approvals.
 - `internal/app/proxy/ledger` — commits proxy request and money-history row pairs together.
 - `internal/app/proxy/legacyconfig` — migrates stored credential-proxy configuration between schema versions.
-- `internal/app/proxy/moneytimeline` — builds chart responses and calendar buckets for proxy usage.
+- `internal/app/proxy/moneytimeline` — builds local-calendar proxy charts from frozen money evidence and UTC rollups.
 - `internal/app/proxy/nativeusage` — represents upstream subscription quotas as independent, provider-defined windows.
 - `internal/app/proxy/nativeusage/poll` — maintains a bounded, in-memory cache of native subscription usage.
 - `internal/app/proxy/pricing` — calculates frozen money snapshots from usage and rate cards.

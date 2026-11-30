@@ -46,3 +46,21 @@ it('validates URL filters and still restores from the URL when storage is unavai
   writeTimelinePrefs(prefs);
   expect(readTimelinePrefs()).toEqual(prefs);
 });
+
+it('round-trips custom dates in the URL and storage, but drops invalid or preset dates', () => {
+  window.history.replaceState(null, '', '/_proxy/?range=custom&from=2024-10-03&to=2024-10-16');
+  const prefs = {
+    ...defaultTimelinePrefs,
+    range: 'custom',
+    from: '2024-10-03',
+    to: '2024-10-16',
+  } as const;
+  expect(readTimelinePrefs()).toEqual(prefs);
+  writeTimelinePrefs(prefs);
+  window.history.replaceState(null, '', '/_proxy/');
+  expect(readTimelinePrefs()).toEqual(prefs);
+  window.history.replaceState(null, '', '/_proxy/?range=custom&from=10/3&to=2024-10-16');
+  expect(readTimelinePrefs()).toEqual(defaultTimelinePrefs);
+  writeTimelinePrefs(defaultTimelinePrefs);
+  expect(new URL(window.location.href).searchParams.has('from')).toBe(false);
+});

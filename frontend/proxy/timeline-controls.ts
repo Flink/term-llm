@@ -1,4 +1,7 @@
 import type { ChartGroup, ChartRange } from '../src/api/proxy-timeline';
+import { calendarIcon, openCalendar } from './timeline-calendar';
+import type { CalendarContext } from './timeline-calendar-data';
+import { dateISO, mappedPreset, presetDays, rangeLabel, validDates } from './timeline-dates';
 import { button, el, select } from './dom';
 import type { Metric, TimelinePrefs } from './timeline-prefs';
 
@@ -10,6 +13,7 @@ export const groupingLabels: Record<ChartGroup, string> = {
 };
 export const periodLabels: Record<ChartRange, string> = {
   today: 'Today',
+  custom: 'Custom',
   '7d': '7 days',
   '30d': '30 days',
 };
@@ -46,6 +50,7 @@ function pick(caption: string, name: string, control: HTMLSelectElement): HTMLLa
 export function timelineControls(
   change: (prefs: Partial<TimelinePrefs>) => void,
   resetView: () => void,
+  calendar: () => CalendarContext,
 ) {
   const metric = segmented<Metric>(
     'Metric',
@@ -62,8 +67,50 @@ export function timelineControls(
       ['7d', '7d'],
       ['30d', '30d'],
     ],
-    (range) => change({ range }),
+    (range) => change({ range, from: undefined, to: undefined }),
   );
+  let settings: TimelinePrefs;
+  let dismiss: (() => void) | undefined;
+  const rangeText = el('span', 'Custom');
+  const custom = button('');
+  custom.addEventListener('click', (event) => {
+    if (custom.getAttribute('aria-expanded') === 'true') {
+      dismiss?.();
+      return;
+    }
+    const context = calendar();
+    const selection =
+      settings.range === 'custom'
+        ? (validDates(settings, context.today) ?? presetDays('30d', context.today))
+        : presetDays(settings.range, context.today);
+    dismiss = openCalendar(
+      custom,
+      context,
+      selection,
+      (span) => {
+        const preset = mappedPreset(span, context.today);
+        change({
+          range: preset,
+          from: preset === 'custom' ? dateISO(span.from) : undefined,
+          to: preset === 'custom' ? dateISO(span.to) : undefined,
+        });
+      },
+      'pointerType' in event && event.pointerType === 'touch',
+    );
+  });
+  custom.className = 'timeline-custom';
+  custom.setAttribute('aria-haspopup', 'dialog');
+  custom.setAttribute('aria-expanded', 'false');
+  custom.append(calendarIcon(), rangeText);
+  const clear = button('×', () => {
+    dismiss?.();
+    custom.focus();
+    change({ range: '30d', from: undefined, to: undefined });
+  });
+  clear.className = 'timeline-custom-clear';
+  clear.setAttribute('aria-label', 'Clear custom range');
+  clear.title = 'Clear custom range';
+  range.view.append(el('div', custom, clear));
   const group = select([
     ['total', 'Total'],
     ['client', 'Client'],
@@ -87,12 +134,18 @@ export function timelineControls(
   currency.addEventListener('change', () => change({ currency: currency.value }));
   return {
     view,
+    closeCalendar: () => dismiss?.(),
     update(
       prefs: TimelinePrefs,
       currencies: string[],
       currentCurrency: string,
       isDefault: boolean,
     ) {
+      settings = prefs;
+      const isCustom = prefs.range === 'custom';
+      custom.setAttribute('aria-pressed', String(isCustom));
+      rangeText.textContent = isCustom ? rangeLabel(prefs) : 'Custom';
+      clear.hidden = !isCustom;
       if (isDefault && document.activeElement === reset) range.focus(prefs.range);
       reset.hidden = isDefault;
       metric.update(prefs.metric);

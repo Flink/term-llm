@@ -133,12 +133,12 @@ func TestMoneyTimelineKeepsAllClientAndProviderGroups(t *testing.T) {
 	}
 }
 func TestTimelineChargeOverflowRemainsUnknownWithoutSaturation(t *testing.T) {
-	a := newTimelineAggregate("Total")
+	a := moneytimeline.NewAggregate("Total")
 	currencies := map[string]bool{}
 	for _, amount := range []int64{maxMoneyMicros - 2, 10} {
-		accumulateTimelineRecord(a, timelineCharge("USD", amount), currencies)
+		moneytimeline.AccumulateRecord(a, timelineCharge("USD", amount), currencies)
 	}
-	series := timelineSeriesFromAggregate("total", a, sortedTimelineCurrencies(currencies))
+	series := moneytimeline.SeriesFromAggregate("total", a, moneytimeline.SortedCurrencies(currencies))
 	want := []moneytimeline.Cost{{Currency: "USD", Micros: maxMoneyMicros - 2, Estimated: true}}
 	if !reflect.DeepEqual(series.Costs, want) || series.UnknownCost != 1 {
 		t.Fatalf("overflow invented exact total: %+v", series)

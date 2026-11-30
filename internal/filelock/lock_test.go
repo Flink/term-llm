@@ -1,6 +1,7 @@
 package filelock
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -13,8 +14,8 @@ func TestTryLockDoesNotWaitForHeldLock(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first TryLock: %v", err)
 	}
-	if _, err := TryLock(path); err == nil {
-		t.Fatal("second TryLock unexpectedly acquired held lock")
+	if _, err := TryLock(path); !errors.Is(err, ErrContended) {
+		t.Fatalf("second TryLock: got %v, want ErrContended", err)
 	}
 	if err := unlock(); err != nil {
 		t.Fatalf("unlock: %v", err)
@@ -51,5 +52,12 @@ func TestLockReleaseAndReacquire(t *testing.T) {
 	}
 	if err := unlock(); err == nil {
 		t.Fatal("double unlock unexpectedly succeeded")
+	}
+}
+
+func TestTryLockDistinguishesOpenFailure(t *testing.T) {
+	_, err := TryLock(filepath.Join(t.TempDir(), "missing", "resource.lock"))
+	if !errors.Is(err, os.ErrNotExist) || errors.Is(err, ErrContended) {
+		t.Fatalf("open failure: got %v, want os.ErrNotExist without ErrContended", err)
 	}
 }

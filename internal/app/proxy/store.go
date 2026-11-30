@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/term-llm/term-llm/internal/app/proxy/moneytimeline"
 	"github.com/term-llm/term-llm/internal/app/proxy/requesthistory"
 	"github.com/term-llm/term-llm/internal/app/proxy/requestmeta"
 	"github.com/term-llm/term-llm/internal/app/proxy/usagetap"
@@ -34,8 +35,8 @@ CREATE TABLE requests (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT
 CREATE INDEX requests_time ON requests(started,seq);
 CREATE INDEX requests_caller ON requests(caller,seq);
 CREATE INDEX requests_route ON requests(route,seq);
-` + requestFilterIndexesV10 + accountSchema + moneySchema + adminKeySchemaV6 + claudeSharedSchema + `
-PRAGMA user_version=11;`
+` + requestFilterIndexesV10 + accountSchema + moneySchema + adminKeySchemaV6 + claudeSharedSchema + moneytimeline.RollupSchemaV12 + `
+PRAGMA user_version=12;`
 
 func openStore(dir string, fileConfig ...*Config) (*store, error) {
 	if err := fileprivacy.MkdirAll(dir); err != nil {

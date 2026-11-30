@@ -3,12 +3,18 @@ package moneytimeline
 import "time"
 
 type Response struct {
-	Timezone   string    `json:"timezone"`
-	Range      string    `json:"range"`
-	Start      time.Time `json:"start"`
-	End        time.Time `json:"end"`
-	Currencies []string  `json:"currencies"`
-	Buckets    []Bucket  `json:"buckets"`
+	Timezone     string     `json:"timezone"`
+	Range        string     `json:"range"`
+	Start        time.Time  `json:"start"`
+	End          time.Time  `json:"end"`
+	HistoryStart *time.Time `json:"history_start"`
+	exclusiveEnd bool
+	days         int
+	Grain        string   `json:"grain"`
+	From         string   `json:"from,omitempty"`
+	To           string   `json:"to,omitempty"`
+	Currencies   []string `json:"currencies"`
+	Buckets      []Bucket `json:"buckets"`
 	// Previous is a single ungrouped total, omitted when comparable history
 	// is unavailable.
 	Previous *Series `json:"previous,omitempty"`

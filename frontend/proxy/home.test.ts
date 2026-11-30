@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { fireEvent, getByRole, getByText, queryByRole, waitFor } from '@testing-library/preact';
 import {
+  ProxyAPIError,
   ProxyClient,
   type ProxyState,
   type MoneyPeriod,
@@ -82,6 +83,7 @@ afterEach(() => {
   document.body.replaceChildren();
   window.history.replaceState(null, '', window.location.pathname);
   vi.restoreAllMocks();
+  vi.useRealTimers();
 });
 it('defaults to a time bar chart, cost and 30 days, with native top controls', () => {
   const { view } = mount();
@@ -383,7 +385,15 @@ it('offers model grouping for both cost and token metrics', async () => {
   fireEvent.change(getByRole(view, 'combobox', { name: 'Grouping' }), {
     target: { value: 'model' },
   });
-  await waitFor(() => expect(load).toHaveBeenCalledWith('30d', 'model'));
+  await waitFor(() =>
+    expect(load).toHaveBeenCalledWith(
+      '30d',
+      'model',
+      undefined,
+      undefined,
+      expect.any(AbortSignal),
+    ),
+  );
   expect(view.querySelector('.timeline-breakdown')).toHaveTextContent('Kitchen Mac');
   fireEvent.click(getByRole(view, 'button', { name: 'Tokens' }));
   expect(view.querySelector('.timeline-total')).toHaveTextContent('1,500 tokens');
@@ -437,11 +447,21 @@ it('includes minutes and offset for hourly buckets while keeping axis ticks comp
 it('requests real range/group changes instead of reshaping month summaries', async () => {
   const { view, load } = mount();
   fireEvent.click(getByRole(view, 'button', { name: '7d' }));
-  await waitFor(() => expect(load).toHaveBeenCalledWith('7d', 'model'));
+  await waitFor(() =>
+    expect(load).toHaveBeenCalledWith('7d', 'model', undefined, undefined, expect.any(AbortSignal)),
+  );
   fireEvent.change(getByRole(view, 'combobox', { name: 'Grouping' }), {
     target: { value: 'client' },
   });
-  await waitFor(() => expect(load).toHaveBeenCalledWith('7d', 'client'));
+  await waitFor(() =>
+    expect(load).toHaveBeenCalledWith(
+      '7d',
+      'client',
+      undefined,
+      undefined,
+      expect.any(AbortSignal),
+    ),
+  );
 });
 it('retains stable distinct colours when range/metric changes within the dashboard', async () => {
   const initial = data([series(), series({ key: 'b', label: 'Studio' })]);
@@ -457,7 +477,7 @@ it('retains stable distinct colours when range/metric changes within the dashboa
   expect(new Set(before.map(([, colour]) => colour)).size).toBe(2);
   fireEvent.click(getByRole(view, 'button', { name: '7d' }));
   await waitFor(() => expect(view).toHaveAttribute('aria-busy', 'false'));
-  expect(load).toHaveBeenCalledWith('7d', 'model');
+  expect(load).toHaveBeenCalledWith('7d', 'model', undefined, undefined, expect.any(AbortSignal));
   expect(colours()).toEqual(before);
   fireEvent.click(getByRole(view, 'button', { name: 'Tokens' }));
   expect(colours()).toEqual(before);
@@ -468,7 +488,7 @@ it('hides stale data and exposes unavailable rather than a zero on fetch failure
   await waitFor(() =>
     expect(view.querySelector('.timeline-total')).toHaveTextContent('Unavailable'),
   );
-  expect(view.querySelector('svg')).toBeNull();
+  expect(view.querySelector('.timeline-plot svg')).toBeNull();
 });
 it('ignores superseded timeline responses', async () => {
   let resolve!: (d: MoneyTimeline) => void;
@@ -498,14 +518,52 @@ it('Home loads the authenticated timeline, with retry after failure', async () =
   document.body.append(view);
   await waitFor(() => expect(view.textContent).toContain('Chart unavailable'));
   fireEvent.click(getByRole(view, 'button', { name: 'Retry' }));
-  await waitFor(() => expect(view.querySelector('svg')).not.toBeNull());
+  await waitFor(() => expect(view.querySelector('.timeline-plot svg')).not.toBeNull());
   expect(getByRole(view, 'combobox', { name: 'Grouping' })).toHaveValue('model');
   expect(api.timeline).toHaveBeenCalledWith(
     '30d',
     'model',
     Intl.DateTimeFormat().resolvedOptions().timeZone || undefined,
+    undefined,
+    undefined,
+    expect.any(AbortSignal),
   );
 });
+it('keeps the Home warming message visible while automatically retrying', async () => {
+  vi.useFakeTimers();
+  const api = new ProxyClient(vi.fn());
+  const load = vi
+    .spyOn(api, 'timeline')
+    .mockRejectedValueOnce(new ProxyAPIError(503, 'Warming', '5'))
+    .mockResolvedValue(data());
+  const view = homeView({ routes: [], mode: 'file' } as unknown as ProxyState, api, context());
+  document.body.append(view);
+  await vi.advanceTimersByTimeAsync(4999);
+  expect(view).toHaveTextContent('History is still being indexed');
+  expect(getByRole(view, 'button', { name: 'Use 7 days' })).toBeVisible();
+  expect(load).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(load).toHaveBeenCalledTimes(2);
+  expect(view.querySelector('.timeline-plot svg')).not.toBeNull();
+});
+
+it('cancels a warming chart retry on range change and then on unmount', async () => {
+  vi.useFakeTimers();
+  const load = vi.fn().mockRejectedValue(new ProxyAPIError(503, 'Warming', '5'));
+  const { view } = mount(data(), load);
+  fireEvent.click(getByRole(view, 'button', { name: 'Today' }));
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(view).toHaveTextContent('History is still being indexed');
+  fireEvent.click(getByRole(view, 'button', { name: 'Use 7 days' }));
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(load.mock.calls.map(([range]) => range)).toEqual(['today', '7d']);
+  expect(load.mock.calls[0]![4].aborted).toBe(true);
+  view.remove();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(load).toHaveBeenCalledTimes(2);
+  expect(load.mock.calls[1]![4].aborted).toBe(true);
+});
+
 it('uses the existing authenticated no-store transport for timeline and money settings', async () => {
   const fetcher = vi.fn<typeof fetch>();
   fetcher
@@ -564,7 +622,7 @@ it('does not restore stale data when metric changes after a failed range request
     expect(view.querySelector('.timeline-total')).toHaveTextContent('Unavailable'),
   );
   fireEvent.click(getByRole(view, 'button', { name: 'Tokens' }));
-  expect(view.querySelector('svg')).toBeNull();
+  expect(view.querySelector('.timeline-plot svg')).toBeNull();
 });
 it('refuses imprecise cross-bucket totals instead of rounding enormous token history', () => {
   const initial = data([series({ tokens: Number.MAX_SAFE_INTEGER })]);
@@ -572,7 +630,7 @@ it('refuses imprecise cross-bucket totals instead of rounding enormous token his
   const { view } = mount(initial);
   fireEvent.click(getByRole(view, 'button', { name: 'Tokens' }));
   expect(view.querySelector('.timeline-total')).toHaveTextContent('Amount unavailable');
-  expect(view.querySelector('svg')).toBeNull();
+  expect(view.querySelector('.timeline-plot svg')).toBeNull();
 });
 
 it('keeps grouping colour caches independent and all active legend colours distinct', async () => {
@@ -680,7 +738,7 @@ it('Home loads plan totals and coverage only when requested', async () => {
       }),
     }),
   );
-  await waitFor(() => expect(view.querySelector('svg')).not.toBeNull());
+  await waitFor(() => expect(view.querySelector('.timeline-plot svg')).not.toBeNull());
   expect(loadSummary).not.toHaveBeenCalled();
   const panel = await openEstimates(view);
   await waitFor(() => expect(panel).toHaveTextContent('November 2026: ≥ US$9.00'));
@@ -713,7 +771,7 @@ it('Home keeps the chart usable when plan totals fail and lets the user retry', 
   const panel = await openEstimates(view);
   const retry = await waitFor(() => getByRole(panel, 'button', { name: 'Retry plan estimates' }));
   expect(panel).toHaveTextContent('Plan estimates unavailable.');
-  expect(view.querySelector('svg')).not.toBeNull();
+  expect(view.querySelector('.timeline-plot svg')).not.toBeNull();
   expect(view.querySelector('.timeline-total')).toHaveTextContent('US$1.20');
   fireEvent.click(retry);
   await waitFor(() => expect(panel).toHaveTextContent('Today: No estimate'));

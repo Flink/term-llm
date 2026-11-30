@@ -1,4 +1,9 @@
-export type ChartRange = 'today' | '7d' | '30d';
+export type ChartRange = 'today' | '7d' | '30d' | 'custom';
+export interface TimelineDates {
+  from: string;
+  to: string;
+  grain?: 'day';
+}
 export type ChartGroup = 'total' | 'client' | 'provider' | 'model';
 export type TimelineScope = Partial<Record<Exclude<ChartGroup, 'total'>, string>>;
 
@@ -32,6 +37,10 @@ export interface MoneyTimeline {
   range: ChartRange;
   start: string;
   end: string;
+  grain?: 'hour' | 'day' | 'week';
+  history_start?: string | null;
+  from?: string;
+  to?: string;
   currencies: string[];
   buckets: TimelineBucket[];
   /** Totals for the equal-length window before `start`; absent without covering history. */

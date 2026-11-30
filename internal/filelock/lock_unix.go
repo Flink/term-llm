@@ -3,6 +3,7 @@
 package filelock
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"syscall"
@@ -13,8 +14,8 @@ func Lock(path string) (func() error, error) {
 	return lock(path, false)
 }
 
-// TryLock acquires an exclusive lock without waiting. It returns an error when
-// another process already holds the lock.
+// TryLock acquires an exclusive lock without waiting. It returns an error matching
+// ErrContended when another process already holds the lock.
 func TryLock(path string) (func() error, error) {
 	return lock(path, true)
 }
@@ -30,6 +31,9 @@ func lock(path string, nonblocking bool) (func() error, error) {
 	}
 	if err := syscall.Flock(int(file.Fd()), operation); err != nil {
 		_ = file.Close()
+		if nonblocking && err == syscall.EWOULDBLOCK {
+			err = errors.Join(ErrContended, err)
+		}
 		return nil, fmt.Errorf("acquire file lock: %w", err)
 	}
 	return func() error {

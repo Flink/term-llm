@@ -8,6 +8,7 @@ import type {
   ChartRange,
   MoneyTimeline,
   TimelineScope,
+  TimelineDates,
   TimelineSeries,
 } from '../src/api/proxy-timeline';
 
@@ -93,12 +94,24 @@ function aggregate(rows: TimelineSeries[]): TimelineSeries[] {
   return [...grouped.values()];
 }
 
-function timeline(range: ChartRange, group: ChartGroup, scope: TimelineScope = {}): MoneyTimeline {
-  const slots = { today: 12, '7d': 7, '30d': 30 }[range];
+function timeline(
+  range: ChartRange,
+  group: ChartGroup,
+  scope: TimelineScope = {},
+  dates?: TimelineDates,
+): MoneyTimeline {
+  const slots = dates
+    ? (Date.parse(dates.to) - Date.parse(dates.from)) / 86400000 + 1
+    : { today: 12, '7d': 7, '30d': 30 }[range as Exclude<ChartRange, 'custom'>];
   const interval = range === 'today' ? 3600000 : 86400000;
-  const end = Date.parse(
-    range === 'today' ? '2026-11-20T12:00:00+11:00' : '2026-11-21T00:00:00+11:00',
-  );
+  const end =
+    Date.parse(
+      dates
+        ? `${dates.to}T00:00:00+11:00`
+        : range === 'today'
+          ? '2026-11-20T12:00:00+11:00'
+          : '2026-11-21T00:00:00+11:00',
+    ) + (dates ? interval : 0);
   function usage(i: number, grouping: ChartGroup): TimelineSeries[] {
     return models.flatMap((model, j): TimelineSeries[] => {
       const client = j % 2;
@@ -166,6 +179,10 @@ function timeline(range: ChartRange, group: ChartGroup, scope: TimelineScope = {
   return {
     timezone: 'Australia/Sydney',
     range,
+    grain: range === 'today' ? 'hour' : 'day',
+    history_start: '2026-07-01T00:00:00+10:00',
+    from: dates?.from,
+    to: dates?.to,
     start: buckets[0]!.start,
     end: new Date(end).toISOString(),
     currencies: [
@@ -199,7 +216,7 @@ test.beforeEach(async ({ page }) => {
         const range = url.searchParams.get('range');
         const group = url.searchParams.get('group');
         if (
-          (range !== 'today' && range !== '7d' && range !== '30d') ||
+          (range !== 'today' && range !== '7d' && range !== '30d' && range !== 'custom') ||
           (group !== 'model' && group !== 'client' && group !== 'provider' && group !== 'total')
         )
           return route.fulfill({
@@ -211,7 +228,11 @@ test.beforeEach(async ({ page }) => {
           const key = url.searchParams.get(`scope_${level}`);
           if (key !== null) scope[level] = key;
         }
-        return route.fulfill({ json: timeline(range, group, scope) });
+        const dates =
+          range === 'custom'
+            ? { from: url.searchParams.get('from')!, to: url.searchParams.get('to')! }
+            : undefined;
+        return route.fulfill({ json: timeline(range, group, scope, dates) });
       }
       case '/_proxy/api/money':
         if (route.request().method() === 'PUT') {
@@ -623,4 +644,215 @@ test('Total opens unfiltered models and an overflow model can be isolated and to
   await expect(total).toContainText('US$135.57');
   await expect(selected).toBeFocused();
   await expect(selected).not.toHaveAttribute('aria-pressed', 'true');
+});
+
+test('custom calendar lazily loads spend, applies local dates, and clears the URL', async ({
+  page,
+}, testInfo) => {
+  await page.clock.setFixedTime(new Date('2026-11-20T01:00:00Z'));
+  await page.goto(home);
+  const custom = page.getByRole('button', { name: 'Custom', exact: true });
+  await expect(custom).toHaveAttribute('aria-expanded', 'false');
+  await expectTimelineRequest(
+    page,
+    {
+      range: 'custom',
+      group: 'total',
+      timezone,
+      from: '2026-07-01',
+      to: '2026-11-20',
+      grain: 'day',
+    },
+    () => custom.click(),
+  );
+  const popup = page.getByRole('dialog', { name: 'Choose a date range' });
+  if (testInfo.project.name === 'mobile') {
+    await expect(popup.locator('.calendar-day:focus')).toHaveCount(1);
+    await expect(popup.getByText(/tap the first and last day/)).toBeVisible();
+  } else {
+    await expect(popup.getByRole('textbox', { name: 'From' })).toBeFocused();
+    await expect(popup.getByText(/drag across days/)).toBeVisible();
+  }
+  await expect(popup.getByRole('grid')).toHaveCount(testInfo.project.name === 'mobile' ? 1 : 2);
+  await expect(popup.getByRole('grid').last()).toHaveAccessibleName('November 2026');
+  const previous = popup.getByRole('button', { name: 'Previous month' });
+  const next = popup.getByRole('button', { name: 'Next month' });
+  await expect(next).toBeDisabled();
+  await previous.click();
+  await expect(popup.getByRole('grid').last()).toHaveAccessibleName('October 2026');
+  await next.click();
+  await expect(popup.getByRole('grid').last()).toHaveAccessibleName('November 2026');
+  const first = popup.getByRole('button', { name: /Tuesday, November 3, 2026/ });
+  await expect(first).toHaveAccessibleName(/\$/);
+  await first.click();
+  await expect(popup.getByRole('textbox', { name: 'To', exact: true })).toHaveAttribute(
+    'data-next-endpoint',
+    '',
+  );
+  await first.press('ArrowRight');
+  const last = popup.getByRole('button', { name: /Wednesday, November 4, 2026/ });
+  await expect(last).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(last).not.toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(last).toBeFocused();
+  await last.press('Space');
+  await expect(popup.getByLabel('From')).toHaveValue('Tue, Nov 3, 2026');
+  await expect(popup.getByRole('textbox', { name: 'To', exact: true })).toHaveValue(
+    'Wed, Nov 4, 2026',
+  );
+  await expectTimelineRequest(
+    page,
+    { range: 'custom', group: 'model', timezone, from: '2026-11-03', to: '2026-11-04' },
+    () => popup.getByRole('button', { name: 'Apply' }).click(),
+  );
+  await expectQuery(page, {
+    metric: 'cost',
+    range: 'custom',
+    group: 'model',
+    from: '2026-11-03',
+    to: '2026-11-04',
+  });
+  const applied = page.getByRole('button', { name: 'Nov 3\u2009–\u20094', exact: true });
+  await expect(applied).toBeFocused();
+  await expect(applied).toHaveAttribute('aria-pressed', 'true');
+  await applied.click();
+  await expect(popup.getByRole('grid').last()).toHaveAccessibleName('November 2026');
+  await popup.getByLabel('From').fill('11/3');
+  await popup.getByLabel('From').press('Enter');
+  await expect(popup.getByText(/Use YYYY-MM-DD/)).toBeVisible();
+  await popup.getByLabel('From').press('Escape');
+  await expect(popup).toBeHidden();
+  await expect(applied).toBeFocused();
+  await page.getByRole('button', { name: 'Clear custom range' }).click();
+  await expectQuery(page, { metric: 'cost', range: '30d', group: 'model' });
+});
+
+test.describe('Calendar with a short ledger in an Australian browser', () => {
+  test.use({ locale: 'en-AU' });
+
+  test('keeps both months out of the future and only presses the first matching quick pick', async ({
+    page,
+  }, testInfo) => {
+    await page.clock.setFixedTime(new Date('2026-11-30T01:00:00Z'));
+    await page.route(`**${timelinePath}?*`, async (route) => {
+      const params = new URL(route.request().url()).searchParams;
+      const range = params.get('range') as ChartRange;
+      const group = params.get('group') as ChartGroup;
+      const dates =
+        range === 'custom' ? { from: params.get('from')!, to: params.get('to')! } : undefined;
+      return route.fulfill({
+        json: { ...timeline(range, group, {}, dates), history_start: '2026-11-16T03:00:00+11:00' },
+      });
+    });
+    await page.goto(home);
+    await page.getByRole('button', { name: 'Custom', exact: true }).click();
+    const popup = page.getByRole('dialog', { name: 'Choose a date range' });
+    const grids = popup.getByRole('grid');
+    const mobile = testInfo.project.name === 'mobile';
+    await expect(grids).toHaveCount(mobile ? 1 : 2);
+    if (!mobile) await expect(grids.first()).toHaveAccessibleName('October 2026');
+    await expect(grids.last()).toHaveAccessibleName('November 2026');
+    const target = mobile ? 44 : 32;
+    for (const name of ['Previous month', 'Next month']) {
+      const control = popup.getByRole('button', { name });
+      await expect(control).toBeDisabled();
+      const rect = (await control.boundingBox())!;
+      expect(rect.width).toBeGreaterThanOrEqual(target);
+      expect(rect.height).toBeGreaterThanOrEqual(target);
+    }
+    await expect(popup.locator('.calendar-picks [aria-pressed=true]')).toHaveCount(1);
+    await expect(popup.getByRole('button', { name: /^Last 30 days/, pressed: true })).toBeVisible();
+    await expect(popup.getByLabel('From')).toHaveValue('Mon, 16 Nov 2026');
+    const from = popup.getByLabel('From');
+    const to = popup.getByRole('textbox', { name: 'To', exact: true });
+    await from.fill('2026-11-20');
+    await to.focus();
+    await expect(from).toHaveValue('Fri, 20 Nov 2026');
+    await to.fill('26 Nov 2026');
+    await from.focus();
+    await expect(to).toHaveValue('Thu, 26 Nov 2026');
+    await expect(popup.locator('.calendar-summary strong')).toHaveText('20–26 Nov');
+    await popup.getByRole('button', { name: 'Apply' }).click();
+    await expect(page.getByRole('button', { name: '20–26 Nov', exact: true })).toBeVisible();
+    await expect(page.locator('.timeline-period')).toHaveText('· 20–26 Nov');
+  });
+});
+
+test('Home refresh invalidates calendar spend and a covered empty Today is zero', async ({
+  page,
+}) => {
+  await page.clock.setFixedTime(new Date('2026-11-20T01:00:00Z'));
+  let loads = 0;
+  await page.route(`**${timelinePath}?*`, async (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get('grain') !== 'day') return route.fallback();
+    const chart = timeline(
+      'custom',
+      'total',
+      {},
+      { from: params.get('from')!, to: params.get('to')! },
+    );
+    if (++loads === 2) chart.buckets.at(-1)!.series = [];
+    return route.fulfill({ json: chart });
+  });
+  await page.goto(home);
+  const custom = page.getByRole('button', { name: 'Custom', exact: true });
+  const popup = page.getByRole('dialog', { name: 'Choose a date range' });
+  const day = popup.getByRole('button', { name: /Friday, November 20, 2026/ });
+  await custom.click();
+  await expect(day).toHaveAccessibleName(/\$/);
+  await popup.getByRole('button', { name: 'Cancel' }).click();
+  const refreshing = page.waitForResponse(
+    (res) => new URL(res.url()).pathname === '/_proxy/api/state',
+  );
+  await page.getByRole('button', { name: 'Refresh state' }).click();
+  await refreshing;
+  await expect(page.getByRole('button', { name: 'Refresh state' })).toBeEnabled();
+  await custom.click();
+  await expect(day).toHaveAccessibleName(/No activity/);
+  await popup.getByRole('button', { name: /^Today\b/ }).click();
+  await expect(popup.getByRole('button', { name: /^Today\b/, pressed: true })).toHaveText(
+    /\$0\.00/,
+  );
+  await expect(popup.locator('.calendar-summary')).toHaveText(/1 day · .*\$0\.00/);
+});
+
+test('calendar closes on a scope change and when a chart load changes its currency', async ({
+  page,
+}) => {
+  await page.clock.setFixedTime(new Date('2026-11-20T01:00:00Z'));
+  let release!: () => void;
+  const hold = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(`**${timelinePath}?*`, async (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get('range') !== '7d') return route.fallback();
+    await hold;
+    const chart = timeline('7d', 'model', { client: 'client-0' });
+    chart.currencies = ['AUD'];
+    return route.fulfill({ json: chart });
+  });
+  try {
+    await page.goto(`${home}?group=client&range=30d&metric=cost`);
+    const custom = page.getByRole('button', { name: 'Custom', exact: true });
+    const popup = page.getByRole('dialog', { name: 'Choose a date range' });
+    await custom.click();
+    await expect(popup).toBeVisible();
+    // Programmatic click bypasses the outside-pointer handler, exercising the
+    // scope-change lifecycle (like a keyboard activation).
+    await page
+      .getByRole('button', { name: /^Studio desktop:/ })
+      .evaluate((row: HTMLElement) => row.click());
+    await expect(popup).toBeHidden();
+    await expect(page.getByRole('navigation', { name: 'Usage scope' })).toBeVisible();
+    await page.getByRole('button', { name: '7d', exact: true }).click();
+    await custom.click();
+    await expect(popup).toBeVisible();
+    release();
+    await expect(popup).toBeHidden();
+  } finally {
+    release();
+  }
 });

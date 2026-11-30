@@ -1,10 +1,4 @@
-import type {
-  ChartGroup,
-  ChartRange,
-  MoneyTimeline,
-  TimelineScope,
-  TimelineSeries,
-} from '../src/api/proxy-timeline';
+import type { ChartGroup, MoneyTimeline, TimelineSeries } from '../src/api/proxy-timeline';
 import { button, el } from './dom';
 import { moneyAmount } from './home';
 import {
@@ -14,6 +8,8 @@ import {
   shareRows,
   type ShareRow,
 } from './timeline-breakdown';
+import { calendarContext, type TimelineLoad } from './timeline-calendar-data';
+import { dateISO, dayCount, localDay, rangeLabel, validDates } from './timeline-dates';
 import { drawChart } from './timeline-chart';
 import { groupingLabels, periodLabels, timelineControls } from './timeline-controls';
 import { scopeAction, scopeHint, scopeQuery, scopeRoots, type ScopeStep } from './timeline-drill';
@@ -21,6 +17,7 @@ import { timelineScopeView } from './timeline-scope';
 import { defaultTimelinePrefs, type TimelinePrefs } from './timeline-prefs';
 import { timelineDetail, type DetailColumn } from './timeline-detail';
 import { timelinePeek, type PeekRow } from './timeline-peek';
+import { isTimelineWarming, retryTimeline, timelineWork } from './timeline-retry';
 import { aggregateTokenMix, tokenMixText, tokenMixView } from './timeline-tokens';
 
 const palette = ['#5b5bd6', '#10a37f', '#3b82f6', '#a78bfa', '#d3800f', '#75859b'];
@@ -64,7 +61,7 @@ function summarize<T>(
 /** `initial` was loaded with the supplied preferences; standalone callers default to Total. */
 export function timelineView(
   initial: MoneyTimeline,
-  load: (range: ChartRange, group: ChartGroup, scope?: TimelineScope) => Promise<MoneyTimeline>,
+  load: TimelineLoad,
   prefs?: TimelinePrefs,
   onChange?: (prefs: TimelinePrefs) => void,
   details?: HTMLElement[],
@@ -89,8 +86,8 @@ export function timelineView(
   let entered: unknown[] = [];
   let intervalLabel: (index: number) => string = () => '';
   let restoringFocus = false;
-  let sequence = 0;
   let phase: 'ready' | 'loading' | 'failed' = 'ready';
+  let warming = false;
   const uid = `timeline-bars-${++chartSequence}`;
   const colourGroups: Partial<Record<ChartGroup, Map<string, string>>> = {};
   function colour(key: string): string {
@@ -114,6 +111,7 @@ export function timelineView(
 
   const view = el('div');
   view.className = 'timeline';
+  const startWork = timelineWork(view);
   const titleText = document.createTextNode('');
   const period = el('span');
   period.className = 'timeline-period';
@@ -131,7 +129,16 @@ export function timelineView(
   const planNote = el('small', 'Plan estimates aren’t charges.');
   const summary = el('div', title, totalRow, planNote);
   summary.className = 'timeline-summary';
-  const controls = timelineControls(change, reset);
+  const controls = timelineControls(change, reset, () => {
+    const calendarCurrency = currency;
+    return calendarContext(
+      data,
+      calendarCurrency,
+      (micros) => moneyAmount(micros, calendarCurrency),
+      load,
+      scopeQuery(steps),
+    );
+  });
   const heading = el('div', summary, controls.view);
   heading.className = 'timeline-heading';
   const plot = el('div');
@@ -272,7 +279,11 @@ export function timelineView(
     const change = (current.amount - baseline) / baseline;
     const label = comparison.format(change);
     delta.dataset.direction = change > 0 ? 'up' : change < 0 ? 'down' : 'same';
-    const prior = data.range === 'today' ? 'yesterday' : `prior ${periodLabels[data.range]}`;
+    const span = validDates(data, localDay(new Date(), data.timezone));
+    const prior =
+      data.range === 'today'
+        ? 'yesterday'
+        : `prior ${span ? `${dayCount(span)} days` : periodLabels[data.range]}`;
     delta.textContent = `${label} vs ${prior}`;
     delta.hidden = false;
   }
@@ -446,10 +457,12 @@ export function timelineView(
   function draw() {
     const ready = phase === 'ready';
     const currencies = ready ? data.currencies : [];
-    currency =
+    const nextCurrency =
       settings.currency && currencies.includes(settings.currency)
         ? settings.currency
         : (currencies[0] ?? 'USD');
+    if (nextCurrency !== currency) controls.closeCalendar();
+    currency = nextCurrency;
     controls.update(
       settings,
       currencies,
@@ -464,7 +477,10 @@ export function timelineView(
     const includesPlan = all.some(hasPlanEstimate);
     titleText.data =
       settings.metric === 'tokens' ? 'Tokens' : includesPlan ? 'Cost incl. plan estimates' : 'Cost';
-    period.textContent = ` · ${periodLabels[ready ? data.range : settings.range]}`;
+    const currentRange = ready ? data : settings;
+    const periodText =
+      currentRange.range === 'custom' ? rangeLabel(currentRange) : periodLabels[currentRange.range];
+    period.textContent = ` · ${periodText}`;
     planNote.hidden = !includesPlan;
     const summary = summarize(all, value, unknown, estimated);
     const invalidCurrency = settings.metric === 'cost' && !/^[A-Z]{3}$/.test(currency);
@@ -488,7 +504,9 @@ export function timelineView(
         phase === 'loading'
           ? 'Loading chart…'
           : phase === 'failed'
-            ? 'Chart unavailable.'
+            ? warming
+              ? 'History is still being indexed. Try a shorter range or retry shortly.'
+              : 'Chart unavailable.'
             : unsafe
               ? 'Amount unavailable'
               : 'No proxy activity in this date range.',
@@ -499,6 +517,13 @@ export function timelineView(
           ? el(
               'div',
               message,
+              ...(warming
+                ? [
+                    button('Use 7 days', () =>
+                      change({ range: '7d', from: undefined, to: undefined }),
+                    ),
+                  ]
+                : []),
               button('Retry chart', () => void reload()),
             )
           : message;
@@ -533,7 +558,7 @@ export function timelineView(
     const rail = breakdownView(
       rows,
       groupingLabels[settings.group],
-      periodLabels[data.range],
+      periodText,
       colour,
       (row) => qualified(row.amount, row.unknown, row.estimated),
       (returnFocus?.group === settings.group &&
@@ -567,7 +592,10 @@ export function timelineView(
     }
     returnFocus = undefined;
 
-    const hourly = data.range === 'today';
+    const hourly = data.grain === 'hour' || (!data.grain && data.range === 'today');
+    const weekly = data.grain === 'week';
+    const finalToday =
+      data.range !== 'custom' || data.to === dateISO(localDay(new Date(), data.timezone));
     const date = new Intl.DateTimeFormat(undefined, {
       day: 'numeric',
       month: 'short',
@@ -590,8 +618,9 @@ export function timelineView(
     intervalLabel = (index) => {
       const bucket = data.buckets[index];
       if (!bucket) return '';
+      if (weekly) return `Week of ${weekday.format(new Date(bucket.start))}`;
       if (!hourly) return weekday.format(new Date(bucket.start));
-      const end = index === last ? 'now' : axis.format(new Date(bucket.end));
+      const end = index === last && finalToday ? 'now' : axis.format(new Date(bucket.end));
       return `${axis.format(new Date(bucket.start))} – ${end}`;
     };
     const currencyTick = new Intl.NumberFormat(undefined, {
@@ -614,9 +643,9 @@ export function timelineView(
       ariaLabel: `${settings.metric === 'cost' ? `${currency} cost` : 'Tokens'} over time · ${data.timezone}`,
       bucketLabel: (start) => date.format(new Date(start)),
       axisLabel: (bucket, final) => {
-        if (final && hourly) return { text: 'Now', current: true };
+        if (final && hourly && finalToday) return { text: 'Now', current: true };
         const label = axis.format(new Date(bucket.start));
-        const today = final && label === axis.format(new Date(data.end));
+        const today = !weekly && final && finalToday && label === axis.format(new Date(data.end));
         return { text: today ? 'Today' : label, current: today };
       },
       unit: 1,
@@ -667,34 +696,52 @@ export function timelineView(
   }
 
   async function reload() {
-    const current = ++sequence;
+    const { signal, finish } = startWork();
     phase = 'loading';
+    warming = false;
     pinned = -1;
     hovered = -1;
     view.setAttribute('aria-busy', 'true');
     draw();
     try {
+      const { range, group, from, to } = settings;
       const scope = scopeQuery(steps);
-      const next = await (scope
-        ? load(settings.range, settings.group, scope)
-        : load(settings.range, settings.group));
-      if (current !== sequence) return;
+      const dates = range === 'custom' && from && to ? { from, to } : undefined;
+      const next = await retryTimeline(
+        signal,
+        () => load(range, group, scope, dates, signal),
+        () => {
+          if (!view.isConnected) return;
+          warming = true;
+          phase = 'failed';
+          view.setAttribute('aria-busy', 'false');
+          draw();
+        },
+      );
+      if (!view.isConnected) return;
       data = next;
       phase = 'ready';
       draw();
-    } catch {
-      if (current !== sequence) return;
+    } catch (error) {
+      if (signal.aborted || !view.isConnected) return;
+      const stillWarming = isTimelineWarming(error);
+      if (warming && stillWarming) return;
+      warming = stillWarming;
       phase = 'failed';
       draw();
     } finally {
-      if (current === sequence) view.setAttribute('aria-busy', 'false');
+      if (!signal.aborted) view.setAttribute('aria-busy', 'false');
+      finish();
     }
   }
   function apply(next: TimelinePrefs, options: { reload?: boolean; retry?: boolean } = {}) {
-    const needsData =
-      options.reload || next.range !== settings.range || next.group !== settings.group;
+    const rangeChanged =
+      next.range !== settings.range || next.from !== settings.from || next.to !== settings.to;
+    // A calendar spend series is scoped to the drill path at open time.
+    if (options.reload) controls.closeCalendar();
+    const needsData = options.reload || rangeChanged || next.group !== settings.group;
     if (
-      next.range !== settings.range ||
+      rangeChanged ||
       next.group !== settings.group ||
       next.metric !== settings.metric ||
       next.currency !== settings.currency

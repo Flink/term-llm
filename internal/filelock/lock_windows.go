@@ -3,6 +3,7 @@
 package filelock
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
@@ -14,8 +15,8 @@ func Lock(path string) (func() error, error) {
 	return lock(path, false)
 }
 
-// TryLock acquires an exclusive lock without waiting. It returns an error when
-// another process already holds the lock.
+// TryLock acquires an exclusive lock without waiting. It returns an error matching
+// ErrContended when another process already holds the lock.
 func TryLock(path string) (func() error, error) {
 	return lock(path, true)
 }
@@ -32,6 +33,9 @@ func lock(path string, nonblocking bool) (func() error, error) {
 	var overlapped windows.Overlapped
 	if err := windows.LockFileEx(windows.Handle(file.Fd()), flags, 0, 1, 0, &overlapped); err != nil {
 		_ = file.Close()
+		if nonblocking && err == windows.ERROR_LOCK_VIOLATION {
+			err = errors.Join(ErrContended, err)
+		}
 		return nil, fmt.Errorf("acquire file lock: %w", err)
 	}
 	return func() error {

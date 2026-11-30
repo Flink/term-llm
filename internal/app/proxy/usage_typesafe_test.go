@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"github.com/term-llm/term-llm/internal/app/proxy/pricing"
 	"io"
 	"net"
 	"net/http"
@@ -164,7 +165,7 @@ func TestTypeSafePriceCardOverridesBundledRate(t *testing.T) {
 	tap := usagetap.New(usagetap.TypeSafeSystemOne, usagetap.JSON)
 	tap.Feed([]byte(`{"model":"jev-1.13.0","usage":{"input_tokens":10000,"output_tokens":300}}`))
 	observed := ObservedUsage{Protocol: usagetap.TypeSafeSystemOne, Usage: tap.Finish(true)}
-	in := moneyInputFromUsage(MoneyInput{Billing: route.Billing, Provider: route.Name}, observed)
+	in := pricing.InputFromUsage(MoneyInput{Billing: route.Billing, Provider: route.Name}, observed)
 	card := MoneyRate{Provider: route.Name, Model: model, Currency: "USD", Source: "operator", AsOf: "2026-11-22", Input: moneyPtr(84000), Output: moneyPtr(0)}
 	for _, tc := range []struct {
 		cards []MoneyRate

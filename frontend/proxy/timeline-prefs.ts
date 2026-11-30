@@ -1,16 +1,19 @@
 import type { ChartGroup, ChartRange } from '../src/api/proxy-timeline';
+import { localDay, mappedPreset, validDates } from './timeline-dates';
 
 export type Metric = 'cost' | 'tokens';
 export interface TimelinePrefs {
   metric: Metric;
   range: ChartRange;
+  from?: string;
+  to?: string;
   group: ChartGroup;
   /** Preferred currency; ignored when the data has none of it. */
   currency?: string;
 }
 export const defaultTimelinePrefs: TimelinePrefs = { metric: 'cost', range: '30d', group: 'model' };
 /** Home-only query parameters; other tabs drop them. */
-export const timelineQueryKeys = ['metric', 'range', 'group', 'currency'] as const;
+export const timelineQueryKeys = ['metric', 'range', 'group', 'currency', 'from', 'to'] as const;
 const storageKey = 'term-llm-proxy-home-view';
 const metrics: Metric[] = ['cost', 'tokens'];
 const ranges: ChartRange[] = ['today', '7d', '30d'];
@@ -25,6 +28,19 @@ function parse(source: Record<string, unknown>): TimelinePrefs {
     range: pick(ranges, source.range, defaultTimelinePrefs.range),
     group: pick(groups, source.group, defaultTimelinePrefs.group),
   };
+  if (source.range === 'custom') {
+    const today = localDay(new Date());
+    const from = typeof source.from === 'string' ? source.from : undefined;
+    const to = typeof source.to === 'string' ? source.to : undefined;
+    const span = validDates({ from, to }, today);
+    if (span) {
+      prefs.range = mappedPreset(span, today);
+      if (prefs.range === 'custom') {
+        prefs.from = from;
+        prefs.to = to;
+      }
+    }
+  }
   if (typeof source.currency === 'string' && /^[A-Z]{3}$/.test(source.currency))
     prefs.currency = source.currency;
   return prefs;

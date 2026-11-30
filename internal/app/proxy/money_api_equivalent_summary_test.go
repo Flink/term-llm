@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"encoding/json"
+	"github.com/term-llm/term-llm/internal/app/proxy/moneytimeline"
 	"testing"
 	"time"
 )
@@ -65,11 +66,11 @@ func TestMoneyPlanAPIEquivalentDisplayedSeparatelyFromTimelineCharges(t *testing
 	if plan.APIEquivalent == nil || plan.APIEquivalent.Amount == nil {
 		t.Fatal("test did not price plan")
 	}
-	a := &timelineAggregate{cost: map[string]int64{}, estimated: map[string]bool{}}
+	a := &moneytimeline.Aggregate{Cost: map[string]int64{}, Estimated: map[string]bool{}}
 	currencies := map[string]bool{}
-	accumulateTimelineRecord(a, MoneyRecord{Money: plan}, currencies)
-	series := timelineSeriesFromAggregate("total", a, []string{"USD"})
-	if len(a.cost) != 0 || a.plan != 1 || !currencies["USD"] || len(series.Costs) != 1 {
+	moneytimeline.AccumulateRecord(a, MoneyRecord{Money: plan}, currencies)
+	series := moneytimeline.SeriesFromAggregate("total", a, []string{"USD"})
+	if len(a.Cost) != 0 || a.Plan != 1 || !currencies["USD"] || len(series.Costs) != 1 {
 		t.Fatalf("plan estimate must be charted without recording a pay-as-you-go charge: %+v", series)
 	}
 	cost := series.Costs[0]

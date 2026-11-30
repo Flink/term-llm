@@ -22,6 +22,7 @@ import { adminView } from './admin';
 import { callersView, secretsView } from './security';
 import { requestsView } from './requests';
 import { homeView } from './home';
+import { invalidateCalendarSpend } from './timeline-calendar-data';
 import { timelineQueryKeys } from './timeline-prefs';
 import { debugView } from './debug';
 import { usageView } from './usage';
@@ -356,6 +357,7 @@ export function mountProxy(
     }
     const refresh = button('Refresh', () => {
       if (confirmLeave()) {
+        if (tab === 'Home') invalidateCalendarSpend();
         void context.run(() => context.refresh(), refresh);
       }
     });

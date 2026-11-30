@@ -1,34 +1,39 @@
-package proxy
+package moneytimeline
 
 import (
 	"cmp"
 	"strings"
 
-	"github.com/term-llm/term-llm/internal/app/proxy/moneytimeline"
+	"github.com/term-llm/term-llm/internal/app/proxy/pricing"
 	"github.com/term-llm/term-llm/internal/app/proxy/usagetap"
 )
+
+const maxMoneyMicros = pricing.MaxMoneyMicros
 
 type timelinePlanCost struct {
 	micros   int64
 	complete int64 // Floors are already counted in unknownCost.
 }
-type timelineAggregate struct {
-	label     string
-	cost      map[string]int64
-	estimated map[string]bool
-	// Keep plan estimates separate so they cannot displace existing plotted costs on overflow.
+type Aggregate struct {
+	Label     string
+	first     firstRow
+	Cost      map[string]int64
+	costCount map[string]int64
+	Estimated map[string]bool
+	// Keep Plan estimates separate so they cannot displace existing plotted costs on overflow.
 	planCost                         map[string]timelinePlanCost
-	tokens                           int64
-	tokenParts                       moneytimeline.TokenParts
-	tokenKnown                       bool
-	unknownCost, unknownTokens, plan int64
+	Tokens                           int64
+	TokenParts                       TokenParts
+	TokenKnown                       bool
+	tokenCount                       int64
+	UnknownCost, UnknownTokens, Plan int64
 }
 
-func newTimelineAggregate(label string) *timelineAggregate {
-	return &timelineAggregate{label: label, cost: map[string]int64{}, estimated: map[string]bool{}}
+func NewAggregate(label string) *Aggregate {
+	return &Aggregate{Label: label, Cost: map[string]int64{}, costCount: map[string]int64{}, Estimated: map[string]bool{}}
 }
 
-func timelineGroupIdentity(rec MoneyRecord, caller, route, group string) (string, string) {
+func GroupIdentity(rec MoneyRecord, caller, route, group string) (string, string) {
 	if group == "client" {
 		key := cmp.Or(rec.DeviceID, caller)
 		label := cmp.Or(rec.Device, "Unknown client")
@@ -76,38 +81,39 @@ func supportedTimelineProtocol(p usagetap.Protocol) bool {
 	}
 }
 
-func accumulateTimelineRecord(a *timelineAggregate, rec MoneyRecord, currencies map[string]bool) {
+func AccumulateRecord(a *Aggregate, rec MoneyRecord, currencies map[string]bool) {
 	accumulateTimelineCost(a, rec.Money, currencies)
 	if rec.Usage == nil || rec.Usage.Usage.Source != usagetap.Reported || !supportedTimelineProtocol(rec.Usage.Protocol) {
-		a.unknownTokens++
+		a.UnknownTokens++
 		return
 	}
-	mi := moneyInputFromUsage(MoneyInput{}, *rec.Usage)
+	mi := pricing.InputFromUsage(pricing.MoneyInput{}, *rec.Usage)
 	values := []int64{mi.InputTokens, mi.OutputTokens, mi.CacheReadTokens, mi.CacheWriteTokens}
 	total := int64(0)
 	for _, value := range values {
 		if value < 0 || total > maxMoneyMicros-value {
-			a.unknownTokens++
+			a.UnknownTokens++
 			return
 		}
 		total += value
 	}
-	if a.tokens > maxMoneyMicros-total {
-		a.unknownTokens++
+	if a.Tokens > maxMoneyMicros-total {
+		a.UnknownTokens++
 		return
 	}
 	// Count the same evidence in the total and the breakdown, or in neither.
-	a.tokens += total
-	a.tokenParts.Input += mi.InputTokens
-	a.tokenParts.Output += mi.OutputTokens
-	a.tokenParts.CacheRead += mi.CacheReadTokens
-	a.tokenParts.CacheWrite += mi.CacheWriteTokens
-	a.tokenKnown = true
+	a.Tokens += total
+	a.TokenParts.Input += mi.InputTokens
+	a.TokenParts.Output += mi.OutputTokens
+	a.TokenParts.CacheRead += mi.CacheReadTokens
+	a.TokenParts.CacheWrite += mi.CacheWriteTokens
+	a.TokenKnown = true
+	a.tokenCount++
 }
 
-func accumulateTimelineCost(a *timelineAggregate, m Money, currencies map[string]bool) {
+func accumulateTimelineCost(a *Aggregate, m pricing.Money, currencies map[string]bool) {
 	if m.Billing == "plan" {
-		a.plan++
+		a.Plan++
 		// As in the summary, a request known not to have been dispatched
 		// does not reduce estimate coverage.
 		if m.Kind != "no_charge_expected" {
@@ -115,38 +121,43 @@ func accumulateTimelineCost(a *timelineAggregate, m Money, currencies map[string
 		}
 		return
 	}
-	if m.Billing == "pay_as_you_go" && m.Amount != nil && *m.Amount >= 0 && *m.Amount <= maxMoneyMicros && validMoneyMetadata(m.Currency, m.Source, m.AsOf) && (m.Kind == "charged" || m.Kind == "estimated" || m.Kind == "estimated_floor") {
-		if *m.Amount > maxMoneyMicros-a.cost[m.Currency] {
-			a.unknownCost++
-			a.estimated[m.Currency] = true
+	if m.Billing == "pay_as_you_go" && m.Amount != nil && *m.Amount >= 0 && *m.Amount <= maxMoneyMicros && pricing.ValidMoneyMetadata(m.Currency, m.Source, m.AsOf) && (m.Kind == "charged" || m.Kind == "estimated" || m.Kind == "estimated_floor") {
+		if *m.Amount > maxMoneyMicros-a.Cost[m.Currency] {
+			a.UnknownCost++
+			a.Estimated[m.Currency] = true
 		} else {
-			a.cost[m.Currency] += *m.Amount
-			currencies[m.Currency] = true
+			a.Cost[m.Currency] += *m.Amount
+			if a.costCount != nil {
+				a.costCount[m.Currency]++
+			}
+			if currencies != nil {
+				currencies[m.Currency] = true
+			}
 			if m.Kind != "charged" {
-				a.estimated[m.Currency] = true
+				a.Estimated[m.Currency] = true
 			}
 			if m.Kind == "estimated_floor" {
-				a.unknownCost++
+				a.UnknownCost++
 			}
 		}
 	} else if m.Billing != "local" && m.Kind != "no_charge_expected" {
-		a.unknownCost++
+		a.UnknownCost++
 	}
 }
 
-func accumulateTimelinePlanCost(a *timelineAggregate, e *APIEquivalent, currencies map[string]bool) {
+func accumulateTimelinePlanCost(a *Aggregate, e *pricing.APIEquivalent, currencies map[string]bool) {
 	// Mirror addAPIEquivalent's frozen evidence checks: no repricing,
 	// and a partial estimate must establish a positive lower bound.
 	if e == nil || (e.Kind != "estimated" && e.Kind != "estimated_floor") || e.Amount == nil ||
-		*e.Amount < 0 || *e.Amount > maxMoneyMicros || !validMoneyMetadata(e.Currency, e.Source, e.AsOf) ||
+		*e.Amount < 0 || *e.Amount > maxMoneyMicros || !pricing.ValidMoneyMetadata(e.Currency, e.Source, e.AsOf) ||
 		(e.Kind == "estimated_floor" && *e.Amount == 0) {
-		a.unknownCost++
+		a.UnknownCost++
 		return
 	}
 	current := a.planCost[e.Currency]
 	overflow := *e.Amount > maxMoneyMicros-current.micros
 	if e.Kind == "estimated_floor" || overflow {
-		a.unknownCost++
+		a.UnknownCost++
 	}
 	if overflow {
 		return
@@ -159,5 +170,7 @@ func accumulateTimelinePlanCost(a *timelineAggregate, e *APIEquivalent, currenci
 		current.complete++
 	}
 	a.planCost[e.Currency] = current
-	currencies[e.Currency] = true
+	if currencies != nil {
+		currencies[e.Currency] = true
+	}
 }

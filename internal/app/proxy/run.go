@@ -8,9 +8,12 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"syscall"
 	"time"
+
+	"github.com/term-llm/term-llm/internal/app/proxy/moneytimeline"
 )
 
 // ValidateProfiling rejects diagnostics that could expose proxied credentials.
@@ -46,6 +49,13 @@ func Run(ctx context.Context, opts Options, out io.Writer) error {
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	s.nativeUsage.Start(ctx)
+	warmCtx, stopWarmer := context.WithCancel(ctx)
+	warmed := make(chan struct{})
+	go func() {
+		defer close(warmed)
+		moneytimeline.Backfill(warmCtx, filepath.Join(opts.StateDir, "proxy.db"))
+	}()
+	defer func() { stopWarmer(); <-warmed }()
 	stopPricing := s.startPricingRefresh(ctx)
 	defer stopPricing()
 	serving, cancel := context.WithCancel(context.Background())

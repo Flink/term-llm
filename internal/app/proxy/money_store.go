@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/term-llm/term-llm/internal/app/proxy/ledger"
-	"github.com/term-llm/term-llm/internal/app/proxy/usagetap"
+	"github.com/term-llm/term-llm/internal/app/proxy/pricing"
 	"github.com/term-llm/term-llm/internal/sqliteutil"
 )
 
@@ -204,7 +204,8 @@ func (s *store) reconcileMoneyHistory(ctx context.Context, since, until int64) e
 
 type usageBackfill struct{ id, data string }
 
-// Drive the lookup from the money time range and reject rows with any exact
+// Drive the lookup from retained technical requests, not the longer money
+// ledger. Require both timestamps in the repair window and reject any exact
 // "usage" key (even JSON null) before probing requests. Keep Go as the final
 // decoder: encoding/json accepts case-folded request keys (including long s)
 // and resolves duplicates in input order, unlike a single SQLite JSON path.
@@ -212,8 +213,8 @@ type usageBackfill struct{ id, data string }
 // to the Go decoder instead of being dropped as corrupt.
 const moneyUsageBackfillQuery = `
 	SELECT m.request_id,m.data,r.data
-	FROM money_history m CROSS JOIN requests r ON r.id=m.request_id
-	WHERE m.started>=? AND m.started<=?
+	FROM requests r INDEXED BY requests_time CROSS JOIN money_history m ON r.id=m.request_id
+	WHERE r.started BETWEEN ?1 AND ?2 AND m.started BETWEEN ?1 AND ?2
 	  AND CASE WHEN json_valid(m.data) THEN
 	    json_type(m.data)='object' AND json_type(m.data,'$.usage') IS NULL
 	  ELSE 1 END
@@ -478,7 +479,7 @@ func (s *Service) finalizeMoney(rec *Record, route Route) {
 		return
 	}
 	if rec.Usage != nil {
-		input = moneyInputFromUsage(input, *rec.Usage)
+		input = pricing.InputFromUsage(input, *rec.Usage)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -520,76 +521,6 @@ func reportedVeniceMoney(rec *Record, in MoneyInput) *Money {
 		return nil
 	}
 	return &money
-}
-
-func moneyInputFromUsage(in MoneyInput, observed ObservedUsage) MoneyInput {
-	u := observed.Usage
-	in.Model = u.Model
-	in.Tier = u.Tier
-	if u.Ambiguous {
-		in.Model = ""
-	}
-	in.UsageState = string(u.Source)
-	in.InputTokens = u.Input
-	in.OutputTokens = u.Output
-	in.CacheReadTokens = u.CachedInput
-	in.CacheWriteTokens = u.CacheWrite
-	// Missing cache/output counts can be significant. Only a known zero may be
-	// used as zero; partially observed fresh input is a Messages lower bound.
-	switch observed.Protocol {
-	case usagetap.Messages, usagetap.Bedrock:
-		if u.Source == usagetap.Partial {
-			if in.InputTokens < 0 {
-				in.InputTokens = 0
-			}
-			if in.OutputTokens < 0 {
-				in.OutputTokens = 0
-			}
-			if in.CacheReadTokens < 0 {
-				in.CacheReadTokens = 0
-			}
-			if in.CacheWriteTokens < 0 {
-				in.CacheWriteTokens = 0
-			}
-		}
-	case usagetap.Responses, usagetap.ChatCompletions, usagetap.Gemini:
-		if u.CachedInput >= 0 && u.Input >= u.CachedInput {
-			in.InputTokens = u.Input - u.CachedInput
-		} else {
-			in.InputTokens = -1
-		}
-		if u.Input >= 0 && u.CachedInput > u.Input {
-			in.UsageState = "unknown"
-		}
-		if u.Source == usagetap.Partial {
-			if in.InputTokens < 0 {
-				in.InputTokens = 0
-			}
-			if in.OutputTokens < 0 {
-				in.OutputTokens = 0
-			}
-			if in.CacheReadTokens < 0 {
-				in.CacheReadTokens = 0
-			}
-		}
-		// These protocols report cache-write accounting inside input, not a separate
-		// Anthropic-style billable component. No extra cache-write charge is added.
-		in.CacheWriteTokens = 0
-		if observed.Protocol == usagetap.Gemini {
-			if u.Reasoning >= 0 && in.OutputTokens >= 0 && u.Reasoning <= 9223372036854775807-in.OutputTokens {
-				in.OutputTokens += u.Reasoning
-			} else if u.Reasoning < 0 {
-				in.OutputTokens = -1
-			}
-		}
-	case usagetap.Ollama, usagetap.TypeSafeSystemOne:
-		in.CacheReadTokens = 0
-		in.CacheWriteTokens = 0
-	}
-	if in.InputTokens < 0 || in.OutputTokens < 0 || in.CacheReadTokens < 0 || in.CacheWriteTokens < 0 {
-		in.UsageState = "unknown"
-	}
-	return in
 }
 
 // Retain financial evidence separately from short-lived technical request logs.

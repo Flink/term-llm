@@ -106,3 +106,8 @@ Unknown unversioned schemas fail closed with a structural description and recove
   Operator YAML is not rewritten. The v10 binary rejects the newer marker;
   stop older writers before upgrading and restore a protected v10 backup to
   downgrade.
+
+- Proxy v12 adds derived timeline rollups and invalidates them via triggers on
+  `money_history`. It leaves frozen request and money evidence unchanged. The
+  v11 binary rejects the newer marker for read-write use; stop earlier writers
+  before upgrading, and restore a protected v11 backup to downgrade.

@@ -1,6 +1,7 @@
 @import '../src/styles/base/radius.css';
 @import '../src/styles/base/typography.css';
 @import './timeline.css';
+@import './timeline-calendar.css';
 @import './timeline-tokens.css';
 @import './usage.css';
 @import '../src/styles/features/toast.css';

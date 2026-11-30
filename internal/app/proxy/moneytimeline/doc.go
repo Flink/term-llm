@@ -1,2 +1,2 @@
-// Package moneytimeline builds chart responses and calendar buckets for proxy usage.
+// Package moneytimeline builds local-calendar proxy charts from frozen money evidence and UTC rollups.
 package moneytimeline

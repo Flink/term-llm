@@ -15,8 +15,8 @@ import (
 	"github.com/term-llm/term-llm/internal/app/proxy/usagetap"
 )
 
-func freshTimelineAggregate() *timelineAggregate {
-	return &timelineAggregate{cost: map[string]int64{}, estimated: map[string]bool{}}
+func freshTimelineAggregate() *moneytimeline.Aggregate {
+	return &moneytimeline.Aggregate{Cost: map[string]int64{}, Estimated: map[string]bool{}}
 }
 func TestTimelineProtocolTokenPartsCountCacheAndReasoningOnce(t *testing.T) {
 	for _, tc := range []struct {
@@ -36,8 +36,8 @@ func TestTimelineProtocolTokenPartsCountCacheAndReasoningOnce(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			a := freshTimelineAggregate()
 			rec := MoneyRecord{Usage: &ObservedUsage{Protocol: tc.protocol, Usage: usagetap.Usage{Input: tc.input, CachedInput: tc.read, CacheWrite: tc.write, Output: tc.output, Reasoning: tc.reasoning, Total: 999999, Source: usagetap.Reported}}}
-			accumulateTimelineRecord(a, rec, nil)
-			series := timelineSeriesFromAggregate("total", a, nil)
+			moneytimeline.AccumulateRecord(a, rec, nil)
+			series := moneytimeline.SeriesFromAggregate("total", a, nil)
 			if series.Tokens == nil || *series.Tokens != tc.want || series.UnknownTokens != 0 {
 				t.Fatalf("wrong token total: %+v; want %d", series, tc.want)
 			}
@@ -62,8 +62,8 @@ func TestTimelineMissingTokenComponentsStayUnknown(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := freshTimelineAggregate()
-			accumulateTimelineRecord(a, MoneyRecord{Usage: &ObservedUsage{Protocol: tc.protocol, Usage: tc.usage}}, nil)
-			series := timelineSeriesFromAggregate("total", a, nil)
+			moneytimeline.AccumulateRecord(a, MoneyRecord{Usage: &ObservedUsage{Protocol: tc.protocol, Usage: tc.usage}}, nil)
+			series := moneytimeline.SeriesFromAggregate("total", a, nil)
 			if series.Tokens != nil || series.TokenParts != nil || series.UnknownTokens != 1 {
 				t.Fatalf("invented tokens: %+v", series)
 			}
@@ -77,9 +77,9 @@ func TestTimelineTokenOverflowKeepsOnlyAcceptedParts(t *testing.T) {
 		{Input: 2, Output: 1, CachedInput: 1, CacheWrite: 1, Source: usagetap.Reported},
 		{Output: 1, Source: usagetap.Reported},
 	} {
-		accumulateTimelineRecord(a, MoneyRecord{Usage: &ObservedUsage{Protocol: usagetap.Messages, Usage: usage}}, nil)
+		moneytimeline.AccumulateRecord(a, MoneyRecord{Usage: &ObservedUsage{Protocol: usagetap.Messages, Usage: usage}}, nil)
 	}
-	series := timelineSeriesFromAggregate("total", a, nil)
+	series := moneytimeline.SeriesFromAggregate("total", a, nil)
 	want := moneytimeline.TokenParts{Input: maxMoneyMicros - 10, Output: 3, CacheRead: 3, CacheWrite: 4}
 	if series.Tokens == nil || *series.Tokens != maxMoneyMicros || series.UnknownTokens != 1 || series.TokenParts == nil || *series.TokenParts != want {
 		t.Fatalf("overflow changed accepted evidence: %+v, parts = %+v, want %+v", series, series.TokenParts, want)
@@ -98,9 +98,9 @@ func TestTimelineCostModesCurrenciesAndFloor(t *testing.T) {
 		{Billing: "unspecified", Kind: "estimated", Currency: "USD", Amount: moneyPtr(900)},
 	} {
 		row.Source, row.AsOf = "SYNTHETIC test", "2026-11-16"
-		accumulateTimelineRecord(a, MoneyRecord{Money: row}, currencies)
+		moneytimeline.AccumulateRecord(a, MoneyRecord{Money: row}, currencies)
 	}
-	if a.cost["USD"] != 15 || a.cost["AUD"] != 20 || len(currencies) != 2 || a.unknownCost != 3 || a.plan != 1 {
+	if a.Cost["USD"] != 15 || a.Cost["AUD"] != 20 || len(currencies) != 2 || a.UnknownCost != 3 || a.Plan != 1 {
 		t.Fatalf("incorrect classification: %+v currencies=%v", a, currencies)
 	}
 }
@@ -241,8 +241,8 @@ func TestTimelineInvalidCostProvenanceStaysUnknown(t *testing.T) {
 		{Billing: "pay_as_you_go", Kind: "charged", Currency: "USD", Amount: moneyPtr(10), Source: "fixture", AsOf: "not-a-date"},
 	} {
 		a := freshTimelineAggregate()
-		accumulateTimelineRecord(a, MoneyRecord{Money: m}, map[string]bool{})
-		if len(a.cost) != 0 || a.unknownCost != 1 {
+		moneytimeline.AccumulateRecord(a, MoneyRecord{Money: m}, map[string]bool{})
+		if len(a.Cost) != 0 || a.UnknownCost != 1 {
 			t.Fatalf("invalid price evidence counted: %+v", a)
 		}
 	}

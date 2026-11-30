@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"github.com/term-llm/term-llm/internal/app/proxy/pricing"
 	"strings"
 	"testing"
 
@@ -11,7 +12,7 @@ func offlineObserved(model, tier string, input, read, output int64) ObservedUsag
 	return ObservedUsage{Protocol: usagetap.Responses, Usage: usagetap.Usage{Model: model, Tier: tier, Input: input, CachedInput: read, CacheWrite: 0, Output: output, Reasoning: -1, Total: input + output, Source: usagetap.Reported, Turns: 1}}
 }
 func offlineMoneyInput(route Route, observed ObservedUsage) MoneyInput {
-	return moneyInputFromUsage(MoneyInput{Billing: route.Billing, Provider: route.Name}, observed)
+	return pricing.InputFromUsage(MoneyInput{Billing: route.Billing, Provider: route.Name}, observed)
 }
 func TestMoneyOfflineKnownWithoutOperatorCard(t *testing.T) {
 	for _, tier := range []string{"default"} {

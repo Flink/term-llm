@@ -6,6 +6,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/term-llm/term-llm/internal/app/proxy/moneytimeline"
 	"github.com/term-llm/term-llm/internal/app/proxy/pricing"
 )
 
@@ -34,16 +35,8 @@ func ValidateMoneySettings(s MoneySettings) error {
 	return ValidateMoneyRates(s.Rates)
 }
 
-// MoneyRecord is a frozen finish-time snapshot mapped by the owner from request
-// JSON. App is explicit attribution, never inferred from prompt or User-Agent.
-type MoneyRecord struct {
-	Started                         time.Time
-	DeviceID, Device, App, Provider string
-	Tag                             string `json:"tag,omitempty"`
-	Paused                          bool
-	Money                           Money
-	Usage                           *ObservedUsage `json:"usage,omitempty"`
-}
+type MoneyRecord = moneytimeline.MoneyRecord
+
 type MoneyTotal struct {
 	Currency  string             `json:"currency"`
 	Charged   int64              `json:"charged_micros"`

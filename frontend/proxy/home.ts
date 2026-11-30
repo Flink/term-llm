@@ -1,13 +1,15 @@
-import type {
-  ProxyAPIEquivalent,
-  ProxyClient,
-  ProxyMoney,
-  ProxyState,
-  MoneyPeriod,
+import {
+  type ProxyAPIEquivalent,
+  type ProxyClient,
+  type ProxyMoney,
+  type ProxyState,
+  type MoneyPeriod,
 } from '../src/api/proxy-client';
 import { moneySettingsView } from './money-settings';
 import { button, card, disclosure, el, type UIContext } from './dom';
 import { timelineView } from './timeline';
+import type { TimelineLoad } from './timeline-calendar-data';
+import { isTimelineWarming, retryTimeline, timelineWork } from './timeline-retry';
 import { readTimelinePrefs, writeTimelinePrefs, type TimelinePrefs } from './timeline-prefs';
 
 // Format only. Classification, source selection, aggregation and budgets belong
@@ -136,41 +138,72 @@ export function homeView(
     writeTimelinePrefs(prefs);
     onURLChange?.();
   }
+  const startWork = timelineWork(view);
+  function unavailable(warming: boolean) {
+    view.replaceChildren(
+      card(
+        warming ? 'History is still being indexed' : 'Chart unavailable',
+        ...(warming
+          ? [
+              el('p', 'Retry shortly, or use 7 days while older history is indexed.'),
+              button('Use 7 days', () => {
+                remember({ ...readTimelinePrefs(), range: '7d', from: undefined, to: undefined });
+                void load();
+              }),
+            ]
+          : []),
+        button('Retry', () => void load()),
+      ),
+    );
+  }
   async function load() {
+    const { signal, finish } = startWork();
     view.setAttribute('aria-busy', 'true');
-    const ok = await context.run(async () => {
-      const browserTimezone = (() => {
+    try {
+      const ok = await context.run(async () => {
+        const browserTimezone = (() => {
+          try {
+            return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+          } catch {
+            return undefined;
+          }
+        })();
+        const prefs = readTimelinePrefs();
+        remember(prefs);
+        const fetchTimeline: TimelineLoad = (range, group, scope, dates, signal) =>
+          api.timeline(range, group, browserTimezone, scope, dates, signal);
+        const dates =
+          prefs.range === 'custom' && prefs.from && prefs.to
+            ? { from: prefs.from, to: prefs.to }
+            : undefined;
         try {
-          return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
-        } catch {
-          return undefined;
+          const timeline = await retryTimeline(
+            signal,
+            () => fetchTimeline(prefs.range, prefs.group, undefined, dates, signal),
+            () => {
+              if (!view.isConnected) return;
+              view.setAttribute('aria-busy', 'false');
+              unavailable(true);
+            },
+          );
+          if (!view.isConnected) return;
+          view.replaceChildren(
+            timelineView(timeline, fetchTimeline, prefs, remember, [
+              planEstimatesView(api, context),
+              moneySettingsView(state, api, context),
+            ]),
+          );
+        } catch (error) {
+          if (signal.aborted || !view.isConnected) return;
+          if (!isTimelineWarming(error)) throw error;
         }
-      })();
-      const prefs = readTimelinePrefs();
-      remember(prefs);
-      const timeline = await api.timeline(prefs.range, prefs.group, browserTimezone);
-      if (!view.isConnected) return;
-      view.replaceChildren(
-        timelineView(
-          timeline,
-          (range, group, scope) => api.timeline(range, group, browserTimezone, scope),
-          prefs,
-          remember,
-          [planEstimatesView(api, context), moneySettingsView(state, api, context)],
-        ),
-      );
-    });
-    if (!view.isConnected) return;
-    view.setAttribute('aria-busy', 'false');
-    if (!ok)
-      view.replaceChildren(
-        card(
-          'Chart unavailable',
-          button('Retry', () => {
-            void load();
-          }),
-        ),
-      );
+      });
+      if (!view.isConnected || signal.aborted) return;
+      view.setAttribute('aria-busy', 'false');
+      if (!ok) unavailable(false);
+    } finally {
+      finish();
+    }
   }
   queueMicrotask(() => {
     if (view.isConnected) void load();

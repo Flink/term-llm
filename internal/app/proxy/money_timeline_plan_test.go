@@ -126,8 +126,8 @@ func TestTimelineStoredPlanCoverageRequiresValidEvidence(t *testing.T) {
 			m := timelinePlanEstimate("estimated", "USD", 15)
 			tc.change(&m)
 			a, currencies := freshTimelineAggregate(), map[string]bool{}
-			accumulateTimelineRecord(a, MoneyRecord{Money: m}, currencies)
-			series := timelineSeriesFromAggregate("total", a, []string{"USD"})
+			moneytimeline.AccumulateRecord(a, MoneyRecord{Money: m}, currencies)
+			series := moneytimeline.SeriesFromAggregate("total", a, []string{"USD"})
 			var want []moneytimeline.Cost
 			if tc.wantCost {
 				want = []moneytimeline.Cost{{Currency: "USD", Micros: *m.APIEquivalent.Amount, Estimated: true, PlanEstimateMicros: m.APIEquivalent.Amount}}
@@ -197,16 +197,16 @@ func TestTimelineStoredPlanOverflowPreservesExistingCost(t *testing.T) {
 		timelinePlanEstimate("estimated", "USD", 30),
 		timelinePlanEstimate("estimated_floor", "USD", 40),
 	} {
-		accumulateTimelineRecord(a, MoneyRecord{Money: row}, currencies)
+		moneytimeline.AccumulateRecord(a, MoneyRecord{Money: row}, currencies)
 	}
-	before := timelineSeriesFromAggregate("total", a, []string{"USD"})
+	before := moneytimeline.SeriesFromAggregate("total", a, []string{"USD"})
 	wantPlan := []moneytimeline.Cost{{Currency: "USD", Micros: maxMoneyMicros, Estimated: true, PlanEstimateMicros: moneyPtr(maxMoneyMicros)}}
 	if before.UnknownCost != 2 || !reflect.DeepEqual(before.Costs, wantPlan) {
 		t.Fatalf("overflow dropped plotted plan estimate or counted a floor twice: %+v", before)
 	}
 	paid := Money{Billing: "pay_as_you_go", Kind: "charged", Currency: "USD", Amount: moneyPtr(100), Source: "fixture", AsOf: "2026-11-16"}
-	accumulateTimelineRecord(a, MoneyRecord{Money: paid}, currencies)
-	after := timelineSeriesFromAggregate("total", a, []string{"USD"})
+	moneytimeline.AccumulateRecord(a, MoneyRecord{Money: paid}, currencies)
+	after := moneytimeline.SeriesFromAggregate("total", a, []string{"USD"})
 	if after.UnknownCost != 3 || !reflect.DeepEqual(after.Costs, []moneytimeline.Cost{{Currency: "USD", Micros: 100}}) {
 		t.Fatalf("mixed currency overflow lost the existing plotted charge: %+v", after)
 	}

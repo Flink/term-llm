@@ -837,6 +837,25 @@ Historic estimates keep their original price; old unpriced history is not
 automatically repriced. Subscription fees and savings are not inferred; estimates
 exclude taxes, discounts, credits and fees.
 
+On **Home**, choose **Custom** beside Today, 7d and 30d to compare up to 400
+local calendar days. Use the quick picks, click or drag between two days,
+Shift-click to extend a range, or click a month name to select that month.
+Use arrow keys to move within the calendar and Enter or Space to select dates.
+You can also type `YYYY-MM-DD`, `Nov 3`, or `3 Nov` (numeric slash dates are
+ambiguous and not accepted). The calendar's spend bars and preview use the
+selected currency and active client, provider and model filters. The chart shows
+hours for one day, days for 2–62 days, and local Monday-start weeks for longer
+ranges. Today is in progress; earlier end dates include the full day.
+
+The timeline endpoint accepts `range=custom&from=YYYY-MM-DD&to=YYYY-MM-DD`
+with an optional `timezone` and `grain=day`. Dates are inclusive, cannot end in
+the future, and must span at most 400 days. The endpoint does not clamp API
+queries to retained history; the calendar limits selection to available dates and
+the latest 400 local days. Responses include `grain`, `history_start` (the first
+retained timestamp, or `null`), and the requested `from` and `to` for custom
+ranges. The custom prior window covers the same number of local dates immediately
+before `from` and is omitted without covering history.
+
 The request ledger shows model, client, normalized total input/output, cache-read
 share, duration and price. If neither a served nor requested model is observed,
 the row shows the method and path. If token usage is unavailable, it shows bytes in and out when recorded.
@@ -1154,6 +1173,13 @@ owns. Custom labels, provider IDs, URLs, grants, and credentials stay as they
 are. If you use operator YAML, you can update its `label` fields yourself;
 the proxy does not rewrite the file. Back up your state before upgrading:
 older binaries reject the newer schema marker.
+
+### Home timeline rollups (schema v12)
+
+The upgrade leaves frozen money evidence unchanged. The proxy builds its local
+chart index in the background, newest intervals first. Long chart requests can
+briefly return “History is still being indexed”; retry or use a shorter range.
+Back up state before upgrading; a v11 proxy will not open v12 state for writes.
 
 ### Debug payload capture
 

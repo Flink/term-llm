@@ -7,10 +7,11 @@ import (
 	"log"
 
 	"github.com/term-llm/term-llm/internal/app/proxy/legacyconfig"
+	"github.com/term-llm/term-llm/internal/app/proxy/moneytimeline"
 	"github.com/term-llm/term-llm/internal/sqliteutil"
 )
 
-const schemaVersion = 11
+const schemaVersion = 12
 
 // SQLite secondary indexes already carry the rowid (seq) as a tie-breaker.
 const requestFilterIndexesV10 = `
@@ -80,6 +81,7 @@ var migrations = []sqliteutil.Migration{{
 		return err
 	}},
 	{Version: 11, Description: "shorten built-in provider display labels", Up: migrateProviderLabelsV11},
+	{Version: 12, Description: "index timeline evidence in dirty UTC slots", Up: migrateMoneyRollupV12},
 }
 
 func migrateAdminKeys(tx sqliteutil.Executor) error {
@@ -317,6 +319,16 @@ func migrateProviderLabelsV11(tx sqliteutil.Executor) error {
 	}
 	if _, err := tx.Exec("UPDATE configuration SET data=json_patch(data, ?) WHERE id=1", string(patch)); err != nil {
 		return fmt.Errorf("write provider label updates: %w", err)
+	}
+	return nil
+}
+
+func migrateMoneyRollupV12(tx sqliteutil.Executor) error {
+	if _, err := tx.Exec(moneytimeline.RollupSchemaV12); err != nil {
+		return fmt.Errorf("create rollup: %w", err)
+	}
+	if _, err := tx.Exec(moneytimeline.SeedRollupV12); err != nil {
+		return fmt.Errorf("seed dirty slots: %w", err)
 	}
 	return nil
 }
