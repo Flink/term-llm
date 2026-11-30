@@ -139,3 +139,19 @@ renames the column a pre-release v74 created as `prompt_cache_key`, keeping its
 values; on other databases it does nothing. Older binaries reject the new
 markers for writes; newer binaries opened read-only on v73 use the empty
 default. Stop older writers before upgrading and restore a backup to downgrade.
+
+## Active response time (schemas 76–77)
+
+Timed hosts admit a zero checkpoint and renew it in lease order. The fenced
+terminal or orphan transaction credits the session once. Orphans credit the
+last durable sample, never wall time; untimed runs and pre-upgrade rows stay
+untimed. Session totals survive lifecycle retention and do not carry into
+branches. The availability bit distinguishes a recorded zero from no timing.
+Migration 76 adds checkpoints and credited timing without a historical
+backfill. Migration 77 repairs pre-release v76 databases missing the turn
+admission fence; it preserves existing fences and checkpoints. Older turns
+without a recorded fence have unknown admission order until the next timed
+user turn. Read-only opens of v75 report no timing; read-only opens of those
+pre-release v76 databases still show timing with an unknown anchor fence.
+Older binaries reject the newer markers for writes. Stop older writers before
+upgrading and restore a backup to downgrade.

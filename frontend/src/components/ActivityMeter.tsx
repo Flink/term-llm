@@ -73,28 +73,25 @@ export function ActivityMeter() {
   const store = useStore();
   const children = store.childSessionStore;
   const scope = children.activitySessionId.value;
-  const hasRows =
-    children.activity.value?.agents?.some((child) => child.kind !== 'skill_run') ||
-    !!children.activity.value?.jobs?.length;
-  const count = activeExecutionCount(children.activity.value);
-  const uncertain = activityUncertain(children.activity.value, children.activityStale.value);
-  const unknown = activityStatusUnknown(children.activity.value, children.activityStale.value);
+  const snapshot = children.activity.value;
+  const scopedSnapshot = snapshot?.session_id === scope ? snapshot : null;
+  const stale = children.activityStale.value;
+  const count = activeExecutionCount(scopedSnapshot);
+  const uncertain = activityUncertain(scopedSnapshot, stale);
+  const unknown = activityStatusUnknown(scopedSnapshot, stale);
   const caveat = uncertain ? ' · Activity may be incomplete or out of date' : '';
   const label = count ? `${count} active` : unknown ? 'Status unknown' : 'idle';
   const [open, setOpen] = useState(false);
   useEffect(() => setOpen(false), [scope]);
-  if (
-    !scope ||
-    (!children.activity.value && !children.activityStale.value) ||
-    (!hasRows && !unknown)
-  )
-    return null;
+  // Always present for a real conversation (grey when idle) so the sheet,
+  // which names this chat's agent, is reachable before any delegation.
+  if (!scope) return null;
   return (
     <>
       <button
         type="button"
         class="activity-trigger header-action narrow-header-action"
-        style={{ paddingInline: '6.4px', color: count ? undefined : '#8a919a' }}
+        style={{ paddingInline: '6.4px' }}
         data-state={count ? 'active' : unknown ? 'unknown' : 'idle'}
         aria-haspopup="dialog"
         aria-expanded={open}

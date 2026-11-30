@@ -120,7 +120,7 @@ func TestRenamePromptCacheKeyMigrationV75(t *testing.T) {
 		t.Fatalf("renamed routing ID = %q, err = %v", routingID, err)
 	}
 	var marker int
-	if err := upgrade.QueryRow(`SELECT version FROM schema_version`).Scan(&marker); err != nil || marker != 75 {
+	if err := upgrade.QueryRow(`SELECT version FROM schema_version`).Scan(&marker); err != nil || marker != schemaVersion {
 		t.Fatalf("marker = %d, err = %v", marker, err)
 	}
 	want, err := sqliteutil.SchemaSignature(ctx, fresh)

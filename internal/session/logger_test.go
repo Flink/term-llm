@@ -62,3 +62,38 @@ func TestLoggingStoreIgnoresContextCancellation(t *testing.T) {
 		t.Fatalf("warnings = %q, want the later persistence failure", warnings)
 	}
 }
+
+func TestLoggingStoreTimedRenewalLogsUnexpectedErrorOnce(t *testing.T) {
+	store, ctx, sid := newAttentionTestStore(t)
+	lease, err := store.AdmitResponseRun(ctx, ResponseRunAdmission{Timed: true, SessionID: sid, ResponseID: "response", OwnerInstanceID: "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var warnings []string
+	timing, ok := AsResponseRunTimingStore(NewLoggingStore(store, func(format string, args ...any) { warnings = append(warnings, fmt.Sprintf(format, args...)) }))
+	if !ok {
+		t.Fatal("logging store did not expose timed renewal")
+	}
+	sample := &ResponseRunActiveCheckpoint{ActiveMs: 12, ActiveSeq: 1}
+	if _, err := timing.RenewTimedResponseRunLease(ctx, lease.ResponseID, "wrong-owner", lease.FencingToken, sample); !errors.Is(err, ErrResponseRunLeaseLost) {
+		t.Fatalf("lost fence error: %v", err)
+	}
+	if len(warnings) != 0 {
+		t.Fatalf("expected fence loss was logged: %v", warnings)
+	}
+	renewed, err := timing.RenewTimedResponseRunLease(ctx, lease.ResponseID, "owner", lease.FencingToken, sample)
+	if err != nil || renewed.Active == nil || *renewed.Active != *sample {
+		t.Fatalf("timed renewal did not pass through: %+v %v", renewed.Active, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := timing.RenewTimedResponseRunLease(ctx, lease.ResponseID, "owner", lease.FencingToken, sample); err == nil {
+			t.Fatal("renewal on closed store succeeded")
+		}
+	}
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "RenewTimedResponseRunLease") {
+		t.Fatalf("wanted one timed renewal warning: %q", warnings)
+	}
+}

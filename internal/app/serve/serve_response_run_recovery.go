@@ -75,6 +75,7 @@ func (r *responseRun) interactionState() session.ResponseRunInteractionState {
 }
 
 func (r *responseRun) resolvePendingInteractionsLocked(outcome string) {
+	defer func() { r.foldActiveLocked(r.activeTimeNow()) }()
 	if len(r.recoveryEvents) == 0 {
 		return
 	}
@@ -130,8 +131,10 @@ func (r *responseRun) applyRecoveryEventLocked(event string, payload map[string]
 		r.applyRecoveryReasoning(payload)
 	case "response.ask_user.prompt":
 		r.applyRecoveryResponseAskUserPrompt(event, payload)
+		r.foldActiveLocked(r.activeTimeNow())
 	case "response.approval.prompt":
 		r.applyRecoveryResponseApprovalPrompt(event, payload)
+		r.foldActiveLocked(r.activeTimeNow())
 	case "response.guardian.review":
 		r.applyRecoveryResponseGuardianReview(event, payload)
 	case "response.steering":
@@ -581,6 +584,7 @@ func (r *responseRun) resolvedInteractionsSnapshot() []map[string]any {
 func (r *responseRun) cancelPendingInteractions(outcome string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.freezeActiveLocked()
 	r.resolvePendingInteractionsLocked(outcome)
 }
 
@@ -595,6 +599,7 @@ func (r *responseRun) requestCancel() (context.CancelFunc, bool) {
 		return nil, false
 	}
 	r.revokeClientToolLeaseLocked("originating response cancelled")
+	r.freezeActiveLocked()
 	r.cancelRequested = true
 	r.cancel = nil
 	return cancel, true
@@ -621,9 +626,10 @@ func responseRunRecoveryEventMatches(ev responseRunRecoveryEvent, event, key, va
 func (r *responseRun) resolveRecoveryEvent(event, key, value string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if len(r.recoveryEvents) == 0 {
-		return
-	}
+	r.removeRecoveryEventLocked(event, key, value)
+}
+
+func (r *responseRun) removeRecoveryEventLocked(event, key, value string) {
 	kept := r.recoveryEvents[:0]
 	for _, ev := range r.recoveryEvents {
 		if responseRunRecoveryEventMatches(ev, event, key, value) {
@@ -635,6 +641,7 @@ func (r *responseRun) resolveRecoveryEvent(event, key, value string) {
 		r.recoveryEvents[i] = responseRunRecoveryEvent{}
 	}
 	r.recoveryEvents = kept
+	r.foldActiveLocked(r.activeTimeNow())
 }
 
 func (r *responseRun) resolveAskUserRecovery(callID string) {
@@ -691,17 +698,7 @@ func (r *responseRun) recordResolvedInteraction(kind, id, outcome string) respon
 	if kind == "approval" {
 		promptEvent, idField = "response.approval.prompt", "approval_id"
 	}
-	kept := r.recoveryEvents[:0]
-	for _, pending := range r.recoveryEvents {
-		if pending.Event == promptEvent && strings.TrimSpace(stringValue(pending.Payload[idField])) == id {
-			continue
-		}
-		kept = append(kept, pending)
-	}
-	for i := len(kept); i < len(r.recoveryEvents); i++ {
-		r.recoveryEvents[i] = responseRunRecoveryEvent{}
-	}
-	r.recoveryEvents = kept
+	r.removeRecoveryEventLocked(promptEvent, idField, id)
 	// Keep this bounded to the live response recovery window, evicting the
 	// oldest decision rather than a random still-relevant map entry.
 	if len(r.resolvedInteractions) > 128 {

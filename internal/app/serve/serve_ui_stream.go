@@ -29,6 +29,7 @@ func (s *serveServer) streamUIResponses(w http.ResponseWriter, r *http.Request, 
 
 	ctx, runner, closeForeground := s.typedForegroundClientToolRunner(r.Context(), runtime, llmReq.Tools, true)
 	defer closeForeground()
+	turn := s.notifications.TurnAdmission(s, r.Context(), inputMessages, previousResponseID)
 	s.streamResponseRun(ctx, w, runtime, stateful, replaceHistory, inputMessages, llmReq, sessionID, startResponseRunOptions{
 		clientToolRunner:          runner,
 		previousResponseID:        previousResponseID,
@@ -38,7 +39,8 @@ func (s *serveServer) streamUIResponses(w http.ResponseWriter, r *http.Request, 
 		idempotencyKey:            idempotencyKey,
 		idempotencyScope:          idempotencyScope,
 		requestFingerprint:        requestFingerprint,
-		notificationTurn:          s.notifications.TurnAdmission(s, r.Context(), inputMessages, previousResponseID),
+		notificationTurn:          turn,
+		startsActiveTurn:          turn != nil && turn.Human,
 		onDone:                    onDone,
 		onAdmissionDone:           onAdmissionDone,
 	})

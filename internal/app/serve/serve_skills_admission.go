@@ -63,6 +63,7 @@ func (s *serveServer) startServeMainSkill(w http.ResponseWriter, r *http.Request
 		previousResponseID: runtime.getLastResponseID(),
 		notificationTurn:   &session.NotificationTurnAdmission{Human: true, Origin: s.notifications.Origin(s, r, isFirstPartyUIResponseRequest(r))},
 		uiSession:          true,
+		startsActiveTurn:   true,
 		idempotencyKey:     idempotencyKey,
 		runtimeSetup: func(req *core.Request) error {
 			return setupServeMainSkillRequest(runtime, activation, req)

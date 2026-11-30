@@ -23,6 +23,7 @@ type webReloadState struct {
 	Runs  []webRunContinuation
 }
 type webRunContinuation struct {
+	Active          *webRunActive
 	Engine          *core.Continuation
 	CumulativeUsage core.Usage
 	Provider        string
@@ -177,12 +178,14 @@ func snapshotWebRun(run *responseRun, stream *responseRunStreamState, engine *co
 	if run.boundary != nil {
 		saved.Boundary = run.boundary.CompletedSnapshot()
 	}
+	saved.Active = run.suspendActiveLocked()
 	return saved, nil
 }
 
 func restoreWebRun(saved *webRunContinuation, cancel context.CancelFunc) *responseRun {
 	run := newResponseRun(saved.View.Id, saved.View.SessionID, saved.View.PreviousResponseID, saved.View.Model, saved.View.Created, cancel)
 	run.linkedDeviceID = saved.LinkedDeviceID
+	run.agentEvents = append([]session.AgentRun(nil), saved.AgentEvents...)
 	run.awaitedEvents = append([]session.AgentRun(nil), saved.AwaitedEvents...)
 	run.recoverableNotification = saved.AgentCompletion
 	run.id = saved.View.Id
@@ -289,6 +292,9 @@ func (s *serveServer) restoreWebRuns(incoming webReloadState) {
 		s.agentWakeMu.Lock()
 		s.restoringWebRuns = false
 		s.agentWakeMu.Unlock()
+		if s.shutdownCh != nil && len(incoming.Runs) != 0 {
+			s.startResponseLifecycle()
+		}
 		s.reconcileAgentWakes(context.Background())
 	}()
 	if incoming.Owner != "" {
@@ -301,6 +307,12 @@ func (s *serveServer) restoreWebRuns(incoming webReloadState) {
 			s.failWebRunRestore(saved)
 		}
 	}
+}
+
+func (s *serveServer) webRunsRestoring() bool {
+	s.agentWakeMu.Lock()
+	defer s.agentWakeMu.Unlock()
+	return s.restoringWebRuns
 }
 
 func (s *serveServer) resumeWebRun(saved *webRunContinuation, owner string) error {
@@ -337,7 +349,11 @@ func (s *serveServer) failWebRunRestore(saved *webRunContinuation) {
 	}
 	s.configureResponseRunCallbacks(run, run.sessionID)
 	if lifecycle, ok := session.AsServeResponseLifecycleStore(s.store); ok && run.fencingToken != 0 && run.ownerInstanceID == s.responseOwnerID() {
-		s.configureResponseRunLifecycle(run, lifecycle, run.ownerInstanceID, session.ResponseRunLease{ResponseID: run.id, FencingToken: run.fencingToken, LeaseExpiresAt: run.leaseExpiresAt})
+		// No successor executed. Leave the stopwatch unset so normal fenced
+		// finalization settles the response and credits its durable checkpoint.
+		s.configureResponseRunLifecycle(run, lifecycle, run.ownerInstanceID, session.ResponseRunLease{
+			ResponseID: run.id, FencingToken: run.fencingToken, LeaseExpiresAt: run.leaseExpiresAt,
+		})
 	}
 	// Provider/config errors can contain credentials; details stay in the log.
 	const message = "The interrupted response could not resume after process replacement."
@@ -362,6 +378,12 @@ func (s *serveServer) pauseResponseRun(run *responseRun, runtime *serveRuntime, 
 	run.mu.Lock()
 	run.reloadContinuation = saved
 	run.mu.Unlock()
+	defer func() {
+		run.mu.Lock()
+		defer run.mu.Unlock()
+		run.reloadContinuation = nil
+		run.resumeActiveLocked()
+	}()
 	resumeTimer := timer.pause()
 	defer resumeTimer()
 	(*release)()
@@ -373,8 +395,5 @@ func (s *serveServer) pauseResponseRun(run *responseRun, runtime *serveRuntime, 
 	}
 	*release = done
 	active = restart.Inherit(runCtx, active)
-	run.mu.Lock()
-	run.reloadContinuation = nil
-	run.mu.Unlock()
 	return active, runCtx.Err()
 }

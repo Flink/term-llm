@@ -27,6 +27,8 @@ ServeSessionActivity
 ServeShellCreateRequest
 ServeShellInputRequest
 ServeSkillRunEvent
+SessionActivityActiveTime
+SessionActivityLiveActiveTime
 SessionActivityMetrics
 SessionActivityResponse
 SessionInterruptRequest

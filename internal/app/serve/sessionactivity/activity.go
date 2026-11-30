@@ -24,6 +24,7 @@ const (
 // SessionActivityResponse is a bounded conversation snapshot. Availability is
 // independent for each source: an optional jobs outage cannot hide agents.
 type SessionActivityResponse struct {
+	Active    *ActiveTime                `json:"active,omitempty"`
 	Cells     []core.CodeModeCellSummary `json:"cells,omitempty"`
 	SessionID string                     `json:"session_id"`
 	// Metrics are the scoped session's own durable counters; descendants report theirs per row.
@@ -52,6 +53,7 @@ type ActivityJobRun struct {
 // Handler owns the scoped, read-only activity snapshot. Children is the host's
 // existing live projection; no second child-state implementation is introduced.
 type Handler struct {
+	Active   func(*session.Session) *ActiveTime
 	Store    session.Store
 	Cells    func(string) []core.CodeModeCellSummary
 	Children func(context.Context, string) ([]ChildRunProjection, bool, error)
@@ -77,6 +79,9 @@ func (s Handler) ServeSession(w http.ResponseWriter, r *http.Request, sessionID 
 	defer cancel()
 	snapshot := SessionActivityResponse{SessionID: sessionID, Agents: []ChildRunProjection{}, Jobs: []ActivityJobRun{}, AgentsAvailability: "available", JobsAvailability: "unavailable"}
 	snapshot.Metrics = &WebSessionMetrics{InputTokens: parent.InputTokens, OutputTokens: parent.OutputTokens, CachedInputTokens: parent.CachedInputTokens, CacheWriteTokens: parent.CacheWriteTokens, ToolCalls: parent.ToolCalls, LLMTurns: parent.LLMTurns}
+	if s.Active != nil {
+		snapshot.Active = s.Active(parent)
+	}
 	if s.Cells != nil {
 		snapshot.Cells = s.Cells(sessionID)
 	}

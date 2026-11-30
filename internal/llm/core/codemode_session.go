@@ -99,9 +99,22 @@ func PauseCodeModeTool(ctx context.Context) (func() error, error) {
 	return func() error { return nil }, nil
 }
 
+type interactiveApprovalWaitKey struct{}
+
+// WithInteractiveApprovalWait observes attempts to wait for a human UI
+// decision, not policy checks, cache hits, or time queued on the prompt lock.
+func WithInteractiveApprovalWait(ctx context.Context, begin func() func()) context.Context {
+	return context.WithValue(ctx, interactiveApprovalWaitKey{}, begin)
+}
+
 // WithCodeModeApproval parks shared dispatch permits only during a human prompt.
 func WithCodeModeApproval[T any](ctx context.Context, prompt func() (T, error)) (T, error) {
-	value, err := WithCodeModeWait(ctx, prompt)
+	value, err := WithCodeModeWait(ctx, func() (T, error) {
+		if begin, ok := ctx.Value(interactiveApprovalWaitKey{}).(func() func()); ok {
+			defer begin()()
+		}
+		return prompt()
+	})
 	if err == nil {
 		err = ctx.Err()
 	}

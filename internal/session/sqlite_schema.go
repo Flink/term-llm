@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/term-llm/term-llm/internal/runtimeoutput"
+	"github.com/term-llm/term-llm/internal/session/activetimedb"
 	"github.com/term-llm/term-llm/internal/session/branchtree"
 	"github.com/term-llm/term-llm/internal/session/cacherouting"
 	"github.com/term-llm/term-llm/internal/session/notificationdb"
@@ -1359,6 +1360,8 @@ var migrations = []migration{
 	{version: 73, description: "index visible message metadata for session search", up: migrateSearchIndexV73},
 	{version: 74, description: "persist the cache routing ID that forks inherit", up: cacherouting.MigrateV74},
 	{version: 75, description: "rename pre-release sessions.prompt_cache_key to cache_routing_id", up: cacherouting.MigrateV75},
+	{version: 76, description: "persist response and session active time", up: activetimedb.MigrateV76},
+	{version: 77, description: "repair missing active turn fence on pre-release databases", up: activetimedb.MigrateV77},
 }
 
 // backfillProjectOrderV61 freezes the order the sidebar last showed projects

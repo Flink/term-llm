@@ -183,6 +183,7 @@ func (r *responseRun) applyDurableHandoffLocked(handoff responseRunDurableHandof
 }
 
 func (r *responseRun) finalizeLifecycleLocked(outcome session.ResponseRunState) error {
+	r.freezeActiveLocked()
 	if r.finalizeLifecycle == nil {
 		return nil
 	}

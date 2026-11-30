@@ -716,6 +716,7 @@ func (s *serveServer) startResponseRun(runtime *serveRuntime, stateful bool, rep
 		run = restoreWebRun(options.resume, cancel)
 		created = run.created
 	}
+	run.activeNow = s.responseActiveNow
 	closeTask := func() {}
 	if options.rush == nil && options.modelSwap == nil {
 		runCtx, closeTask = restart.Default.NewTask(runCtx)
@@ -747,7 +748,7 @@ func (s *serveServer) startResponseRun(runtime *serveRuntime, stateful bool, rep
 			break
 		}
 	}
-	runCtx = withResponseRunContext(runCtx, run)
+	runCtx = withResponseRunContext(withRunApprovalTiming(runCtx, options.parentContext, run), run)
 	if options.resume == nil {
 		s.configureResponseRunRevision(run, sessionID)
 	} else {
@@ -795,14 +796,18 @@ func (s *serveServer) startResponseRun(runtime *serveRuntime, stateful bool, rep
 	}
 
 	if lifecycle, ok := session.AsServeResponseLifecycleStore(s.store); ok && sessionID != "" && s.shutdownCh != nil {
+		timing, timed := session.AsResponseRunTimingStore(s.store)
 		ownerID := s.responseOwnerID()
 		admitCtx, admitCancel := context.WithTimeout(context.Background(), 5*time.Second)
 		var lease session.ResponseRunLease
 		var admitErr error
 		if options.resume != nil {
-			lease, admitErr = lifecycle.RenewResponseRunLease(admitCtx, respID, ownerID, run.fencingToken)
+			lease, admitErr = renewResponseRunLease(admitCtx, lifecycle, timing, respID, ownerID, run.fencingToken, options.resume.Active.checkpoint())
 		} else {
+			activeStart := run.activeTimeNow()
 			lease, admitErr = lifecycle.AdmitResponseRun(admitCtx, session.ResponseRunAdmission{
+				Timed:           timed,
+				StartsTurn:      options.startsActiveTurn,
 				Turn:            options.notificationTurn,
 				LinkedToolClaim: options.linkedToolClaim,
 				AgentEvents:     options.agentEvents,
@@ -812,7 +817,7 @@ func (s *serveServer) startResponseRun(runtime *serveRuntime, stateful bool, rep
 				RunEpoch:        run.runEpoch,
 				OwnerInstanceID: ownerID,
 				StartedRev:      run.startedRev,
-				StartedAt:       time.Unix(created, 0).UTC(),
+				StartedAt:       activeStart,
 				LeaseDuration:   30 * time.Second,
 			})
 		}
@@ -826,6 +831,9 @@ func (s *serveServer) startResponseRun(runtime *serveRuntime, stateful bool, rep
 			return nil, admitResponseRunError(admitErr)
 		}
 		s.attentionDiagnostics.LifecycleAdmissions.Add(1)
+		if timed {
+			run.startAdmittedActive(lease, options.resume != nil)
+		}
 		s.configureResponseRunLifecycle(run, lifecycle, ownerID, lease)
 	}
 

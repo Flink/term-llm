@@ -8,7 +8,7 @@ export type AgentCatalogEntry = { "name": string; "description"?: string; "sourc
 
 export type AgentCatalogResponse = { "agents": (AgentCatalogEntry)[] | null; };
 
-export type ChildRunProjection = SessionActivityMetrics & { "model"?: string; "session_id": string; "parent_session_id": string; "parent_spawn_item_id"?: number; "parent_spawn_call_id"?: string; "title": string; "kind"?: string; "agent"?: string; "task_summary"?: string; "state": SessionSessionStatus; "attention": boolean; "response_id"?: string; "run_epoch"?: number; "live"?: boolean; "steerable"?: boolean; "child_run_id"?: string; "pending_asks"?: number; "revision": number; "started_at"?: number; "ended_at"?: number; "approximate_times"?: boolean; "cost_usd"?: number; "cost_partial"?: boolean; };
+export type ChildRunProjection = SessionActivityMetrics & { "active"?: SessionActivityActiveTime; "model"?: string; "session_id": string; "parent_session_id": string; "parent_spawn_item_id"?: number; "parent_spawn_call_id"?: string; "title": string; "kind"?: string; "agent"?: string; "task_summary"?: string; "state": SessionSessionStatus; "attention": boolean; "response_id"?: string; "run_epoch"?: number; "live"?: boolean; "steerable"?: boolean; "child_run_id"?: string; "pending_asks"?: number; "revision": number; "started_at"?: number; "ended_at"?: number; "approximate_times"?: boolean; "cost_usd"?: number; "cost_partial"?: boolean; };
 
 export type CreateWebSessionRequest = { "provider"?: string; "model"?: string; "reasoning_effort"?: string; "reasoning_mode"?: string; "agent"?: string; "project_id"?: string; "worktree_dir"?: string; "no_project"?: boolean; "use_default_workspace"?: boolean; };
 
@@ -58,9 +58,13 @@ export type ServeShellInputRequest = { "shell_id": string; "data": string; };
 
 export type ServeSkillRunEvent = { "sequence": number; "type": string; "data"?: unknown; "at": string; };
 
+export type SessionActivityActiveTime = { "total_ms": number; "turns": number; "turn_started_at"?: number; "turn_base_ms": number; "live"?: SessionActivityLiveActiveTime; };
+
+export type SessionActivityLiveActiveTime = { "active_ms": number; "active_as_of": number; "blocked": boolean; "before_turn"?: boolean; };
+
 export type SessionActivityMetrics = { "input_tokens": number; "output_tokens": number; "cached_input_tokens": number; "cache_write_tokens": number; "tool_calls": number; "llm_turns": number; };
 
-export type SessionActivityResponse = { "cells"?: (CoreCodeModeCellSummary)[]; "session_id": string; "metrics"?: SessionActivityMetrics; "agents": (ChildRunProjection)[] | null; "jobs": (ActivityJobRun)[] | null; "agents_availability": string; "jobs_availability": string; "agents_partial": boolean; "jobs_partial": boolean; };
+export type SessionActivityResponse = { "active"?: SessionActivityActiveTime; "cells"?: (CoreCodeModeCellSummary)[]; "session_id": string; "metrics"?: SessionActivityMetrics; "agents": (ChildRunProjection)[] | null; "jobs": (ActivityJobRun)[] | null; "agents_availability": string; "jobs_availability": string; "agents_partial": boolean; "jobs_partial": boolean; };
 
 export type SessionInterruptRequest = { "message": string; "content": unknown; "steering_id": string; "client_message_id"?: string; "delivery"?: string; "expected_response_id"?: string; "expected_run_epoch"?: number; };
 

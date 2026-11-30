@@ -193,7 +193,6 @@ func (s *serveServer) projectSessionChildren(ctx context.Context, parentID strin
 		}
 		if terminal {
 			item.EndedAt = child.UpdatedAt.UnixMilli()
-			item.Revision = terminalChildRevision(item.Revision)
 		}
 		if messages, messagesErr := s.store.GetMessages(ctx, child.ID, 1, 0); messagesErr == nil && len(messages) > 0 {
 			item.TaskSummary = strings.TrimSpace(messages[0].TextContent)
@@ -202,11 +201,19 @@ func (s *serveServer) projectSessionChildren(ctx context.Context, parentID strin
 			}
 		}
 		var lastSequence int64
+		var fencedLive bool
+		var liveActive *sessionactivity.LiveActiveTime
 		if run := s.responseRuns.latestRun(child.ID); run != nil {
 			run.mu.Lock()
 			item.ResponseID = run.id
 			item.RunEpoch = run.runEpoch
 			lastSequence = run.lastSequenceNumber
+			fencedLive = run.fencedLiveLocked(child.RunningTimedFence)
+			liveActive = run.liveActiveLocked(child.RunningTimedFence, child.TurnActiveFence)
+			if fencedLive {
+				item.Attention = false // A prior terminal error is not a pending approval.
+			}
+			item.Attention = item.Attention || (run.status == "in_progress" && run.inheritedApprovalWaits > 0)
 			if run.created > 0 {
 				item.StartedAt = run.created * 1000
 				item.Revision = safeChildRevision(item.Revision, item.StartedAt)
@@ -214,18 +221,21 @@ func (s *serveServer) projectSessionChildren(ctx context.Context, parentID strin
 			}
 			if run.endedAt > 0 {
 				item.EndedAt = run.endedAt
-				item.Revision = terminalChildRevision(safeChildRevision(item.Revision, run.endedAt))
+				item.Revision = safeChildRevision(item.Revision, run.endedAt)
 				terminal = true
 			}
 			run.mu.Unlock()
 		}
+		item.Active = projectActiveTime(child.HasActiveTime, child.ActiveMs, child.ActiveTurns, child.TurnStartedAt, child.TurnActiveBaseMs, liveActive)
 		if s.sessionMgr != nil {
 			if runtime, ok := s.sessionMgr.Get(child.ID); ok && runtime != nil {
 				for _, prompt := range runtime.pendingApprovalPrompts() {
 					item.Attention = true
 					item.Revision = safeChildRevision(item.Revision, prompt.CreatedAt*1000)
 				}
-				for _, prompt := range runtime.pendingAskUserPrompts() {
+				questions := runtime.pendingAskUserPrompts()
+				item.PendingAsks = len(questions)
+				for _, prompt := range questions {
 					item.Attention = true
 					item.Revision = safeChildRevision(item.Revision, prompt.CreatedAt*1000)
 				}
@@ -243,24 +253,26 @@ func (s *serveServer) projectSessionChildren(ctx context.Context, parentID strin
 			item.Live = live.Live
 			item.Steerable = live.Steerable
 			item.ChildRunID = live.RunID
-			item.PendingAsks = live.PendingAsks
-			if live.StartedAt > 0 {
+			item.PendingAsks = max(item.PendingAsks, live.PendingAsks)
+			if live.StartedAt > 0 && (live.Live || !fencedLive) {
 				item.StartedAt = live.StartedAt
 				item.ApproximateTimes = false
 			}
 			if live.PendingAsks > 0 {
 				item.Attention = true
 			}
-			if live.Live {
-				terminal = false
-				item.EndedAt = 0
-			}
 			item.Revision = safeChildRevision(item.Revision, live.StartedAt, live.EndedAt)
 		}
-		if terminal {
-			// Attention timestamps may have advanced the projection after the first
-			// terminal bump. Preserve the terminal marker without encoding event
-			// sequence arithmetic into the browser read marker.
+		if fencedLive {
+			// A direct reply in a child session has no delegated handle, but its
+			// locally running, durably fenced response still counts as live.
+			item.Live = true
+			item.State = session.StatusActive
+		}
+		if item.Live {
+			item.EndedAt = 0
+		} else if terminal {
+			// Apply the terminal marker after computing the latest timestamp.
 			item.Revision = terminalChildRevision(item.Revision)
 		}
 		items = append(items, item)

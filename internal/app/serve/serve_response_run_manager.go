@@ -453,6 +453,10 @@ func (s *serveServer) ensureResponseRuns() *responseRunManager {
 }
 
 func (s *serveServer) startResponseLifecycle() {
+	// Restore each incoming lease before the first sweep can reclaim it.
+	if s.webRunsRestoring() {
+		return
+	}
 	s.responseLifecycleOnce.Do(func() {
 		lifecycle, ok := session.AsServeResponseLifecycleStore(s.store)
 		if !ok {
@@ -488,15 +492,8 @@ func (s *serveServer) sweepAndRenewResponseLifecycle(ctx context.Context, lifecy
 	}
 	defer release()
 	interactionStore, interactionProjectionSupported := session.AsResponseRunInteractionStore(s.store)
-	type ownedRun struct {
-		run                 *responseRun
-		responseID, ownerID string
-		token               int64
-		leaseExpiresAt      time.Time
-		cancel              context.CancelFunc
-		interactionState    session.ResponseRunInteractionState
-	}
-	owned := make([]ownedRun, 0)
+	timing, _ := session.AsResponseRunTimingStore(s.store)
+	owned := make([]ownedResponseRun, 0)
 	skipRecovery := false
 	if s.responseRuns != nil {
 		s.responseRuns.mu.Lock()
@@ -516,9 +513,9 @@ func (s *serveServer) sweepAndRenewResponseLifecycle(ctx context.Context, lifecy
 				continue
 			}
 			if run.ownerInstanceID == processOwnerID && run.fencingToken > 0 && run.status == "in_progress" {
-				owned = append(owned, ownedRun{run: run, responseID: run.id, ownerID: run.ownerInstanceID,
+				owned = append(owned, ownedResponseRun{run: run, responseID: run.id, ownerID: run.ownerInstanceID,
 					token: run.fencingToken, leaseExpiresAt: run.leaseExpiresAt, cancel: run.cancel,
-					interactionState: run.interactionStateLocked()})
+					interactionState: run.interactionStateLocked(), active: run.activeCheckpointLocked()})
 			}
 			run.mu.Unlock()
 		}
@@ -537,7 +534,7 @@ func (s *serveServer) sweepAndRenewResponseLifecycle(ctx context.Context, lifecy
 			}
 			defer func() { <-semaphore }()
 			renewCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			lease, err := lifecycle.RenewResponseRunLease(renewCtx, candidate.responseID, candidate.ownerID, candidate.token)
+			lease, err := renewResponseRunLease(renewCtx, lifecycle, timing, candidate.responseID, candidate.ownerID, candidate.token, candidate.active)
 			cancel()
 			if err != nil {
 				s.attentionDiagnostics.LeaseRenewFailures.Add(1)

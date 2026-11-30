@@ -141,6 +141,8 @@ var wireNames = map[string]string{
 	"internal/app/serve/sessionactivity.SessionActivityResponse": "SessionActivityResponse",
 	"internal/app/serve/sessionactivity.ActivityJobRun":          "ActivityJobRun",
 	"internal/app/serve/sessionactivity.WebSessionMetrics":       "SessionActivityMetrics",
+	"internal/app/serve/sessionactivity.ActiveTime":              "SessionActivityActiveTime",
+	"internal/app/serve/sessionactivity.LiveActiveTime":          "SessionActivityLiveActiveTime",
 	"internal/app/serve/jobs.RunEvent":                           "JobsV2RunEvent",
 	"internal/linkeddevices.AuthorityStatement":                  "LinkedDevicesAuthorityStatement",
 	"internal/linkeddevices.DeviceStatus":                        "LinkedDevicesDeviceStatus",

@@ -16,6 +16,7 @@ import (
 func (r *responseRun) complete(payload map[string]any, usage core.Usage, sessionUsage core.Usage) error {
 	r.terminalMu.Lock()
 	defer r.terminalMu.Unlock()
+	r.freezeActive()
 	handoff := r.readDurableHandoff()
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -81,6 +82,7 @@ func (r *responseRun) finishCancelled(payload map[string]any) (bool, error) {
 		r.mu.Unlock()
 		return false, nil
 	}
+	r.freezeActiveLocked()
 	r.mu.Unlock()
 	handoff := r.readDurableHandoff()
 	r.mu.Lock()
@@ -105,6 +107,7 @@ func (r *responseRun) finishCancelled(payload map[string]any) (bool, error) {
 func (r *responseRun) fail(payload map[string]any, errType, errMessage string) (bool, error) {
 	r.terminalMu.Lock()
 	defer r.terminalMu.Unlock()
+	r.freezeActive()
 	handoff := r.readDurableHandoff()
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -193,6 +196,7 @@ func (r *responseRun) appendEventLocked(event string, payload map[string]any, te
 		if event == "response.failed" {
 			outcome = "failed"
 		}
+		r.freezeActiveLocked()
 		r.resolvePendingInteractionsLocked(outcome)
 	}
 	r.lastSequenceNumber++

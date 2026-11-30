@@ -38,9 +38,16 @@ func TestWebContinuationFailedExecResumesSameResponseAfterHello(t *testing.T) {
 	tool := &webContinuationTool{}
 	registry := engine.NewToolRegistry()
 	registry.Register(tool)
-	rt := &serveRuntime{provider: provider, providerKey: "mock", engine: engine.NewEngine(provider, registry), defaultModel: "mock-model"}
+	clock := newFakeActiveClock()
+	timedProvider := activeClockProvider{Provider: provider, clock: clock}
+	rt := &serveRuntime{provider: timedProvider, providerKey: "mock", engine: engine.NewEngine(timedProvider, registry), defaultModel: "mock-model"}
 	rt.Touch()
-	srv := &serveServer{responseRuns: newServeResponseRunManager()}
+	store := newActiveTestStore(t)
+	createActiveTestSession(t, store, "web-suspend", "")
+	rt.store = store
+	started := clock.now().UnixMilli()
+	srv := &serveServer{responseRuns: newServeResponseRunManager(), store: store, shutdownCh: make(chan struct{}), responseActiveNow: clock.now}
+	srv.responseLifecycleOnce.Do(func() {})
 	defer srv.responseRuns.Close()
 	var requested atomic.Bool
 	rt.responseCompletedCB = func(context.Context, int, core.Message, core.TurnMetrics) error {
@@ -74,15 +81,19 @@ func TestWebContinuationFailedExecResumesSameResponseAfterHello(t *testing.T) {
 			if copy.View.Id != run.id || copy.Engine == nil {
 				t.Error("lost response identity/continuation")
 			}
+			if saved.Active == nil || !saved.Active.Timed || saved.Active.ActiveMs != 2000 {
+				t.Errorf("wrong saved stopwatch: %+v", saved.Active)
+			}
 			replaced <- run.id
 		}
+		clock.advance(time.Hour)
 		return errors.New("fixture exec failure")
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer stop()
-	run, err := srv.startResponseRun(rt, true, false, []core.Message{core.UserText("work")}, core.Request{SessionID: "web-suspend", Tools: []core.ToolSpec{tool.Spec()}, MaxTurns: 4}, "web-suspend", startResponseRunOptions{})
+	run, err := srv.startResponseRun(rt, true, false, []core.Message{core.UserText("work")}, core.Request{SessionID: "web-suspend", Tools: []core.ToolSpec{tool.Spec()}, MaxTurns: 4}, "web-suspend", startResponseRunOptions{startsActiveTurn: true, notificationTurn: &session.NotificationTurnAdmission{Human: true}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +105,8 @@ func TestWebContinuationFailedExecResumesSameResponseAfterHello(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("response never suspended")
 	}
-	waitForServeCondition(t, 3*time.Second, func() bool { return stringValue(run.snapshot()["status"]) == "completed" }, "same response to finish after failed exec")
+	waitActiveRunSettled(t, run)
+	assertActiveTurn(t, store, "web-suspend", 4000, started)
 	if tool.calls.Load() != 1 {
 		t.Fatal("tool replayed", tool.calls.Load())
 	}

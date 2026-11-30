@@ -30,6 +30,7 @@ import (
 )
 
 type serveServer struct {
+	responseActiveNow func() time.Time // Optional stopwatch clock for deterministic tests.
 	fileChangesComponent
 	branchComponent
 	commitComponent

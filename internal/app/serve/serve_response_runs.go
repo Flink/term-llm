@@ -111,6 +111,8 @@ type responseRunResolvedInteraction struct {
 }
 
 type responseRun struct {
+	responseRunStopwatch
+	activeParent            *responseRun       // immutable after admission
 	linkedDeviceID          string             // immutable verified origin, empty for owner runs
 	agentEvents             []session.AgentRun // immutable host-offered lifecycle generations
 	typedClientTools        *typedClientToolRunner
@@ -205,6 +207,7 @@ type startResponseRunOptions struct {
 	// Checked under the session admission boundary, after the active slot is
 	// available and before a continuation takes it.
 	admissionCheck            func() bool
+	startsActiveTurn          bool // verified user initiation, not a host continuation
 	uiSession                 bool
 	resetResponseIDsOnSuccess bool
 	modelSwap                 *responseModelSwapExecution
@@ -252,6 +255,7 @@ func withoutResponseRunOwnership(ctx context.Context) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	ctx = preserveActiveParent(ctx)
 	ctx = context.WithValue(ctx, responseRunContextKey{}, (*responseRun)(nil))
 	return session.WithResponseRunFence(ctx, session.ResponseRunFence{})
 }

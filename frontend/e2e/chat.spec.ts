@@ -2097,8 +2097,34 @@ test('multi-user attribution bylines, facepiles and persisted author filter', as
   await expect(page.getByRole('radio', { name: 'Started by me', exact: true })).toBeChecked();
 });
 
-test('Activity shows agents and jobs without scripts or usage help', async ({ page }) => {
+test('Activity shows timed agents and jobs without scripts or usage help', async ({ page }) => {
   await mockAPI(page);
+  const now = Date.now();
+  const anchor = now - 420_000;
+  await page.clock.setFixedTime(now);
+  const counters = {
+    input_tokens: 9_400,
+    output_tokens: 1_100,
+    cached_input_tokens: 4_000,
+    cache_write_tokens: 0,
+    tool_calls: 2,
+    llm_turns: 3,
+  };
+  const agent = (session_id: string, title: string, overrides = {}) => ({
+    session_id,
+    parent_session_id: 's1',
+    title,
+    agent: 'developer',
+    model: 'claude-bin:opus-max',
+    state: 'complete',
+    revision: 1,
+    attention: false,
+    started_at: anchor,
+    ended_at: now - 60_000,
+    ...counters,
+    active: { total_ms: 185_000, turns: 0, turn_base_ms: 0 },
+    ...overrides,
+  });
   let scriptRequests = 0;
   await page.route('**/v1/sessions/s1/code-cells', (route) => {
     scriptRequests++;
@@ -2108,12 +2134,20 @@ test('Activity shows agents and jobs without scripts or usage help', async ({ pa
     route.fulfill({
       json: {
         session_id: 's1',
+        metrics: { ...counters, input_tokens: 389_000 },
+        active: {
+          total_ms: 304_000,
+          turns: 2,
+          turn_base_ms: 304_000,
+          turn_started_at: anchor,
+          live: { active_ms: 260_000, active_as_of: now, blocked: true },
+        },
         cells: [
           {
             cell_id: 'cm_running',
             status: 'running',
             live: true,
-            started_at: Date.now(),
+            started_at: now,
             elapsed_ms: 2500,
             has_more_output: false,
             unsettled_calls: 0,
@@ -2122,23 +2156,92 @@ test('Activity shows agents and jobs without scripts or usage help', async ({ pa
             cell_id: 'cm_done',
             status: 'completed',
             live: false,
-            started_at: Date.now(),
+            started_at: now,
             elapsed_ms: 1000,
             has_more_output: true,
             unsettled_calls: 0,
           },
         ],
         agents: [
-          {
-            session_id: 'child',
-            parent_session_id: 's1',
-            title: 'Fix navigation',
-            agent: 'developer',
+          agent('child', 'Fix navigation', {
             state: 'active',
             live: true,
+            ended_at: undefined,
+            active: {
+              total_ms: 0,
+              turns: 0,
+              turn_base_ms: 0,
+              live: { active_ms: 141_000, active_as_of: now, blocked: false },
+            },
+          }),
+          agent('review-running', 'Review keyboard navigation', {
+            agent: 'reviewer',
+            model: 'agy-bin:gemini-4-neon-xhigh',
+            state: 'active',
+            live: true,
+            ended_at: undefined,
+            active: {
+              total_ms: 0,
+              turns: 0,
+              turn_base_ms: 0,
+              live: { active_ms: 118_000, active_as_of: now, blocked: false },
+            },
+          }),
+          agent('review-waiting', 'Check onboarding controls', {
+            agent: 'reviewer',
+            model: 'grok:grok-4.7-high',
+            state: 'active',
+            attention: true,
+            live: true,
+            ended_at: undefined,
+            active: {
+              total_ms: 0,
+              turns: 0,
+              turn_base_ms: 0,
+              live: { active_ms: 74_000, active_as_of: now, blocked: true },
+            },
+          }),
+          agent('review-complete', 'Check shortcuts', { agent: 'reviewer' }),
+          agent('discovery', 'Find the activity entry point', {
+            agent: 'codebase',
+            model: 'chatgpt:gpt-6-luna-low',
+          }),
+          agent('earlier-failed', 'Fix flaky activity test', {
+            state: 'error',
+            started_at: now - 11_000_000,
+            ended_at: now - 10_800_000,
+          }),
+          ...[
+            'Compare activity panels',
+            'Map the activity data flow',
+            'Port to theme tokens',
+            'List header actions',
+          ].map((title, index) =>
+            agent(`earlier-${index}`, title, {
+              agent: index % 2 ? 'codebase' : 'web-researcher',
+              model: 'chatgpt:gpt-6-luna-low',
+              started_at: now - 11_000_000,
+              ended_at: now - 10_800_000,
+            }),
+          ),
+        ],
+        jobs: [
+          {
+            job_id: 'job',
+            run_id: 'run',
+            title: 'Report',
+            status: 'running',
+            started_at: now - 89_000,
+          },
+          {
+            job_id: 'job',
+            run_id: 'older',
+            title: 'Yesterday’s report',
+            status: 'complete',
+            started_at: now - 11_000_000,
+            ended_at: now - 10_800_000,
           },
         ],
-        jobs: [{ job_id: 'job', run_id: 'run', title: 'Report', status: 'running' }],
         agents_availability: 'available',
         jobs_availability: 'available',
         agents_partial: false,
@@ -2148,21 +2251,49 @@ test('Activity shows agents and jobs without scripts or usage help', async ({ pa
   );
   await page.goto('./chat/s1');
   await expect(page.locator('#startupSplash')).toBeHidden();
-  const trigger = page.getByRole('button', { name: 'Activity: 2 active', exact: true });
-  await trigger.click();
+  const trigger = page.getByRole('button', { name: 'Activity: 4 active', exact: true });
+  await expect(trigger).toBeVisible();
+  await trigger.focus();
+  await page.keyboard.press('Enter');
   const dialog = page.getByRole('dialog', { name: 'Activity', exact: true });
-  await expect(dialog.getByRole('region', { name: 'Subagents', exact: true })).toBeVisible();
-  await expect(dialog.locator('.activity-row').first()).toContainText('developer Fix navigation');
-  await expect(dialog.getByRole('region', { name: 'Jobs', exact: true })).toBeVisible();
+  const chatTime = dialog.locator('.activity-root .activity-time');
+  await expect(chatTime).toHaveAttribute('aria-hidden', 'true');
+  await expect(chatTime.locator('.activity-duration')).toHaveText('4m 20s');
+  await expect(chatTime.locator('.activity-time-context')).toHaveText('waiting for you');
+  const turn = dialog.getByRole('region', { name: 'This turn', exact: true });
+  const child = turn.getByRole('button', { name: /Fix navigation/ });
+  await expect(child).toHaveAccessibleName(/2 minutes of work/);
+  await expect(child.locator('.activity-meta')).toHaveText('claude-bin:opus-max · 14.5k tokens');
+  await expect(child.locator('.activity-duration')).toHaveText('2m 21s');
+  await expect(turn.getByText('needs approval', { exact: true })).toBeVisible();
+  const jobs = dialog.getByRole('region', { name: 'Jobs', exact: true });
+  await expect(
+    jobs
+      .getByRole('region', { name: 'Jobs, This turn', exact: true })
+      .locator('.activity-duration'),
+  ).toHaveText('1m 29s');
+  await expect(
+    jobs
+      .getByRole('region', { name: 'Jobs, Earlier', exact: true })
+      .getByText('Yesterday’s report'),
+  ).toBeVisible();
+  await dialog
+    .getByRole('button', { name: 'Show 2 more earlier subagents', exact: true })
+    .press('Enter');
+  await expect(dialog.getByRole('button', { name: /Port to theme tokens/ })).toBeFocused();
+  await expect(
+    dialog.getByText(/Times count work only|Agent work time excludes time waiting for you/),
+  ).toHaveCount(0);
   await expect(dialog.getByRole('region', { name: 'Scripts', exact: true })).toHaveCount(0);
   await expect(dialog.getByText('cm_running')).toHaveCount(0);
   await expect(dialog.getByText('cm_done')).toHaveCount(0);
   await expect(dialog.getByText('Usage & timing')).toHaveCount(0);
   await expect(dialog.getByText(/Tokens include/)).toHaveCount(0);
   expect(scriptRequests).toBe(0);
-  await dialog.getByRole('button', { name: 'Close Activity', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Close Activity', exact: true }).press('Enter');
   await expect(dialog).toBeHidden();
   await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+  await expect(trigger).toBeFocused();
 });
 
 test('web fork shows the stepper and opens durable path notes on a narrow screen', async ({

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"sync"
 
+	"github.com/term-llm/term-llm/internal/session/activetimedb"
 	"github.com/term-llm/term-llm/internal/session/branchtree"
 	"github.com/term-llm/term-llm/internal/session/notificationdb"
 	_ "github.com/term-llm/term-llm/internal/sqlitedriver"
@@ -32,6 +33,8 @@ type SQLiteStore struct {
 	hasLastMessageAt         bool // true if sessions table has last_message_at column
 	hasLastTotalTokens       bool // true if sessions table has last_total_tokens column
 	hasLastMessageCount      bool // true if sessions table has last_message_count column
+	hasTurnActiveFence       bool
+	hasActiveTime            bool // true if session timing columns are available
 	hasLastContextWindow     bool // true if sessions table has last_context_window column
 	hasMessageCount          bool // true if sessions table has message_count column
 	hasReasoningEffort       bool // true if sessions table has reasoning_effort column
@@ -116,7 +119,13 @@ CREATE TABLE IF NOT EXISTS sessions (
     compaction_seq INTEGER DEFAULT -1,
     compaction_count INTEGER DEFAULT 0,
     transcript_rev INTEGER NOT NULL DEFAULT 0,
-    cache_routing_id TEXT NOT NULL DEFAULT ''
+    cache_routing_id TEXT NOT NULL DEFAULT '',
+    active_ms INTEGER NOT NULL DEFAULT 0,
+    active_turns INTEGER NOT NULL DEFAULT 0,
+    turn_started_at INTEGER,
+    turn_active_base_ms INTEGER NOT NULL DEFAULT 0,
+    turn_active_fence INTEGER NOT NULL DEFAULT 0,
+    has_active_time INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS messages (
@@ -381,6 +390,7 @@ BEGIN
 END;
 `
 
+// attentionSchemaV54 remains frozen for released migrations.
 const attentionSchemaV54 = `
 CREATE TABLE IF NOT EXISTS serve_response_lifecycle (
     response_id TEXT PRIMARY KEY,
@@ -427,8 +437,7 @@ CREATE INDEX IF NOT EXISTS session_attention_unseen
     WHERE latest_attention_seq > seen_through_seq;
 `
 
-// attentionSchemaV54 remains frozen for released migrations.
-const attentionSchemaV65 = `
+const attentionSchema = `
 CREATE TABLE IF NOT EXISTS serve_response_lifecycle (
     response_id TEXT PRIMARY KEY,
     session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -447,7 +456,9 @@ CREATE TABLE IF NOT EXISTS serve_response_lifecycle (
     interaction_state_rev INTEGER NOT NULL DEFAULT 0,
     started_at INTEGER NOT NULL,
     ended_at INTEGER,
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    active_ms INTEGER,
+    active_seq INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS serve_response_lifecycle_expired
     ON serve_response_lifecycle(state, lease_expires_at) WHERE state = 'running';
@@ -476,7 +487,7 @@ CREATE INDEX IF NOT EXISTS session_attention_unseen
     WHERE latest_attention_seq > seen_through_seq;
 `
 
-const canonicalSessionSchema = schema + projectsSchemaV47 + changeLogSchemaV52 + attentionSchemaV65 + rushSchemaV57 + modelUsageSchemaV58 + agentRunSchemaV63
+const canonicalSessionSchema = schema + projectsSchemaV47 + changeLogSchemaV52 + attentionSchema + activetimedb.RunningTimedIndex + rushSchemaV57 + modelUsageSchemaV58 + agentRunSchemaV63
 
 // unrankedPinKeySQL orders a pinned row that somehow lacks a persisted rank
 // after every ranked pin rather than first. It must stay textually identical in

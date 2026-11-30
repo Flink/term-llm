@@ -120,3 +120,12 @@ Unknown unversioned schemas fail closed with a structural description and recove
   `money_history`. It leaves frozen request and money evidence unchanged. The
   v11 binary rejects the newer marker for read-write use; stop earlier writers
   before upgrading, and restore a protected v11 backup to downgrade.
+
+- Session v76 adds run checkpoints and credited session active time, with no
+  historical backfill. The v75 binary rejects the newer marker for writes;
+  stop older writers before upgrading, and restore a backup to downgrade.
+
+- Session v77 repairs pre-release v76 databases missing `sessions.turn_active_fence`.
+  It preserves existing fences and checkpoints; if the column was absent, older
+  turns have no known fence and start at zero. A v76 binary rejects v77 for writes;
+  restore a backup to downgrade.

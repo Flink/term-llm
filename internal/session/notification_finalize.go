@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/term-llm/term-llm/internal/session/activetimedb"
 	"github.com/term-llm/term-llm/internal/session/notificationdb"
 )
 
@@ -30,9 +31,11 @@ func (s *SQLiteStore) FinalizeResponseRun(ctx context.Context, terminal Response
 	var sessionID, state, owner string
 	var token, runEpoch, startedRev, storedFinalRev, lifecycleAttentionSeq int64
 	var storedCount int
+	var activeMs sql.NullInt64
+	var activeSeq int64
 	err = tx.QueryRowContext(ctx, `SELECT session_id, state, owner_instance_id, fencing_token, run_epoch,
-		started_rev, final_rev, durable_output_count, attention_seq FROM serve_response_lifecycle WHERE response_id = ?`, terminal.ResponseID).
-		Scan(&sessionID, &state, &owner, &token, &runEpoch, &startedRev, &storedFinalRev, &storedCount, &lifecycleAttentionSeq)
+		started_rev, final_rev, durable_output_count, attention_seq, active_ms, active_seq FROM serve_response_lifecycle WHERE response_id = ?`, terminal.ResponseID).
+		Scan(&sessionID, &state, &owner, &token, &runEpoch, &startedRev, &storedFinalRev, &storedCount, &lifecycleAttentionSeq, &activeMs, &activeSeq)
 	if errors.Is(err, sql.ErrNoRows) {
 		return AttentionState{}, ErrNotFound
 	}
@@ -58,17 +61,26 @@ func (s *SQLiteStore) FinalizeResponseRun(ctx context.Context, terminal Response
 	}
 	finalRev := max(storedFinalRev, terminal.FinalRev)
 	outputCount := max(storedCount, terminal.DurableOutputCount)
+	// With no in-memory sample (for example, a failed reload), credit the
+	// durable checkpoint without replacing it or converting an untimed row.
+	if activeMs.Valid && terminal.Active != nil {
+		activeMs.Int64 = terminal.Active.ActiveMs
+		activeSeq = terminal.Active.ActiveSeq
+	}
 	result, err := tx.ExecContext(ctx, `UPDATE serve_response_lifecycle SET state = ?, final_rev = ?,
 		durable_output_count = ?, ended_at = ?, updated_at = ?, interaction_required_count = 0,
-		interaction_required_kinds = '', interaction_required_since = NULL
+		interaction_required_kinds = '', interaction_required_since = NULL, active_ms = ?, active_seq = ?
 		WHERE response_id = ? AND state = 'running' AND owner_instance_id = ? AND fencing_token = ?`,
-		terminal.Outcome, finalRev, outputCount, unixMilli(now), unixMilli(now), terminal.ResponseID,
+		terminal.Outcome, finalRev, outputCount, unixMilli(now), unixMilli(now), activeMs, activeSeq, terminal.ResponseID,
 		terminal.OwnerInstanceID, terminal.FencingToken)
 	if err != nil {
 		return AttentionState{}, fmt.Errorf("finalize response run: %w", err)
 	}
 	if affected, _ := result.RowsAffected(); affected != 1 {
 		return AttentionState{}, ErrResponseRunLeaseLost
+	}
+	if err := activetimedb.Credit(ctx, tx, sessionID, token, activeMs); err != nil {
+		return AttentionState{}, err
 	}
 	notification := notificationTerminal(terminal)
 	if err := notificationdb.RecordLinkedToolHandoffTx(ctx, tx, sessionID, notification); err != nil {

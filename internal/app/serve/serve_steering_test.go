@@ -77,6 +77,8 @@ func TestRushHTTPSettlesThenStartsExactlyOneOrderedReplacement(t *testing.T) {
 		{name: "before-first-token"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			clock := newFakeActiveClock()
+			started := clock.now().UnixMilli()
 			var calls atomic.Int32
 			entered := make(chan struct{})
 			sourceStopped := make(chan struct{})
@@ -101,6 +103,7 @@ func TestRushHTTPSettlesThenStartsExactlyOneOrderedReplacement(t *testing.T) {
 					close(sourceStopped)
 					return
 				}
+				clock.advance(3 * time.Second)
 				replacementInput <- body.Messages
 				_, _ = io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"steered\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 			}))
@@ -131,7 +134,7 @@ func TestRushHTTPSettlesThenStartsExactlyOneOrderedReplacement(t *testing.T) {
 			manager := newServeSessionManager(time.Minute, 10, func(context.Context) (*serveRuntime, error) { return rt, nil })
 			defer manager.Close()
 			manager.sessions[sess.ID] = rt
-			srv := &serveServer{store: store, sessionMgr: manager, responseRuns: newServeResponseRunManager(), shutdownCh: make(chan struct{})}
+			srv := &serveServer{store: store, sessionMgr: manager, responseRuns: newServeResponseRunManager(), shutdownCh: make(chan struct{}), responseActiveNow: clock.now}
 			defer srv.responseRuns.Close()
 			defer func() {
 				if srv.responseLifecycleCancel != nil {
@@ -142,7 +145,7 @@ func TestRushHTTPSettlesThenStartsExactlyOneOrderedReplacement(t *testing.T) {
 			const sourceText = "original user prompt"
 			partialSeen := make(chan struct{}, 1)
 			run, err := srv.startResponseRun(rt, true, false, []core.Message{core.UserText(sourceText)}, core.Request{SessionID: sess.ID, Tools: []core.ToolSpec{responseTimeoutDelayTool{}.Spec()}}, sess.ID, startResponseRunOptions{
-				uiSession: true,
+				uiSession: true, startsActiveTurn: true, notificationTurn: &session.NotificationTurnAdmission{Human: true},
 				onEvent: func(ev core.Event) error {
 					if ev.Type == core.EventTextDelta && ev.Text == "partial" {
 						partialSeen <- struct{}{}
@@ -176,6 +179,7 @@ func TestRushHTTPSettlesThenStartsExactlyOneOrderedReplacement(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			clock.advance(2 * time.Second)
 			body, _ := json.Marshal(map[string]any{"request_id": "rush-once", "expected_response_id": run.id, "expected_run_epoch": run.runEpoch})
 			req := httptest.NewRequest(http.MethodPost, "/v1/sessions/"+sess.ID+"/steering/rush", strings.NewReader(string(body)))
 			response := httptest.NewRecorder()
@@ -221,6 +225,12 @@ func TestRushHTTPSettlesThenStartsExactlyOneOrderedReplacement(t *testing.T) {
 			if calls.Load() != 2 {
 				t.Fatalf("provider calls = %d", calls.Load())
 			}
+			replacement, ok := srv.responseRuns.get(op.ReplacementResponseID)
+			if !ok {
+				t.Fatal("rush response missing")
+			}
+			waitActiveRunSettled(t, replacement)
+			assertActiveTurn(t, store, sess.ID, 5000, started)
 			rows, err := store.GetMessages(context.Background(), sess.ID, 0, 0)
 			if err != nil {
 				t.Fatal(err)

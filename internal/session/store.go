@@ -232,6 +232,8 @@ var (
 
 // ResponseRunAdmission durably accounts for a run before provider work starts.
 type ResponseRunAdmission struct {
+	Timed           bool
+	StartsTurn      bool
 	Turn            *NotificationTurnAdmission
 	LinkedToolClaim *notificationdb.LinkedToolClaim
 	// AgentEvents fences a host wake against collection/stop/new generations
@@ -249,6 +251,7 @@ type ResponseRunAdmission struct {
 }
 
 type ResponseRunLease struct {
+	Active         *ResponseRunActiveCheckpoint
 	ResponseID     string
 	FencingToken   int64
 	LeaseExpiresAt time.Time
@@ -290,6 +293,7 @@ func ResponseRunFenceFromContext(ctx context.Context) (ResponseRunFence, bool) {
 }
 
 type ResponseRunTerminal struct {
+	Active                     *ResponseRunActiveCheckpoint
 	LinkedDeviceID             string
 	LinkedToolHandoffMessageID int64
 	PendingClientCallIDs       []string

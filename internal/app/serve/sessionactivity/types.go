@@ -12,7 +12,26 @@ type WebSessionMetrics struct {
 	LLMTurns          int `json:"llm_turns"`
 }
 
+// ActiveTime combines credited work with at most one uncredited run. A
+// missing ActiveTime means the session has no timing data.
+type ActiveTime struct {
+	TotalMs       int64           `json:"total_ms"`
+	Turns         int64           `json:"turns"`
+	TurnStartedAt *int64          `json:"turn_started_at,omitempty"`
+	TurnBaseMs    int64           `json:"turn_base_ms"`
+	Live          *LiveActiveTime `json:"live,omitempty"`
+}
+
+// LiveActiveTime is a stable sample at a work or interaction boundary.
+type LiveActiveTime struct {
+	ActiveMs   int64 `json:"active_ms"`
+	ActiveAsOf int64 `json:"active_as_of"`
+	Blocked    bool  `json:"blocked"`
+	BeforeTurn bool  `json:"before_turn,omitempty"` // Include in the total, but not in this turn.
+}
+
 type ChildRunProjection struct {
+	Active *ActiveTime `json:"active,omitempty"`
 	WebSessionMetrics
 	Model             string `json:"model,omitempty"`
 	SessionID         string `json:"session_id"`
@@ -29,9 +48,8 @@ type ChildRunProjection struct {
 	Attention   bool                  `json:"attention"`
 	ResponseID  string                `json:"response_id,omitempty"`
 	RunEpoch    int64                 `json:"run_epoch,omitempty"`
-	// Live/Steerable/RunID describe this process's view of a delegated run in
-	// flight. A durable-only projection cannot distinguish "finished" from
-	// "running somewhere this server cannot see".
+	// Live describes local execution, including ordinary replies in the child.
+	// Steerable and ChildRunID describe a delegated run handle, when present.
 	Live             bool   `json:"live,omitempty"`
 	Steerable        bool   `json:"steerable,omitempty"`
 	ChildRunID       string `json:"child_run_id,omitempty"`

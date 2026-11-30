@@ -1,11 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import type { ActivitySnapshot } from '../api/endpoints';
 import { useStore } from '../app/context';
 import {
-  activeExecutionCount,
   activityRows,
   activityUncertain,
+  chatActivityTime,
+  groupActivityRows,
+  nextRelativeEnd,
   tokenTotal,
+  type ActivityRow,
+  type ActivityTime,
 } from '../domain/session-activity';
+import type { Session } from '../domain/types';
 import { Icon } from './Icon';
 import { Overlay } from './Overlay';
 import { ActivityJobDetailView } from './ActivityJobDetailView';
@@ -50,15 +56,31 @@ function LifecycleIcon({ name }: { name: string }) {
   );
 }
 
+function TimeColumn({ time }: { time: ActivityTime }) {
+  return (
+    <>
+      <span class="activity-time" data-tone={time.tone} aria-hidden="true">
+        {time.duration && <span class="activity-duration">{time.duration}</span>}
+        {time.context && <span class="activity-time-context">{time.context}</span>}
+      </span>
+      <span class="visually-hidden">{time.spoken}</span>
+    </>
+  );
+}
+
 /** The conversation whose activity is shown: its agent heads the subagent list. */
-function ActivityRoot({ scope }: { scope: string }) {
-  const store = useStore();
-  const session = store.activeSession.value;
-  const snapshot = store.childSessionStore.activity.value;
-  if (!session || store.draftActive.value || session.id !== scope) return null;
+function ActivityRoot({
+  session,
+  metrics,
+  time,
+}: {
+  session: Session;
+  metrics?: ActivitySnapshot['metrics'];
+  time?: ActivityTime;
+}) {
   const meta = [
     [session.activeProvider, session.activeModel].filter(Boolean).join(':'),
-    snapshot?.session_id === scope ? tokenTotal(snapshot.metrics) : '',
+    tokenTotal(metrics),
   ]
     .filter(Boolean)
     .join(' · ');
@@ -74,148 +96,315 @@ function ActivityRoot({ scope }: { scope: string }) {
         </span>
         {meta && <span class="activity-meta">{meta}</span>}
       </span>
+      {time && (
+        <>
+          <TimeColumn time={time} />
+          <span class="activity-chevron" aria-hidden="true" />
+        </>
+      )}
     </div>
   );
+}
+
+function RowContent({ row }: { row: ActivityRow }) {
+  return (
+    <>
+      <span
+        class="activity-state"
+        data-tone={row.state.tone}
+        data-icon={row.state.icon}
+        role="img"
+        aria-label={row.state.label}
+      >
+        <LifecycleIcon name={row.state.icon} />
+      </span>
+      <span class="activity-copy">
+        <span class="activity-label">
+          {row.agent ? (
+            <>
+              <span class="activity-agent">{row.agent}</span>
+              {row.title && (
+                <>
+                  {' '}
+                  <span class="activity-task">{row.title}</span>
+                </>
+              )}
+            </>
+          ) : (
+            row.title
+          )}
+        </span>
+        {row.subtitle && <span class="activity-meta">{row.subtitle}</span>}
+        <span class="visually-hidden">{row.kind === 'job' ? 'Job run' : 'Agent'}</span>
+      </span>
+      {row.time && <TimeColumn time={row.time} />}
+      <span class="activity-chevron" aria-hidden="true">
+        {(row.runId || row.sessionId) && <Icon name="chevron-right" />}
+      </span>
+    </>
+  );
+}
+
+function SectionTitle({
+  title,
+  rows,
+  nested = false,
+}: {
+  title: string;
+  rows?: ActivityRow[];
+  nested?: boolean;
+}) {
+  const Heading = nested ? 'h4' : 'h3';
+  const active = rows?.filter((row) => row.active).length ?? 0;
+  const done = rows ? rows.length - active : 0;
+  return (
+    <Heading class="activity-section-title">
+      <span>{title}</span>
+      {(active > 0 || done > 0) && (
+        <span class="activity-section-count">
+          <span class="visually-hidden">, </span>
+          {[active && `${active} active`, done && `${done} done`].filter(Boolean).join(' · ')}
+        </span>
+      )}
+    </Heading>
+  );
+}
+
+const earlierLimit = 3;
+
+function visibleRows(rows: ActivityRow[], collapsed: boolean): ActivityRow[] {
+  return collapsed ? rows.slice(0, earlierLimit) : rows;
+}
+
+function ActivityGroup({
+  title,
+  rows,
+  renderRow,
+  onReveal,
+  jobSubgroup,
+  showCount,
+}: {
+  title: string;
+  rows: ActivityRow[];
+  renderRow: (row: ActivityRow) => preact.ComponentChild;
+  onReveal?: (first: ActivityRow) => void;
+  jobSubgroup?: boolean;
+  showCount?: boolean;
+}) {
+  if (!rows.length) return null;
+  const remaining = onReveal ? Math.max(0, rows.length - earlierLimit) : 0;
+  return (
+    <section
+      aria-label={jobSubgroup ? `Jobs, ${title}` : title}
+      class={title === 'Earlier' ? 'activity-earlier' : undefined}
+    >
+      <SectionTitle title={title} rows={showCount ? rows : undefined} nested={jobSubgroup} />
+      <div class="activity-rows">{visibleRows(rows, Boolean(onReveal)).map(renderRow)}</div>
+      {remaining > 0 && (
+        <button
+          type="button"
+          class="activity-more"
+          aria-label={`Show ${remaining} more earlier ${jobSubgroup ? 'jobs' : 'subagents'}`}
+          onClick={() => onReveal?.(rows[earlierLimit])}
+        >
+          Show {remaining} more
+        </button>
+      )}
+    </section>
+  );
+}
+
+function nextEndRefresh(rows: ActivityRow[], now: number): number {
+  let next = Infinity;
+  for (const row of rows) {
+    if (!row.active && row.endedAt !== undefined) {
+      next = Math.min(next, nextRelativeEnd(row.endedAt, now));
+    }
+  }
+  return next;
 }
 
 export function ActivitySheet({ onClose }: { onClose: () => void }) {
   const store = useStore();
   const childStore = store.childSessionStore;
-  const snapshot = childStore.activity.value;
   const scope = childStore.activitySessionId.value;
-  const [selectedRun, setSelectedRun] = useState<{ scope: string; runId: string } | null>(null);
-  const runId = selectedRun?.scope === scope ? selectedRun.runId : '';
-  const runButtons = useRef(new Map<string, HTMLButtonElement>());
-  const restoreRun = useRef('');
+  const snapshot = childStore.activity.value;
+  const scopedSnapshot = snapshot?.session_id === scope ? snapshot : null;
+  const chat = scopedSnapshot?.active;
+  const session = store.activeSession.value;
+  const showRoot = session?.id === scope && !store.draftActive.value;
+  const anchor = chat?.turn_started_at;
+  const turnLabel = chat?.live && !chat.live.before_turn ? 'This turn' : 'Last turn';
+  const [selectedRun, setSelectedRun] = useState<{
+    scope: string;
+    runId: string;
+    key: string;
+  } | null>(null);
+  const run = selectedRun?.scope === scope ? selectedRun : null;
+  const [expanded, setExpanded] = useState<Partial<Record<ActivityRow['kind'], string>>>({});
+  const expansionKey = `${scope}:${anchor}`;
+  const focusRows = useRef(new Map<string, HTMLElement>());
+  const pendingFocus = useRef('');
   useLayoutEffect(() => {
-    if (!runId && restoreRun.current) {
-      runButtons.current.get(restoreRun.current)?.focus();
-      restoreRun.current = '';
+    if (!run && pendingFocus.current) {
+      focusRows.current.get(pendingFocus.current)?.focus();
+      pendingFocus.current = '';
     }
-  }, [runId]);
-  const [now, setNow] = useState(Date.now);
-  const rows = activityRows(snapshot, now);
-  const activeCount = activeExecutionCount(snapshot);
-  const uncertain = activityUncertain(snapshot, childStore.activityStale.value);
+  });
+  // The tick requests a render; polls and visibility changes also sample the
+  // current time, rather than reusing a timestamp from when the sheet opened.
+  const [, setNow] = useState(Date.now);
+  const now = Date.now();
+  const chatTime = showRoot && chat ? chatActivityTime(chat, now) : undefined;
+  const rows = activityRows(scopedSnapshot, now);
+  const agents = groupActivityRows(
+    rows.filter((row) => row.kind === 'agent'),
+    anchor,
+  );
+  const jobs = groupActivityRows(
+    rows.filter((row) => row.kind === 'job'),
+    anchor,
+  );
+  const agentsExpanded = expanded.agent === expansionKey;
+  const jobsExpanded = expanded.job === expansionKey;
+  const displayedAgents = [...agents.turn, ...visibleRows(agents.earlier, !agentsExpanded)];
+  const displayedJobs = [...jobs.turn, ...visibleRows(jobs.earlier, !jobsExpanded)];
+  const activityStale = childStore.activityStale.value;
+  const uncertain = activityUncertain(scopedSnapshot, activityStale);
+  const ticking =
+    !run &&
+    (chatTime?.advancing === true ||
+      displayedAgents.some((row) => row.time?.advancing) ||
+      displayedJobs.some((row) => row.time?.advancing));
+  const refreshAt =
+    run || ticking
+      ? Infinity
+      : Math.min(nextEndRefresh(displayedAgents, now), nextEndRefresh(displayedJobs, now));
   useEffect(() => {
-    if (!activeCount) return;
-    const timer = window.setInterval(() => {
+    if (!ticking && refreshAt === Infinity) return;
+    let cancelTimer: (() => void) | undefined;
+    const tick = () => {
       if (document.visibilityState === 'visible') setNow(Date.now());
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [activeCount]);
+    };
+    const schedule = () => {
+      cancelTimer?.();
+      if (document.visibilityState !== 'visible') return;
+      if (ticking) {
+        const timer = window.setInterval(tick, 1000);
+        cancelTimer = () => window.clearInterval(timer);
+      } else {
+        const timer = window.setTimeout(tick, Math.max(0, refreshAt - Date.now()));
+        cancelTimer = () => window.clearTimeout(timer);
+      }
+    };
+    const onVisibility = () => {
+      tick();
+      schedule();
+    };
+    schedule();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      cancelTimer?.();
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [ticking, refreshAt]);
+  const reveal = (row: ActivityRow) => {
+    pendingFocus.current = row.key;
+    setExpanded((previous) => ({ ...previous, [row.kind]: expansionKey }));
+  };
   const openSession = (id: string) => {
     onClose();
     const session = store.sessions.peek().find((entry) => entry.id === id);
     if (session) void store.selectSession(session);
     else void store.resolveAndSelectSession(id, false, { newChatOnMiss: false });
   };
+  const renderRow = (row: ActivityRow) => {
+    const bind = (element: HTMLElement | null) => {
+      if (element) focusRows.current.set(row.key, element);
+      else focusRows.current.delete(row.key);
+    };
+    return row.runId || row.sessionId ? (
+      <button
+        type="button"
+        class="activity-row"
+        key={row.key}
+        ref={bind}
+        onClick={() =>
+          row.runId
+            ? setSelectedRun({ scope, runId: row.runId, key: row.key })
+            : openSession(row.sessionId!)
+        }
+      >
+        <RowContent row={row} />
+      </button>
+    ) : (
+      <div class="activity-row" key={row.key} ref={bind} tabIndex={-1}>
+        <RowContent row={row} />
+      </div>
+    );
+  };
   return (
     <Overlay title="Activity" className="activity-panel" onClose={onClose} focusContent={false}>
-      {runId ? (
+      {run ? (
         <ActivityJobDetailView
-          key={`${scope}:${runId}`}
+          key={`${scope}:${run.runId}`}
           scope={scope}
-          runId={runId}
+          runId={run.runId}
           onBack={() => {
-            restoreRun.current = runId;
+            pendingFocus.current = run.key;
             setSelectedRun(null);
           }}
           openSession={openSession}
         />
       ) : (
         <>
-          <ActivityRoot scope={scope} />
+          {showRoot && (
+            <ActivityRoot session={session} metrics={scopedSnapshot?.metrics} time={chatTime} />
+          )}
           <div class="activity-list">
-            {(['agent', 'job'] as const).map((kind) => {
-              const group = rows.filter((row) => row.kind === kind);
-              if (!group.length) return null;
-              const title = kind === 'agent' ? 'Subagents' : 'Jobs';
-              const active = group.filter((row) => row.active).length;
-              return (
-                <section key={kind} aria-label={title}>
-                  <h3 class="activity-section-title">
-                    <span>{title}</span>
-                    {!uncertain && (
-                      <span class="activity-section-count">
-                        <span class="visually-hidden">, </span>
-                        {[
-                          active && `${active} active`,
-                          active < group.length && `${group.length - active} done`,
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')}
-                      </span>
-                    )}
-                  </h3>
-                  {group.map((row) => {
-                    const content = (
-                      <>
-                        <span
-                          class="activity-state"
-                          data-tone={row.state.tone}
-                          data-icon={row.state.icon}
-                          role="img"
-                          aria-label={row.state.label}
-                        >
-                          <LifecycleIcon name={row.state.icon} />
-                        </span>
-                        <span class="activity-copy">
-                          <span class="activity-label">
-                            {row.agent ? (
-                              <>
-                                <span class="activity-agent">{row.agent}</span>
-                                {row.title && (
-                                  <>
-                                    {' '}
-                                    <span class="activity-task">{row.title}</span>
-                                  </>
-                                )}
-                              </>
-                            ) : (
-                              row.title
-                            )}
-                          </span>
-                          {row.subtitle && <span class="activity-meta">{row.subtitle}</span>}
-                          <span class="visually-hidden">
-                            {row.kind === 'job' ? 'Job run' : 'Agent'}
-                          </span>
-                        </span>
-                        {(row.runId || row.sessionId) && (
-                          <span class="activity-chevron">
-                            <Icon name="chevron-right" />
-                          </span>
-                        )}
-                      </>
-                    );
-                    return row.runId || row.sessionId ? (
-                      <button
-                        type="button"
-                        class="activity-row"
-                        key={row.key}
-                        ref={(button) => {
-                          if (row.runId) {
-                            if (button) runButtons.current.set(row.runId, button);
-                            else runButtons.current.delete(row.runId);
-                          }
-                        }}
-                        onClick={() =>
-                          row.runId
-                            ? setSelectedRun({ scope, runId: row.runId })
-                            : openSession(row.sessionId!)
-                        }
-                      >
-                        {content}
-                      </button>
-                    ) : (
-                      <div class="activity-row" key={row.key}>
-                        {content}
-                      </div>
-                    );
-                  })}
+            <ActivityGroup
+              title={anchor === undefined ? 'Subagents' : turnLabel}
+              rows={agents.turn}
+              renderRow={renderRow}
+              showCount={!uncertain}
+            />
+            <ActivityGroup
+              title="Earlier"
+              rows={agents.earlier}
+              renderRow={renderRow}
+              showCount={!uncertain}
+              onReveal={agentsExpanded ? undefined : reveal}
+            />
+            {anchor === undefined ? (
+              <ActivityGroup
+                title="Jobs"
+                rows={jobs.turn}
+                renderRow={renderRow}
+                showCount={!uncertain}
+              />
+            ) : (
+              (jobs.turn.length > 0 || jobs.earlier.length > 0) && (
+                <section aria-label="Jobs">
+                  <SectionTitle
+                    title="Jobs"
+                    rows={uncertain ? undefined : [...jobs.turn, ...jobs.earlier]}
+                  />
+                  <ActivityGroup
+                    title={turnLabel}
+                    rows={jobs.turn}
+                    renderRow={renderRow}
+                    jobSubgroup
+                  />
+                  <ActivityGroup
+                    title="Earlier"
+                    rows={jobs.earlier}
+                    renderRow={renderRow}
+                    jobSubgroup
+                    onReveal={jobsExpanded ? undefined : reveal}
+                  />
                 </section>
-              );
-            })}
+              )
+            )}
           </div>
           {!rows.length && (
             <p class="activity-notice">
@@ -224,21 +413,21 @@ export function ActivitySheet({ onClose }: { onClose: () => void }) {
                 : 'No related activity in this snapshot.'}
             </p>
           )}
-          {childStore.activityStale.value && (
+          {activityStale && (
             <p class="activity-notice" role="status">
-              Activity could not be refreshed. Showing the last snapshot.
+              Activity could not be refreshed.{scopedSnapshot && ' Showing the last snapshot.'}
             </p>
           )}
-          {snapshot?.agents_availability === 'unavailable' && (
+          {scopedSnapshot?.agents_availability === 'unavailable' && (
             <p class="activity-notice">Agent activity is unavailable.</p>
           )}
-          {snapshot?.jobs_availability === 'unavailable' &&
-            Boolean(snapshot.jobs?.length || snapshot.jobs_partial) && (
+          {scopedSnapshot?.jobs_availability === 'unavailable' &&
+            Boolean(scopedSnapshot.jobs?.length || scopedSnapshot.jobs_partial) && (
               <p class="activity-notice">
                 Job activity is unavailable. Agent activity is still shown.
               </p>
             )}
-          {(snapshot?.agents_partial || snapshot?.jobs_partial) && (
+          {(scopedSnapshot?.agents_partial || scopedSnapshot?.jobs_partial) && (
             <p class="activity-notice">
               This is a bounded snapshot; some related activity may not be included.
             </p>

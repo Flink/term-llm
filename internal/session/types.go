@@ -58,6 +58,13 @@ const (
 
 // Session represents a chat session stored in the database.
 type Session struct {
+	TurnActiveFence       int64  `json:"-"` // Admission fence for the turn anchor; zero if unknown.
+	RunningTimedFence     int64  `json:"-"` // Live timing identity in the same snapshot as the counters; zero if none.
+	ActiveMs              int64  `json:"active_ms,omitempty"`
+	ActiveTurns           int64  `json:"active_turns,omitempty"`
+	TurnStartedAt         *int64 `json:"turn_started_at,omitempty"` // Unix milliseconds
+	TurnActiveBaseMs      int64  `json:"turn_active_base_ms,omitempty"`
+	HasActiveTime         bool   `json:"has_active_time,omitempty"`
 	BranchParentSessionID string `json:"branch_parent_session_id,omitempty"`
 	BranchParentNumber    int64  `json:"branch_parent_number,omitempty"`
 	CreatedBy             string `json:"created_by_id,omitempty"`
@@ -151,6 +158,13 @@ type Message struct {
 
 // SessionSummary is a lightweight view of a session for listing.
 type SessionSummary struct {
+	TurnActiveFence          int64              `json:"-"` // Admission fence for the turn anchor; zero if unknown.
+	RunningTimedFence        int64              `json:"-"` // Live timing identity in the same snapshot as the counters; zero if none.
+	ActiveMs                 int64              `json:"active_ms,omitempty"`
+	ActiveTurns              int64              `json:"active_turns,omitempty"`
+	TurnStartedAt            *int64             `json:"turn_started_at,omitempty"` // Unix milliseconds
+	TurnActiveBaseMs         int64              `json:"turn_active_base_ms,omitempty"`
+	HasActiveTime            bool               `json:"has_active_time,omitempty"`
 	BranchParentSessionID    string             `json:"branch_parent_session_id,omitempty"`
 	BranchParentNumber       int64              `json:"branch_parent_number,omitempty"`
 	CreatedBy                string             `json:"created_by_id,omitempty"`

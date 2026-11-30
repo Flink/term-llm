@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/term-llm/term-llm/internal/session/activetimedb"
 )
 
 const (
@@ -79,50 +81,11 @@ func (s *SQLiteStore) StoreInstanceID(ctx context.Context) (string, error) {
 	return value, nil
 }
 
-func nextFencingToken(ctx context.Context, tx *sql.Tx) (int64, error) {
-	if _, err := tx.ExecContext(ctx, `INSERT INTO metadata(key, value) VALUES ('serve_response_fencing_token', '0')
-		ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)`); err != nil {
-		return 0, err
-	}
-	var token int64
-	if err := tx.QueryRowContext(ctx, `SELECT CAST(value AS INTEGER) FROM metadata WHERE key = 'serve_response_fencing_token'`).Scan(&token); err != nil {
-		return 0, err
-	}
-	// The first insert starts at zero; allocate one rather than exposing zero as a token.
-	if token == 0 {
-		token = 1
-		if _, err := tx.ExecContext(ctx, `UPDATE metadata SET value = '1' WHERE key = 'serve_response_fencing_token'`); err != nil {
-			return 0, err
-		}
-	}
-	return token, nil
-}
-
-// foreignTurnOwnerTx reports a live running lease on the session held by an
-// owner other than ownerID. The grace term matches RenewResponseRunLease, so an
-// abandoned lease stops blocking exactly when a sweeper would orphan it.
-func foreignTurnOwnerTx(ctx context.Context, q interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}, sessionID, ownerID string) (string, error) {
-	var owner string
-	err := q.QueryRowContext(ctx, `SELECT owner_instance_id FROM serve_response_lifecycle
-		WHERE session_id = ? AND state = 'running' AND owner_instance_id <> ?
-		  AND lease_expires_at + ? > CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)
-		LIMIT 1`, sessionID, ownerID, responseRunOrphanGrace.Milliseconds()).Scan(&owner)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("read session turn owner: %w", err)
-	}
-	return owner, nil
-}
-
 func (s *SQLiteStore) ForeignTurnOwner(ctx context.Context, sessionID, ownerID string) (string, error) {
 	if strings.TrimSpace(sessionID) == "" {
 		return "", nil
 	}
-	return foreignTurnOwnerTx(ctx, s.queryDB(), sessionID, ownerID)
+	return activetimedb.ForeignOwner(ctx, s.queryDB(), sessionID, ownerID, responseRunOrphanGrace)
 }
 
 func (s *SQLiteStore) AdmitResponseRun(ctx context.Context, admission ResponseRunAdmission) (ResponseRunLease, error) {
@@ -143,13 +106,13 @@ func (s *SQLiteStore) AdmitResponseRun(ctx context.Context, admission ResponseRu
 		return ResponseRunLease{}, fmt.Errorf("begin response run admission: %w", err)
 	}
 	defer tx.Rollback()
-	token, err := nextFencingToken(ctx, tx)
+	token, err := activetimedb.NextFence(ctx, tx)
 	if err != nil {
 		return ResponseRunLease{}, fmt.Errorf("allocate response run fence: %w", err)
 	}
 	// The fencing token allocation above took the write lock, so competing
 	// admissions are serialized behind this ownership check.
-	owner, err := foreignTurnOwnerTx(ctx, tx, admission.SessionID, admission.OwnerInstanceID)
+	owner, err := activetimedb.ForeignOwner(ctx, tx, admission.SessionID, admission.OwnerInstanceID, responseRunOrphanGrace)
 	if err != nil {
 		return ResponseRunLease{}, err
 	}
@@ -159,14 +122,17 @@ func (s *SQLiteStore) AdmitResponseRun(ctx context.Context, admission ResponseRu
 	if err := validateAgentWakeAdmissionTx(ctx, tx, admission); err != nil {
 		return ResponseRunLease{}, err
 	}
-	leaseExpiresAt := now.Add(leaseDuration)
+	var activeMs any
+	if admission.Timed {
+		activeMs = int64(0)
+	}
 	result, err := tx.ExecContext(ctx, `INSERT INTO serve_response_lifecycle(
 		response_id, session_id, run_epoch, state, owner_instance_id, fencing_token,
-		lease_expires_at, started_rev, started_at, updated_at)
+		lease_expires_at, started_rev, started_at, updated_at, active_ms)
 		VALUES (?, ?, ?, 'running', ?, ?, CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) + ?, ?, ?,
-		CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER))`, admission.ResponseID, admission.SessionID,
+		CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER), ?)`, admission.ResponseID, admission.SessionID,
 		admission.RunEpoch, admission.OwnerInstanceID, token, leaseDuration.Milliseconds(),
-		admission.StartedRev, unixMilli(startedAt))
+		admission.StartedRev, unixMilli(startedAt), activeMs)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "foreign key constraint") {
 			return ResponseRunLease{}, ErrNotFound
@@ -176,6 +142,11 @@ func (s *SQLiteStore) AdmitResponseRun(ctx context.Context, admission ResponseRu
 	if affected, _ := result.RowsAffected(); affected != 1 {
 		return ResponseRunLease{}, errors.New("session: response run was not admitted")
 	}
+	if admission.Timed && admission.StartsTurn {
+		if err := activetimedb.StartTurn(ctx, tx, admission.SessionID, startedAt, token); err != nil {
+			return ResponseRunLease{}, err
+		}
+	}
 	if err := admitNotificationTurnTx(ctx, tx, admission); err != nil {
 		return ResponseRunLease{}, fmt.Errorf("admit notification turn: %w", err)
 	}
@@ -183,7 +154,7 @@ func (s *SQLiteStore) AdmitResponseRun(ctx context.Context, admission ResponseRu
 	if err := tx.QueryRowContext(ctx, `SELECT lease_expires_at FROM serve_response_lifecycle WHERE response_id = ?`, admission.ResponseID).Scan(&leaseExpiresMillis); err != nil {
 		return ResponseRunLease{}, fmt.Errorf("read response run lease: %w", err)
 	}
-	leaseExpiresAt = time.UnixMilli(leaseExpiresMillis).UTC()
+	leaseExpiresAt := time.UnixMilli(leaseExpiresMillis).UTC()
 	if _, err := tx.ExecContext(ctx, `INSERT INTO session_change_log(kind, session_id, transcript_rev)
 		VALUES (?, ?, ?)`, StoreChangeSessionLifecycleChanged, admission.SessionID, admission.StartedRev); err != nil {
 		return ResponseRunLease{}, fmt.Errorf("publish response run admission: %w", err)
@@ -194,56 +165,12 @@ func (s *SQLiteStore) AdmitResponseRun(ctx context.Context, admission ResponseRu
 	return ResponseRunLease{ResponseID: admission.ResponseID, FencingToken: token, LeaseExpiresAt: leaseExpiresAt}, nil
 }
 
-func (s *SQLiteStore) RenewResponseRunLease(ctx context.Context, responseID, ownerInstanceID string, fencingToken int64) (ResponseRunLease, error) {
-	result, err := s.db.ExecContext(ctx, `UPDATE serve_response_lifecycle
-		SET lease_expires_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER) + ?,
-		    updated_at = CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)
-		WHERE response_id = ? AND state = 'running' AND owner_instance_id = ? AND fencing_token = ?
-		  AND lease_expires_at + ? > CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)`,
-		defaultResponseRunLease.Milliseconds(), responseID, ownerInstanceID, fencingToken, responseRunOrphanGrace.Milliseconds())
-	if err != nil {
-		return ResponseRunLease{}, fmt.Errorf("renew response run lease: %w", err)
-	}
-	if affected, _ := result.RowsAffected(); affected != 1 {
-		return ResponseRunLease{}, ErrResponseRunLeaseLost
-	}
-	var expiresMillis int64
-	if err := s.db.QueryRowContext(ctx, `SELECT lease_expires_at FROM serve_response_lifecycle
-		WHERE response_id = ? AND owner_instance_id = ? AND fencing_token = ?`, responseID, ownerInstanceID, fencingToken).Scan(&expiresMillis); err != nil {
-		return ResponseRunLease{}, fmt.Errorf("read renewed response run lease: %w", err)
-	}
-	return ResponseRunLease{ResponseID: responseID, FencingToken: fencingToken, LeaseExpiresAt: time.UnixMilli(expiresMillis).UTC()}, nil
+func (s *SQLiteStore) ValidateResponseRunLease(ctx context.Context, responseID, owner string, fence int64) error {
+	return responseLeaseError("validate response run lease", activetimedb.Validate(ctx, s.queryDB(), responseID, owner, fence))
 }
 
-func (s *SQLiteStore) ValidateResponseRunLease(ctx context.Context, responseID, ownerInstanceID string, fencingToken int64) error {
-	var valid int
-	err := s.queryDB().QueryRowContext(ctx, `SELECT 1 FROM serve_response_lifecycle
-		WHERE response_id = ? AND state = 'running' AND owner_instance_id = ? AND fencing_token = ?
-		  AND lease_expires_at > CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)`,
-		responseID, ownerInstanceID, fencingToken).Scan(&valid)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrResponseRunLeaseLost
-	}
-	if err != nil {
-		return fmt.Errorf("validate response run lease: %w", err)
-	}
-	return nil
-}
-
-func (s *SQLiteStore) CheckpointResponseRun(ctx context.Context, checkpoint ResponseRunCheckpoint) error {
-	result, err := s.db.ExecContext(ctx, `UPDATE serve_response_lifecycle
-		SET final_rev = MAX(final_rev, ?), durable_output_count = MAX(durable_output_count, ?), updated_at = ?
-		WHERE response_id = ? AND state = 'running' AND owner_instance_id = ? AND fencing_token = ?
-		  AND lease_expires_at > CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)`,
-		checkpoint.FinalRev, checkpoint.DurableOutputCount, time.Now().UTC().UnixMilli(), checkpoint.ResponseID,
-		checkpoint.OwnerInstanceID, checkpoint.FencingToken)
-	if err != nil {
-		return fmt.Errorf("checkpoint response run: %w", err)
-	}
-	if affected, _ := result.RowsAffected(); affected != 1 {
-		return ErrResponseRunLeaseLost
-	}
-	return nil
+func (s *SQLiteStore) CheckpointResponseRun(ctx context.Context, c ResponseRunCheckpoint) error {
+	return responseLeaseError("checkpoint response run", activetimedb.CheckpointOutput(ctx, s.db, c.ResponseID, c.OwnerInstanceID, c.FencingToken, c.FinalRev, c.DurableOutputCount))
 }
 
 func normalizeInteractionKinds(values []string, count int) ([]string, string) {
@@ -416,28 +343,11 @@ func (s *SQLiteStore) RecoverExpiredResponseRuns(ctx context.Context, limit int)
 	if limit <= 0 || limit > 1000 {
 		limit = 100
 	}
-	var databaseNow int64
-	if err := s.queryDB().QueryRowContext(ctx, `SELECT CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)`).Scan(&databaseNow); err != nil {
-		return nil, fmt.Errorf("read database time for orphan recovery: %w", err)
-	}
-	cutoff := databaseNow - responseRunOrphanGrace.Milliseconds()
-	rows, err := s.queryDB().QueryContext(ctx, `SELECT response_id FROM serve_response_lifecycle
-		WHERE state = 'running' AND lease_expires_at < ? ORDER BY lease_expires_at LIMIT ?`, cutoff, limit)
+	ids, databaseNow, err := activetimedb.Expired(ctx, s.queryDB(), responseRunOrphanGrace, limit)
 	if err != nil {
-		return nil, fmt.Errorf("list expired response runs: %w", err)
-	}
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Close(); err != nil {
 		return nil, err
 	}
+	cutoff := databaseNow - responseRunOrphanGrace.Milliseconds()
 	storeID, err := s.StoreInstanceID(ctx)
 	if err != nil {
 		return nil, err
@@ -448,31 +358,18 @@ func (s *SQLiteStore) RecoverExpiredResponseRuns(ctx context.Context, limit int)
 		if err != nil {
 			return nil, err
 		}
-		var sessionID string
-		var runEpoch, startedRev, finalRev int64
-		var outputCount int
-		err = tx.QueryRowContext(ctx, `SELECT session_id, run_epoch, started_rev, final_rev, durable_output_count
-			FROM serve_response_lifecycle WHERE response_id = ? AND state = 'running' AND lease_expires_at < ?`, id, cutoff).
-			Scan(&sessionID, &runEpoch, &startedRev, &finalRev, &outputCount)
-		if errors.Is(err, sql.ErrNoRows) {
-			tx.Rollback()
-			continue
-		}
-		if err != nil {
-			tx.Rollback()
-			return nil, err
-		}
 		now := time.Now().UTC()
-		updated, err := tx.ExecContext(ctx, `UPDATE serve_response_lifecycle SET state = 'orphaned', ended_at = ?,
-			updated_at = ?, interaction_required_count = 0, interaction_required_kinds = '', interaction_required_since = NULL
-			WHERE response_id = ? AND state = 'running' AND lease_expires_at < ?`, unixMilli(now), unixMilli(now), id, cutoff)
+		sessionID, runEpoch, startedRev, finalRev, fence, activeMs, err := activetimedb.ClaimExpired(ctx, tx, id, cutoff, now.UnixMilli())
 		if err != nil {
 			tx.Rollback()
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
 			return nil, err
 		}
-		if affected, _ := updated.RowsAffected(); affected != 1 {
+		if err := activetimedb.Credit(ctx, tx, sessionID, fence, activeMs); err != nil {
 			tx.Rollback()
-			continue
+			return nil, err
 		}
 		if err := insertLifecycleChange(ctx, tx, sessionID, finalRev); err != nil {
 			tx.Rollback()
@@ -483,18 +380,7 @@ func (s *SQLiteStore) RecoverExpiredResponseRuns(ctx context.Context, limit int)
 			tx.Rollback()
 			return nil, err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO session_attention(session_id, latest_attention_seq, response_id,
-			run_epoch, outcome, started_rev, final_rev, terminal_at, updated_at)
-			VALUES (?, ?, ?, ?, 'orphaned', ?, ?, ?, ?)
-			ON CONFLICT(session_id) DO UPDATE SET latest_attention_seq=excluded.latest_attention_seq,
-			response_id=excluded.response_id, run_epoch=excluded.run_epoch, outcome='orphaned',
-			started_rev=excluded.started_rev, final_rev=excluded.final_rev, terminal_at=excluded.terminal_at,
-			updated_at=excluded.updated_at WHERE excluded.latest_attention_seq > session_attention.latest_attention_seq`,
-			sessionID, seq, id, runEpoch, startedRev, finalRev, unixMilli(now), unixMilli(now)); err != nil {
-			tx.Rollback()
-			return nil, err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE serve_response_lifecycle SET attention_seq = ? WHERE response_id = ?`, seq, id); err != nil {
+		if err := activetimedb.MarkOrphanAttention(ctx, tx, sessionID, id, seq, runEpoch, startedRev, finalRev, unixMilli(now)); err != nil {
 			tx.Rollback()
 			return nil, err
 		}
@@ -510,13 +396,7 @@ func (s *SQLiteStore) RecoverExpiredResponseRuns(ctx context.Context, limit int)
 		attention.Changed = true
 		result = append(result, attention)
 	}
-	retentionCutoff := databaseNow - (30 * 24 * time.Hour).Milliseconds()
-	_, _ = s.db.ExecContext(ctx, `DELETE FROM serve_response_lifecycle WHERE response_id IN (
-		SELECT l.response_id FROM serve_response_lifecycle l
-		LEFT JOIN session_attention a ON a.session_id = l.session_id
-		WHERE l.state <> 'running' AND l.ended_at < ?
-		  AND (l.attention_seq = 0 OR a.seen_through_seq >= l.attention_seq)
-		LIMIT 1000)`, retentionCutoff)
+	activetimedb.Prune(ctx, s.db, databaseNow)
 	return result, nil
 }
 

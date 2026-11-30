@@ -181,6 +181,12 @@
   color: var(--header-action-text);
 }
 
+/* The trigger is eager; sheet CSS is only loaded when opened. */
+.activity-trigger[data-state='idle'],
+.activity-trigger[data-state='unknown'] {
+  color: var(--text-muted);
+}
+
 .header-action[hidden] {
   display: none;
 }

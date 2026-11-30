@@ -293,10 +293,7 @@ func (s *serveServer) reconcileAgentWakes(ctx context.Context) {
 	if s == nil || !s.cfg.ui {
 		return
 	}
-	s.agentWakeMu.Lock()
-	restoring := s.restoringWebRuns
-	s.agentWakeMu.Unlock()
-	if restoring {
+	if s.webRunsRestoring() {
 		return
 	}
 	store := session.AsAgentRunDeliveryStore(s.store)
