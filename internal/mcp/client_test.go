@@ -186,13 +186,9 @@ func TestCreateStdioTransport_EnvOverridesParent(t *testing.T) {
 // TestClientStart_StatelessServerSubscriptionsListen covers both halves of the
 // SEP-2575 listen handshake against a stateless server.
 //
-// The SDK only issues subscriptions/listen when the server advertises the
-// matching list-changed capability, so the advertised flag decides whether the
-// call is made at all. Either way Start must succeed: when the capability is
-// absent the call is skipped, and when it is present but the server rejects the
-// call the connection must survive it (the SDK wraps a discover/listen failure
-// with jsonrpc2.ErrRejected precisely so the rejection does not break the
-// connection for subsequent RPCs).
+// The SDK starts subscriptions/listen in the background only when the server
+// advertises the matching capability. A server's rejection of that stream must
+// not stop Start or prevent a later RPC on the same connection.
 func TestClientStart_StatelessServerSubscriptionsListen(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -213,7 +209,7 @@ func TestClientStart_StatelessServerSubscriptionsListen(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var listenSeen atomic.Bool
+			listenSeen := make(chan struct{}, 1)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				var request struct {
 					ID     any    `json:"id"`
@@ -240,12 +236,15 @@ func TestClientStart_StatelessServerSubscriptionsListen(t *testing.T) {
 						},
 					})
 				case "subscriptions/listen":
-					listenSeen.Store(true)
 					w.WriteHeader(http.StatusNotFound)
 					_ = json.NewEncoder(w).Encode(map[string]any{
 						"jsonrpc": "2.0", "id": request.ID,
 						"error": map[string]any{"code": -32601, "message": "Method not found"},
 					})
+					select {
+					case listenSeen <- struct{}{}:
+					default:
+					}
 				case "tools/list":
 					_ = json.NewEncoder(w).Encode(map[string]any{
 						"jsonrpc": "2.0", "id": request.ID,
@@ -271,8 +270,21 @@ func TestClientStart_StatelessServerSubscriptionsListen(t *testing.T) {
 				t.Fatalf("Start with listChanged=%v: %v", tt.listChanged, err)
 			}
 			defer client.Stop()
-			if got := listenSeen.Load(); got != tt.wantListen {
-				t.Fatalf("subscriptions/listen attempted = %v, want %v", got, tt.wantListen)
+			if tt.wantListen {
+				select {
+				case <-listenSeen:
+				case <-ctx.Done():
+					t.Fatal("subscriptions/listen was not attempted")
+				}
+				if _, err := client.session.ListTools(ctx, &sdkmcp.ListToolsParams{}); err != nil {
+					t.Fatalf("list tools after subscriptions/listen rejection: %v", err)
+				}
+			} else {
+				select {
+				case <-listenSeen:
+					t.Fatal("subscriptions/listen attempted without the capability")
+				default:
+				}
 			}
 			if snapshot := client.ToolSnapshot(); snapshot == nil || len(snapshot.Tools) != 0 {
 				t.Fatalf("tool snapshot = %+v, want an empty published snapshot", snapshot)

@@ -27,7 +27,7 @@ require (
 	github.com/alecthomas/chroma/v2 v2.27.0
 	github.com/bmatcuk/doublestar/v4 v4.10.7
 	github.com/charmbracelet/ultraviolet v0.0.0-20261008173134-6b8d4baf91b4
-	github.com/charmbracelet/x/ansi v0.11.10
+	github.com/charmbracelet/x/ansi v0.12.0
 	github.com/creack/pty v1.1.24
 	github.com/dustin/go-humanize v1.1.0
 	github.com/fxamacker/cbor/v2 v2.10.0
@@ -38,8 +38,8 @@ require (
 	// First version fixed for GO-2026-6278; no fixed tag is available yet.
 	github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4
 	github.com/mattn/go-runewidth v0.0.31
-	// The 1.8 line carries the SEP-2575 discover/listen work this client depends on.
-	github.com/modelcontextprotocol/go-sdk v1.8.0
+	// Requires SEP-2575 discover/listen support.
+	github.com/modelcontextprotocol/go-sdk v1.9.0
 	github.com/muesli/cancelreader v0.2.2
 	github.com/muesli/reflow v0.3.0
 	github.com/pion/turn/v5 v5.1.3

@@ -5,13 +5,13 @@ import {
   type DocumentMediaKind,
 } from './published-media';
 import DOMPurify from 'dompurify';
-import { marked, Marked, Renderer } from 'marked';
+import { Marked, Renderer } from 'marked';
 import { findStableMarkdownBoundary, isInCodeBlockFast } from './markdown-streaming';
 
 import { escapeHTML, externalLink, markdownHooks, scrollableTable } from './markdown-hooks';
 import { audioMediaHTML } from './audio-media';
 
-marked.use({ gfm: true, breaks: true, ...markdownHooks });
+const chatMarkdown = new Marked({ gfm: true, breaks: true, ...markdownHooks });
 
 // User prompts are Markdown, not HTML documents. Keep pasted tags visible and
 // turn images into explicit links so displaying history never fetches user media.
@@ -219,7 +219,7 @@ export function renderMarkdown(
           renderer: mediaRenderer(resolveMedia, mediaSlots, variant === 'streaming'),
         }
       : { async: false as const };
-  let rendered = (variant === 'user' ? userMarkdown : marked).parse(math.source, options) as string;
+  let rendered = (variant === 'user' ? userMarkdown : chatMarkdown).parse(math.source, options);
   rendered = rendered.replace(/TERM_LLM_MATH_(\d+)_TOKEN/g, (_match, index: string) =>
     escapeHTML(math.values[Number(index)] || ''),
   );
