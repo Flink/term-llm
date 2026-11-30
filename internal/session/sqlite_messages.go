@@ -754,6 +754,15 @@ func prepareReplacementMessageParts(messages []Message, stripImageBase64 bool) (
 // history, and updates compaction_seq so that resume loads only post-compaction
 // messages. Old messages remain in the database for scrollback/history.
 func (s *SQLiteStore) CompactMessages(ctx context.Context, sessionID string, messages []Message) error {
+	return s.CompactMessagesWithCacheRoutingID(ctx, sessionID, messages, "")
+}
+
+// CompactMessagesWithCacheRoutingID persists the new active context and its
+// routing ID, invalidating provider checkpoints tied to the previous context.
+func (s *SQLiteStore) CompactMessagesWithCacheRoutingID(ctx context.Context, sessionID string, messages []Message, routingID string) error {
+	if routingID == "" {
+		routingID = NewID()
+	}
 	return retryOnBusy(ctx, 5, func() error {
 		tx, err := s.db.BeginTx(ctx, nil)
 		if err != nil {
@@ -800,19 +809,22 @@ func (s *SQLiteStore) CompactMessages(ctx context.Context, sessionID string, mes
 			}
 		}
 
-		// Update compaction boundary/count and timestamp. Older read-only schemas
-		// cannot reach this write path because migrations run before opening.
-		now := time.Now()
+		// The active context boundary and its cache routing ID must become visible together.
+		set := []string{"compaction_seq = ?", "updated_at = ?"}
+		args := []any{startSeq, time.Now()}
 		if s.hasCompactionCount {
-			if _, err := tx.ExecContext(ctx,
-				"UPDATE sessions SET compaction_seq = ?, compaction_count = COALESCE(compaction_count, 0) + 1, updated_at = ? WHERE id = ?",
-				startSeq, now, sessionID); err != nil {
-				return fmt.Errorf("update compaction metrics: %w", err)
-			}
-		} else if _, err := tx.ExecContext(ctx,
-			"UPDATE sessions SET compaction_seq = ?, updated_at = ? WHERE id = ?",
-			startSeq, now, sessionID); err != nil {
-			return fmt.Errorf("update compaction_seq: %w", err)
+			set = append(set, "compaction_count = COALESCE(compaction_count, 0) + 1")
+		}
+		if s.hasCacheRoutingID {
+			set = append(set, "cache_routing_id = ?")
+			args = append(args, routingID)
+		}
+		query := "UPDATE sessions SET " + strings.Join(set, ", ") + " WHERE id = ?"
+		if _, err := tx.ExecContext(ctx, query, append(args, sessionID)...); err != nil {
+			return fmt.Errorf("update compaction metadata: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM session_provider_state WHERE session_id = ?`, sessionID); err != nil {
+			return fmt.Errorf("reset provider state for compaction: %w", err)
 		}
 		rev, err := s.bumpTranscriptRev(ctx, tx, sessionID)
 		if err != nil {
@@ -987,9 +999,9 @@ func (s *SQLiteStore) recomputeTranscriptMetadata(ctx context.Context, q sqliteQ
 	set := []string{
 		"updated_at = ?",
 		"summary = ?",
-		"last_total_tokens = 0",
-		"last_context_window = 0",
-		"last_message_count = 0",
+	}
+	for _, column := range s.contextEstimateColumns() {
+		set = append(set, column+" = 0")
 	}
 	args := []any{time.Now(), summary}
 	// user_turns is an increment-only activity metric. Undo/redo changes the

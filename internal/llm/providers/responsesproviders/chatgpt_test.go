@@ -68,7 +68,7 @@ func TestNewChatGPTResponsesClientUsesTermLLMIdentity(t *testing.T) {
 	}
 }
 
-func TestChatGPTStream_OmitsPromptCacheKeyButKeepsSessionHeader(t *testing.T) {
+func TestChatGPTStream_RoutesInheritedKeyOnlyInSessionHeader(t *testing.T) {
 	origClient := chatGPTHTTPClient
 	defer func() { chatGPTHTTPClient = origClient }()
 
@@ -99,8 +99,9 @@ func TestChatGPTStream_OmitsPromptCacheKeyButKeepsSessionHeader(t *testing.T) {
 	}, "gpt-5.6-sol-medium")
 
 	stream, err := provider.Stream(context.Background(), Request{
-		SessionID: "chatgpt-session-123",
-		Messages:  []Message{UserText("hello")},
+		SessionID:      "chatgpt-session-123",
+		CacheRoutingID: "chatgpt-parent-session",
+		Messages:       []Message{UserText("hello")},
 	})
 	if err != nil {
 		t.Fatalf("stream creation failed: %v", err)
@@ -108,8 +109,8 @@ func TestChatGPTStream_OmitsPromptCacheKeyButKeepsSessionHeader(t *testing.T) {
 	defer stream.Close()
 	drainStreamToDone(t, stream)
 
-	if sessionID != "chatgpt-session-123" {
-		t.Fatalf("session_id header = %q, want %q", sessionID, "chatgpt-session-123")
+	if sessionID != "chatgpt-parent-session" {
+		t.Fatalf("session_id header = %q, want %q", sessionID, "chatgpt-parent-session")
 	}
 	var payload map[string]any
 	if err := json.Unmarshal(body, &payload); err != nil {

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"sync"
 
+	"github.com/term-llm/term-llm/internal/session/branchtree"
 	"github.com/term-llm/term-llm/internal/session/notificationdb"
 	_ "github.com/term-llm/term-llm/internal/sqlitedriver"
 )
@@ -24,6 +25,7 @@ type SQLiteStore struct {
 	hasPinned                bool // true if sessions table has pinned column
 	hasPushClientKind        bool // true if push_subscriptions has client_kind
 	hasModelPolicy           bool
+	hasCacheRoutingID        bool
 	hasPinOrder              bool // true if sessions table has pin_order column
 	hasTitleSkippedAt        bool // true if sessions table has title_skipped_at column
 	hasLastUserMessageAt     bool // true if sessions table has last_user_message_at column
@@ -113,7 +115,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     share TEXT,
     compaction_seq INTEGER DEFAULT -1,
     compaction_count INTEGER DEFAULT 0,
-    transcript_rev INTEGER NOT NULL DEFAULT 0
+    transcript_rev INTEGER NOT NULL DEFAULT 0,
+    cache_routing_id TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS messages (
@@ -202,19 +205,7 @@ CREATE TABLE IF NOT EXISTS session_redo (
     PRIMARY KEY (session_id, stack_pos)
 );
 
-CREATE TABLE IF NOT EXISTS session_branches (
-    child_session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
-    parent_session_id TEXT NOT NULL,
-    fork_after_message_id INTEGER,
-    fork_after_sequence INTEGER NOT NULL,
-    idempotency_key TEXT NOT NULL DEFAULT '',
-    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_session_branches_idempotency
-    ON session_branches(parent_session_id, idempotency_key)
-    WHERE idempotency_key <> '';
-CREATE INDEX IF NOT EXISTS idx_session_branches_parent
-    ON session_branches(parent_session_id);
+` + branchtree.BranchSchemaV45SQL + `
 
 -- Metadata table for current session tracking
 CREATE TABLE IF NOT EXISTS metadata (

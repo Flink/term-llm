@@ -1837,7 +1837,7 @@ func (m *telegramSessionMgr) streamReplyContinuation(ctx context.Context, bot bo
 	// consumes one-shot carryover and establishes the stable start anchor.
 	messages := m.prepareRequestHistory(sess, userMsg, resume, time.Now())
 
-	streamCtx, sessionID := telegramStreamContext(streamCtx, sess, chatID)
+	streamCtx, sessionID, cacheRoutingID := telegramStreamContext(streamCtx, sess, chatID)
 
 	// Persist incoming messages before admission is released.
 	turnPersistenceDegraded, includeSystemPromptOnReconcile := m.persistTurnStart(ctx, sess, userMsg, userText, resume)
@@ -1863,6 +1863,7 @@ func (m *telegramSessionMgr) streamReplyContinuation(ctx context.Context, bot bo
 	// produced after the latest compaction to the replacement provider context.
 	activeHistory := initialTelegramActiveHistory(sess, userMsg, resume)
 	activeProducedStart := 0
+	activeCacheRoutingID := cacheRoutingID
 
 	compactionCB := func(_ context.Context, result *engine.CompactionResult) error {
 		if result == nil {
@@ -1872,6 +1873,7 @@ func (m *telegramSessionMgr) streamReplyContinuation(ctx context.Context, bot bo
 		defer producedMu.Unlock()
 		activeHistory = append([]core.Message{}, result.NewMessages...)
 		activeProducedStart = len(produced)
+		activeCacheRoutingID = result.EnsureCacheRoutingID()
 		return nil
 	}
 	updateActiveHistory := func(fallback string) {
@@ -1881,6 +1883,7 @@ func (m *telegramSessionMgr) streamReplyContinuation(ctx context.Context, bot bo
 			return
 		}
 		sess.activeHistory = append(append([]core.Message{}, activeHistory...), produced[activeProducedStart:]...)
+		sess.setActiveCacheRoutingID(activeCacheRoutingID)
 		if fallback != "" {
 			sess.activeHistory = append(sess.activeHistory, core.AssistantText(fallback))
 		}
@@ -2021,6 +2024,7 @@ func (m *telegramSessionMgr) streamReplyContinuation(ctx context.Context, bot bo
 				Engine:                    sess.runtime.Engine,
 				ProviderInstance:          sess.runtime.Provider,
 				SessionID:                 sessionID,
+				CacheRoutingID:            cacheRoutingID,
 				DeferSession:              true,
 				DisableRuntimePersistence: true,
 				Persist:                   false,
@@ -2060,6 +2064,7 @@ func (m *telegramSessionMgr) streamReplyContinuation(ctx context.Context, bot bo
 				return nil
 			}(),
 			SessionID:           sessionID,
+			CacheRoutingID:      cacheRoutingID,
 			Messages:            messages,
 			MaxTurns:            m.settings.MaxTurns,
 			Debug:               m.settings.Debug,

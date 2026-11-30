@@ -527,6 +527,7 @@ func (r *cmdRunner) prepare(ctx context.Context, req runpkg.Request, sink runpkg
 	llmReq := core.Request{
 		Model:                    modelName,
 		SessionID:                req.SessionID,
+		CacheRoutingID:           runnerCacheRoutingID(sess, req.CacheRoutingID),
 		WorkingDir:               settings.BaseDir,
 		Tools:                    toolSpecs,
 		ToolChoice:               toolChoice,

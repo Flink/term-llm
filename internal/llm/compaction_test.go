@@ -101,19 +101,48 @@ func TestEstimateMessageTokensSkipsEventMessages(t *testing.T) {
 	}
 }
 
-func TestEstimateMessageTokensCountsReasoningReplay(t *testing.T) {
-	msg := core.Message{Role: core.RoleAssistant, Parts: []core.Part{{
-		Type:                      core.PartText,
-		Text:                      "visible",
-		ReasoningContent:          strings.Repeat("r", 40),
-		ReasoningSummaryParts:     []string{strings.Repeat("s", 40)},
-		ReasoningEncryptedContent: strings.Repeat("e", 40),
-	}}}
+func TestEstimateMessageTokensCountsOnlyReasoningText(t *testing.T) {
+	tests := []struct {
+		name string
+		part core.Part
+		want int
+	}{
+		{
+			name: "encrypted replay only",
+			part: core.Part{ReasoningEncryptedContent: strings.Repeat("e", 40)},
+			want: 0,
+		},
+		{
+			name: "summary parts and aggregate counted once",
+			part: core.Part{
+				Text:                      "visible",
+				ReasoningContent:          "plan\n\nstep",
+				ReasoningSummaryParts:     []string{"\tplan ", " \n", " step\n"},
+				ReasoningEncryptedContent: strings.Repeat("e", 40),
+			},
+			want: 2 + 1 + 1, // visible + plan + step
+		},
+		{
+			name: "raw thinking without summary parts",
+			part: core.Part{ReasoningContent: "thinking", ReasoningKind: core.ReasoningKindRaw},
+			want: 2,
+		},
+		{
+			name: "blank summary parts fall back to trimmed content",
+			part: core.Part{ReasoningContent: "\tthinking \n", ReasoningSummaryParts: []string{"", " \n", "\u00a0"}},
+			want: 2,
+		},
+	}
 
-	got := engine.EstimateMessageTokens([]core.Message{msg})
-	visibleOnly := engine.EstimateTokens("visible")
-	if got <= visibleOnly {
-		t.Fatalf("EstimateMessageTokens = %d, want reasoning replay counted beyond visible-only %d", got, visibleOnly)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			part := tt.part
+			part.Type = core.PartText
+			msg := core.Message{Role: core.RoleAssistant, Parts: []core.Part{part}}
+			if got := engine.EstimateMessageTokens([]core.Message{msg}); got != tt.want {
+				t.Errorf("EstimateMessageTokens = %d, want %d", got, tt.want)
+			}
+		})
 	}
 }
 

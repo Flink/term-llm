@@ -490,8 +490,8 @@ func TestApplyCompactionReturnsUpdatedStateAfterBestEffortFailures(t *testing.T)
 	if activeStart != len(full) || len(updated) != len(full)+2 {
 		t.Fatalf("updated state = len %d activeStart %d, want len %d activeStart %d", len(updated), activeStart, len(full)+2, len(full))
 	}
-	if refreshed != sess {
-		t.Fatalf("refreshed = %#v, want original session when refresh fails", refreshed)
+	if refreshed == nil || refreshed.ID != sess.ID || refreshed.CacheRoutingID == "" || refreshed.CacheRoutingID != result.CacheRoutingID {
+		t.Fatalf("refresh fallback = %#v, want session %q with compaction routing ID %q", refreshed, sess.ID, result.CacheRoutingID)
 	}
 	stored, err := base.Get(ctx, sess.ID)
 	if err != nil {

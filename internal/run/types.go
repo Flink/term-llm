@@ -75,11 +75,12 @@ type Request struct {
 	Engine           *engine.Engine
 	ProviderInstance core.Provider
 
-	SessionID    string
-	SessionName  string
-	Resume       bool
-	Persist      bool
-	DeferSession bool
+	SessionID      string
+	CacheRoutingID string // core.Request.CacheRoutingID, for platforms that own session persistence.
+	SessionName    string
+	Resume         bool
+	Persist        bool
+	DeferSession   bool
 	// DisableRuntimePersistence keeps any configured store available for tool
 	// wiring (notably spawn_agent) while preventing the shared runtime from
 	// writing session rows. Platforms that already own persistence can use their

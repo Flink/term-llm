@@ -311,9 +311,7 @@ func (c *ResponsesClient) streamHTTPPrepared(ctx context.Context, httpPayload Re
 	if c.GetAuthHeader != nil {
 		httpReq.Header.Set("Authorization", c.GetAuthHeader())
 	}
-	if httpPayload.SessionID != "" {
-		httpReq.Header.Set("session_id", httpPayload.SessionID)
-	}
+	httpPayload.setSessionIDHeader(httpReq.Header)
 	applyResponsesHeaders(httpReq.Header, c.ExtraHeaders, httpPayload.ExtraHeaders)
 
 	httpClient := c.HTTPClient
@@ -360,9 +358,7 @@ func (c *ResponsesClient) streamHTTPPrepared(ctx context.Context, httpPayload Re
 			if c.GetAuthHeader != nil {
 				httpReq.Header.Set("Authorization", c.GetAuthHeader())
 			}
-			if retryPayload.SessionID != "" {
-				httpReq.Header.Set("session_id", retryPayload.SessionID)
-			}
+			retryPayload.setSessionIDHeader(httpReq.Header)
 			applyResponsesHeaders(httpReq.Header, c.ExtraHeaders, retryPayload.ExtraHeaders)
 			resp, err = proxyclient.Do(httpClient, httpReq)
 			if err != nil {
@@ -387,9 +383,7 @@ func (c *ResponsesClient) streamHTTPPrepared(ctx context.Context, httpPayload Re
 				if c.GetAuthHeader != nil {
 					httpReq.Header.Set("Authorization", c.GetAuthHeader())
 				}
-				if httpPayload.SessionID != "" {
-					httpReq.Header.Set("session_id", httpPayload.SessionID)
-				}
+				httpPayload.setSessionIDHeader(httpReq.Header)
 				applyResponsesHeaders(httpReq.Header, c.ExtraHeaders, httpPayload.ExtraHeaders)
 				resp, err = proxyclient.Do(httpClient, httpReq)
 				if err != nil {

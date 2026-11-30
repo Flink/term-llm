@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/term-llm/term-llm/internal/runtimeoutput"
+	"github.com/term-llm/term-llm/internal/session/branchtree"
+	"github.com/term-llm/term-llm/internal/session/cacherouting"
 	"github.com/term-llm/term-llm/internal/session/notificationdb"
 	"github.com/term-llm/term-llm/internal/sqliteutil"
 )
@@ -987,26 +989,8 @@ var migrations = []migration{
 		version:     45,
 		description: "create conversation branch edges",
 		up: func(db schemaExecutor) error {
-			for _, statement := range []string{
-				`CREATE TABLE IF NOT EXISTS session_branches (
-					child_session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
-					parent_session_id TEXT NOT NULL,
-					fork_after_message_id INTEGER,
-					fork_after_sequence INTEGER NOT NULL,
-					idempotency_key TEXT NOT NULL DEFAULT '',
-					created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-				)`,
-				`CREATE UNIQUE INDEX IF NOT EXISTS idx_session_branches_idempotency
-					ON session_branches(parent_session_id, idempotency_key)
-					WHERE idempotency_key <> ''`,
-				`CREATE INDEX IF NOT EXISTS idx_session_branches_parent
-					ON session_branches(parent_session_id)`,
-			} {
-				if _, err := db.Exec(statement); err != nil {
-					return err
-				}
-			}
-			return nil
+			_, err := db.Exec(branchtree.BranchSchemaV45SQL)
+			return err
 		},
 	},
 	{
@@ -1373,6 +1357,8 @@ var migrations = []migration{
 	{version: 71, description: "persist linked client tool handoff ownership", up: notificationdb.MigrateLinkedToolHandoffV71},
 	{version: 72, description: "persist linked tool handoff admission receipts", up: notificationdb.MigrateLinkedToolReceiptV72},
 	{version: 73, description: "index visible message metadata for session search", up: migrateSearchIndexV73},
+	{version: 74, description: "persist the cache routing ID that forks inherit", up: cacherouting.MigrateV74},
+	{version: 75, description: "rename pre-release sessions.prompt_cache_key to cache_routing_id", up: cacherouting.MigrateV75},
 }
 
 // backfillProjectOrderV61 freezes the order the sidebar last showed projects

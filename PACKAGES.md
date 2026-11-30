@@ -217,6 +217,7 @@ One line per root-module package, generated from package doc comments by `make d
 - `internal/session` — owns durable sessions, messages, steering persistence and SQLite storage.
 - `internal/session/authordb` — owns the additive display-attribution schema and batched directory queries.
 - `internal/session/branchtree` — defines and orders the persisted conversation fork tree.
+- `internal/session/cacherouting` — owns the sessions.cache_routing_id schema and SQL: the provider prompt-cache routing ID that forks inherit and compaction replaces.
 - `internal/session/notificationdb` — implements durable logical-turn ownership and fenced notification delivery on the session SQLite transaction.
 - `internal/session/searchindex` — owns the frozen visible-message predicate and covering index for session search.
 - `internal/session/searchrank` — ranks sessions by title and conversation matches.

@@ -154,6 +154,74 @@ func TestResponsesBranchCreatesChildAndContinuesWithoutChangingSource(t *testing
 	}
 }
 
+type branchCheckpointProvider struct {
+	*mockprovider.MockProvider
+	readCheckpoint func()
+}
+
+func (p branchCheckpointProvider) Stream(ctx context.Context, req core.Request) (core.Stream, error) {
+	p.readCheckpoint()
+	return p.MockProvider.Stream(ctx, req)
+}
+
+func TestResponsesTipBranchSeedsContextEstimateBeforeFirstTurn(t *testing.T) {
+	ctx := context.Background()
+	store, err := session.NewStore(session.Config{Enabled: true, Path: filepath.Join(t.TempDir(), "sessions.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	const sourceID = "serve-tip-branch-source"
+	if err := store.Create(ctx, &session.Session{ID: sourceID, Provider: "mock", ProviderKey: "mock", Model: "mock-model"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, msg := range []core.Message{core.UserText("question"), core.AssistantText("answer")} {
+		if err := store.AddMessage(ctx, sourceID, session.NewMessage(sourceID, msg, -1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	seed, err := store.GetMessages(ctx, sourceID, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := [2]int{8400, 2}
+	if err := store.UpdateContextEstimate(ctx, sourceID, want[0], want[1], 32000); err != nil {
+		t.Fatal(err)
+	}
+
+	atStream := make(chan [2]int, 1)
+	manager := newServeSessionManager(time.Minute, 10, func(context.Context) (*serveRuntime, error) {
+		var eng *engine.Engine
+		provider := branchCheckpointProvider{
+			MockProvider: mockprovider.NewMockProvider("mock").AddTextResponse("follow-up answer"),
+			readCheckpoint: func() {
+				total, count := eng.ContextEstimateBaseline()
+				atStream <- [2]int{total, count}
+			},
+		}
+		eng = engine.NewEngine(provider, nil)
+		return &serveRuntime{provider: provider, engine: eng, store: store, defaultModel: "mock-model"}, nil
+	})
+	defer manager.Close()
+	srv := &serveServer{sessionMgr: manager, store: store}
+	body := fmt.Sprintf(`{"input":"follow-up","previous_response_id":%q,"branch":true}`, durableResponseIDForMessageID(seed[1].ID))
+	req := httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	srv.handleResponses(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status/body = %d %s", rr.Code, rr.Body.String())
+	}
+	select {
+	case got := <-atStream:
+		if got != want {
+			t.Fatalf("engine checkpoint at provider Stream = %v, want %v", got, want)
+		}
+	default:
+		t.Fatal("provider did not observe the first branch turn")
+	}
+}
+
 func TestPrepareBranchPathNoteOnceSurvivesCancellationAndDeduplicates(t *testing.T) {
 	ctx := context.Background()
 	store, err := session.NewStore(session.Config{Enabled: true, Path: filepath.Join(t.TempDir(), "sessions.db")})

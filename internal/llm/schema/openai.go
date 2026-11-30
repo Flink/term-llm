@@ -1,6 +1,9 @@
 package schema
 
 import (
+	"maps"
+	"slices"
+
 	"github.com/term-llm/term-llm/internal/llm/core"
 )
 
@@ -291,12 +294,10 @@ func normalizeSchemaRecursive(schema map[string]interface{}) map[string]interfac
 			}
 		}
 
-		// Build required array with all property keys
-		required := make([]string, 0, len(props))
-		for key := range props {
-			required = append(required, key)
-		}
-		schema["required"] = required
+		// Require every property, in sorted order: map order is random, and a
+		// schema that changes between requests breaks WebSocket continuation
+		// and prompt-cache prefix matching.
+		schema["required"] = slices.Sorted(maps.Keys(props))
 	}
 
 	// Handle array items

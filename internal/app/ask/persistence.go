@@ -114,30 +114,6 @@ func newAskSyntheticUserCallback(store session.Store, sess **session.Session, tu
 	}
 }
 
-func wrapAskOutputCallbacks(response engine.ResponseCompletedCallback, turn engine.TurnCompletedCallback, messages *[]core.Message, mu *sync.Mutex) (engine.ResponseCompletedCallback, engine.TurnCompletedCallback) {
-	wrappedResponse := func(ctx context.Context, turnIndex int, message core.Message, metrics core.TurnMetrics) error {
-		if response != nil {
-			if err := response(ctx, turnIndex, message, metrics); err != nil {
-				return err
-			}
-		}
-		mu.Lock()
-		*messages = append(*messages, message)
-		mu.Unlock()
-		return nil
-	}
-	wrappedTurn := func(ctx context.Context, turnIndex int, turnMessages []core.Message, metrics core.TurnMetrics) error {
-		mu.Lock()
-		*messages = append(*messages, turnMessages...)
-		mu.Unlock()
-		if turn != nil {
-			return turn(ctx, turnIndex, turnMessages, metrics)
-		}
-		return nil
-	}
-	return wrappedResponse, wrappedTurn
-}
-
 func newAskAssistantSnapshotCallback(persistence *AssistantPersistence, turnStart *time.Time) engine.AssistantSnapshotCallback {
 	if persistence == nil {
 		return nil
@@ -152,7 +128,7 @@ func newAskCompactionCallback(store session.Store, sess **session.Session, hooks
 		if hooks.Record != nil {
 			hooks.Record(result)
 		}
-		if store == nil || *sess == nil {
+		if *sess == nil {
 			return nil
 		}
 		_, _, refreshed, err := session.ApplyCompaction(ctx, store, *sess, nil, result)
@@ -167,12 +143,6 @@ func newAskCompactionCallback(store session.Store, sess **session.Session, hooks
 			runtime.RecordStoreHelperUsage(ctx, store, current.ID, result.Model, session.ModelUsageCompaction, result.Usage)
 		}
 		return nil
-	}
-}
-
-func (p *PersistenceCallbacks) WrapOutputTool(enabled bool, messages *[]core.Message, mu *sync.Mutex) {
-	if enabled {
-		p.ResponseCompleted, p.TurnCompleted = wrapAskOutputCallbacks(p.ResponseCompleted, p.TurnCompleted, messages, mu)
 	}
 }
 

@@ -23,6 +23,16 @@ type lifecycleProvider struct {
 	script func(ctx context.Context, call int, req core.Request) (core.Stream, error)
 }
 
+// isLifecycleSummaryRequest reports a compaction summary request: the inline
+// brief in the live conversation (ending in CompactionPrompt) or the isolated
+// ephemeral summarizer it falls back to.
+func isLifecycleSummaryRequest(req core.Request) bool {
+	if req.Ephemeral {
+		return true
+	}
+	return len(req.Messages) > 0 && strings.TrimSpace(core.MessageText(req.Messages[len(req.Messages)-1])) == strings.TrimSpace(CompactionPrompt)
+}
+
 func newLifecycleProvider(script func(ctx context.Context, call int, req core.Request) (core.Stream, error)) *lifecycleProvider {
 	return &lifecycleProvider{script: script}
 }
@@ -242,7 +252,7 @@ func TestCompactionLifecycleHardSummarizerBlocked(t *testing.T) {
 	release := make(chan struct{})
 	started := make(chan struct{})
 	provider := newLifecycleProvider(func(ctx context.Context, call int, req core.Request) (core.Stream, error) {
-		if req.Ephemeral {
+		if isLifecycleSummaryRequest(req) {
 			return &gatedLifecycleStream{ctx: ctx, started: started, release: release, events: []core.Event{{Type: core.EventTextDelta, Text: "hard summary"}}}, nil
 		}
 		return &sliceStream{events: []core.Event{{Type: core.EventTextDelta, Text: "after hard compaction"}}}, nil
@@ -375,7 +385,7 @@ func TestCompactionLifecycleHardFailureEndsActiveBeforeResume(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			model := "lifecycle-hard-" + tc.name
 			provider := newLifecycleProvider(func(ctx context.Context, call int, req core.Request) (core.Stream, error) {
-				if req.Ephemeral {
+				if isLifecycleSummaryRequest(req) {
 					return nil, tc.helperErr
 				}
 				return &sliceStream{events: []core.Event{{Type: core.EventTextDelta, Text: "normal turn"}}}, nil
@@ -427,7 +437,7 @@ func TestCompactionLifecycleSoftFallbackFailureEndsActive(t *testing.T) {
 		case call == 0:
 			// The brief turn produced no usable assistant content.
 			return &sliceStream{}, nil
-		case req.Ephemeral:
+		case isLifecycleSummaryRequest(req):
 			return nil, errors.New("fallback summarizer unavailable")
 		default:
 			return &sliceStream{events: []core.Event{{Type: core.EventTextDelta, Text: "after restored soft compaction"}}}, nil
@@ -510,7 +520,7 @@ func TestCompactionLifecycleSoftReactiveFallbackEndsBeforeResume(t *testing.T) {
 				switch {
 				case call == 0:
 					return tc.brief(ctx)
-				case req.Ephemeral:
+				case isLifecycleSummaryRequest(req):
 					return &gatedLifecycleStream{
 						ctx:     ctx,
 						started: started,
@@ -579,7 +589,7 @@ func TestCompactionLifecycleSoftReactiveFallbackFailureEndsActive(t *testing.T) 
 		switch {
 		case call == 0:
 			return &sliceStream{events: []core.Event{{Type: core.EventError, Err: errors.New("Responses API error (context_length_exceeded): input exceeds the context window")}}}, nil
-		case req.Ephemeral:
+		case isLifecycleSummaryRequest(req):
 			return nil, errors.New("hard fallback summarizer down")
 		default:
 			return &sliceStream{events: []core.Event{{Type: core.EventTextDelta, Text: "unexpected"}}}, nil
@@ -624,7 +634,7 @@ func TestCompactionLifecycleReactiveOverflow(t *testing.T) {
 	const model = "lifecycle-reactive"
 	provider := newLifecycleProvider(func(ctx context.Context, call int, req core.Request) (core.Stream, error) {
 		switch {
-		case req.Ephemeral:
+		case isLifecycleSummaryRequest(req):
 			return &sliceStream{events: []core.Event{{Type: core.EventTextDelta, Text: "reactive summary"}}}, nil
 		case call == 0:
 			return &sliceStream{events: []core.Event{{Type: core.EventError, Err: errors.New("Responses API error (context_length_exceeded): input exceeds the context window")}}}, nil
@@ -670,7 +680,7 @@ func TestCompactionLifecycleReactiveFailureEndsActive(t *testing.T) {
 	const model = "lifecycle-reactive-failure"
 	provider := newLifecycleProvider(func(ctx context.Context, call int, req core.Request) (core.Stream, error) {
 		switch {
-		case req.Ephemeral:
+		case isLifecycleSummaryRequest(req):
 			return nil, errors.New("reactive summarizer down")
 		case call == 0:
 			return &sliceStream{events: []core.Event{{Type: core.EventError, Err: errors.New("Responses API error (context_length_exceeded): input exceeds the context window")}}}, nil
@@ -711,7 +721,7 @@ func TestCompactionLifecyclePostResponse(t *testing.T) {
 	registry.Register(tool)
 	provider := newLifecycleProvider(func(ctx context.Context, call int, req core.Request) (core.Stream, error) {
 		switch {
-		case req.Ephemeral:
+		case isLifecycleSummaryRequest(req):
 			return &sliceStream{events: []core.Event{{Type: core.EventTextDelta, Text: "post-response summary"}}}, nil
 		case call == 0:
 			return &sliceStream{events: []core.Event{
@@ -762,7 +772,7 @@ func TestCompactionLifecyclePostResponse(t *testing.T) {
 func TestCompactionLifecyclePostResponseText(t *testing.T) {
 	const model = "lifecycle-post-response-text"
 	provider := newLifecycleProvider(func(ctx context.Context, call int, req core.Request) (core.Stream, error) {
-		if req.Ephemeral {
+		if isLifecycleSummaryRequest(req) {
 			return &sliceStream{events: []core.Event{{Type: core.EventTextDelta, Text: "post-response text summary"}}}, nil
 		}
 		return &sliceStream{events: []core.Event{

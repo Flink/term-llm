@@ -124,7 +124,8 @@ func LoadScrollbackWithBoundary(ctx context.Context, store Store, sess *Session)
 
 // ApplyCompaction persists a compaction result, appends the compacted rows to
 // the caller's scrollback snapshot, returns the new active start index, refreshes
-// session metadata when possible, and best-effort clears any persisted context
+// session metadata when possible (with the new cache routing ID even if the
+// refresh fails), and best-effort clears any persisted context
 // estimate baseline so future turns don't seed context management with
 // pre-compaction token counts. The full argument is the caller's scrollback
 // snapshot and may be nil for non-UI owners that only need persistence.
@@ -144,22 +145,30 @@ func ApplyCompaction(ctx context.Context, store Store, sess *Session, full []Mes
 	}
 	markNewCompactionTailRows(newSessionMsgs)
 
-	refreshed := sess
+	routingID := result.EnsureCacheRoutingID()
+	var refreshed *Session
+	if sess != nil {
+		copy := *sess
+		refreshed = &copy
+	}
 	if store != nil && sess != nil {
-		if err := store.CompactMessages(ctx, sess.ID, newSessionMsgs); err != nil {
-			return full, activeStart, refreshed, err
+		if err := compactMessagesWithCacheRoutingID(ctx, store, sess.ID, newSessionMsgs, routingID); err != nil {
+			return full, activeStart, sess, err
 		}
 		// Once CompactMessages succeeds, the persistence boundary has moved. Treat
 		// the context-estimate reset and metadata refresh as best-effort so callers
 		// still update their active in-memory context and don't diverge from the DB.
 		bestEffortCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		_ = ResetContextEstimate(bestEffortCtx, store, sess)
+		_ = ResetContextEstimate(bestEffortCtx, store, refreshed)
 		if got, err := store.Get(bestEffortCtx, sess.ID); err == nil && got != nil {
 			refreshed = got
 		}
 	}
 
+	if refreshed != nil {
+		refreshed.CacheRoutingID = routingID
+	}
 	updated := append(append([]Message(nil), full...), newSessionMsgs...)
 	return updated, activeStart, refreshed, nil
 }

@@ -306,6 +306,9 @@ func TestDeferredBoundaryDoesNotClobberPostCompactionStreamingContext(t *testing
 	m.contextEstimateMu.Unlock()
 
 	m.applyNextPendingCompactionToUI(3)
+	if m.sess.CacheRoutingID == "" || m.sess.CacheRoutingID != result.CacheRoutingID {
+		t.Fatalf("in-memory cache routing ID = %q, want compaction routing ID %q", m.sess.CacheRoutingID, result.CacheRoutingID)
+	}
 	contextMessages := m.buildMessagesForContextEstimate()
 	if got := core.MessageText(contextMessages[len(contextMessages)-1]); got != "post-compaction assistant" {
 		t.Fatalf("deferred boundary clobbered post-compaction context: %#v", contextMessages)

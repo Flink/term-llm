@@ -172,6 +172,12 @@ func (m *Model) cmdCompress(args ...string) (tea.Model, tea.Cmd) {
 	compactConfig := m.helperCompactionConfig()
 	model := m.modelName
 	provider := m.provider
+	eng := m.engine
+	// What the next turn would send; the summary then reuses its cached prefix.
+	turn := core.Request{Messages: m.buildMessagesForStream()}
+	if m.sess != nil {
+		turn.SessionID, turn.CacheRoutingID = m.sess.ID, m.sess.CacheRoutingID
+	}
 	phase := engine.PhaseCompacting
 	if mode == "hard" {
 		phase = engine.PhaseCompactingSummarizeHistory
@@ -188,10 +194,16 @@ func (m *Model) cmdCompress(args ...string) (tea.Model, tea.Cmd) {
 			if native, ok, nativeErr := llm.NativeCompact(ctx, provider, core.NativeCompactRequest{SystemPrompt: systemPrompt, Model: model}); ok {
 				return compactDoneMsg{native: native, err: nativeErr}
 			}
-			if mode == "hard" {
-				result, err = llm.Compact(ctx, provider, model, systemPrompt, llmMessages, compactConfig)
+			isolated := func() (*engine.CompactionResult, error) {
+				if mode == "hard" {
+					return llm.Compact(ctx, provider, model, systemPrompt, llmMessages, compactConfig)
+				}
+				return llm.SoftCompact(ctx, provider, model, systemPrompt, llmMessages, compactConfig)
+			}
+			if eng != nil {
+				result, err = eng.CompactConversation(ctx, turn, compactConfig, isolated)
 			} else {
-				result, err = llm.SoftCompact(ctx, provider, model, systemPrompt, llmMessages, compactConfig)
+				result, err = isolated()
 			}
 			return compactDoneMsg{result: result, err: err}
 		},

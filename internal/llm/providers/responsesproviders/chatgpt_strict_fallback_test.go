@@ -28,6 +28,7 @@ func resetChatGPTStrictRejections(t *testing.T) {
 type strictFallbackServer struct {
 	mu       sync.Mutex
 	requests []map[string]bool // tool name -> strict, per request
+	bodies   [][]byte
 	reject   func(strict map[string]bool) *http.Response
 }
 
@@ -52,6 +53,7 @@ func (s *strictFallbackServer) roundTrip(t *testing.T) roundTripFunc {
 		}
 		s.mu.Lock()
 		s.requests = append(s.requests, strict)
+		s.bodies = append(s.bodies, body)
 		s.mu.Unlock()
 		if resp := s.reject(strict); resp != nil {
 			return resp, nil
@@ -100,6 +102,8 @@ func strictFallbackTools() []ToolSpec {
 	}
 }
 
+const strictFallbackSystemPrompt = "Use the requested tool."
+
 func runStrictFallbackStream(t *testing.T) (*ToolCall, error) {
 	t.Helper()
 	provider := NewChatGPTProviderWithCreds(&credentials.ChatGPTCredentials{
@@ -108,7 +112,7 @@ func runStrictFallbackStream(t *testing.T) (*ToolCall, error) {
 		ExpiresAt:   time.Now().Add(time.Hour).Unix(),
 	}, "gpt-6.1-sol-medium")
 	stream, err := provider.Stream(context.Background(), Request{
-		Messages: []Message{UserText("hello")},
+		Messages: []Message{SystemText(strictFallbackSystemPrompt), UserText("hello")},
 		Tools:    strictFallbackTools(),
 	})
 	if err != nil {
@@ -194,6 +198,13 @@ func TestChatGPTStreamResendsNonStrictWhenStrictSchemaRejected(t *testing.T) {
 			}
 			if resend := server.requests[1]; resend["bad_tool"] || resend["good_tool"] {
 				t.Fatalf("resend should send every upgraded tool non-strict: %v", resend)
+			}
+			for i, body := range server.bodies {
+				var payload map[string]any
+				if err := json.Unmarshal(body, &payload); err != nil {
+					t.Fatalf("decode request %d: %v", i+1, err)
+				}
+				assertChatGPTWireInput(t, payload, chatGPTWireMessage("developer", strictFallbackSystemPrompt), chatGPTWireMessage("user", "hello"))
 			}
 
 			// The rejection is remembered: the next request keeps the good tool

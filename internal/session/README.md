@@ -13,6 +13,10 @@ A compacted session has two parts: the **archive** (rows before
 | `ResetMessages` | the whole transcript | cleared, archive deleted | you own the complete conversation: an explicit fresh-history run, or a transcript held complete in memory (Telegram). |
 | `CompactMessages` | appends a new active context | moved to the appended rows | applying a compaction (`ApplyCompaction`). |
 
+Compaction replaces the cache routing ID in the same transaction as the
+boundary. A fork before the latest boundary starts with its own ID; a fork that
+keeps that boundary inherits the parent's current ID.
+
 Rules the store enforces inside the write transaction, so callers never choose
 a mode from session metadata:
 
@@ -121,3 +125,17 @@ The saved window can be either a provider-reported window or the engine's
 resolved input limit. Upgrade all processes that share a session database
 together. Older builds with schema 70 can mistake a saved engine limit for a
 provider usage report and keep showing the old token count after new turns.
+
+## Cache routing ID (schemas 74 and 75)
+
+`sessions.cache_routing_id` stores `core.Request.CacheRoutingID`: the value
+ChatGPT receives as the `session_id` header to pick a warm prompt cache. It is
+not the Responses request-body `prompt_cache_key`. Empty means the session's
+own ID. Forks inherit their source's ID without sharing conversation state;
+ordinary metadata updates leave it alone.
+
+Migration 74 adds `cache_routing_id TEXT NOT NULL DEFAULT ''`. Migration 75
+renames the column a pre-release v74 created as `prompt_cache_key`, keeping its
+values; on other databases it does nothing. Older binaries reject the new
+markers for writes; newer binaries opened read-only on v73 use the empty
+default. Stop older writers before upgrading and restore a backup to downgrade.

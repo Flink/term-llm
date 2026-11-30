@@ -39,7 +39,7 @@ type engineTurnCompletion struct {
 	buildOrderedInlineAssistant                                       func([]core.Part) core.Message
 	finishingToolExecuted, preserveInlineToolOrder, syncToolsExecuted bool
 	inlineToolLoop                                                    bool
-	hasFinalAnswer, replayFollowup                                    bool
+	hasFinalAnswer, replayFollowup, briefToolCall                     bool
 	recoveredToolWork                                                 bool
 	recoveryPriorErr, uncommittedPriorErr                             error
 }
@@ -77,7 +77,7 @@ func (e *Engine) completeTextTurn(c *engineTurnCompletion) (bool, error) {
 	}
 	if len(toolCalls) == 0 && !syncToolsExecuted {
 		hasContent := textBuilder.Len() > 0 || reasoningBuilder.Len() > 0 || len(reasoningSummaryParts) > 0 || reasoningItemID != "" || reasoningEncryptedContent != "" || len(providerReplayParts) > 0
-		if !hasContent && !c.hasFinalAnswer {
+		if !hasContent && !c.hasFinalAnswer && !compaction.softActive {
 			if recoveredToolWork && recoveryPriorErr != nil {
 				return true, recoveryPriorErr
 			}
@@ -109,7 +109,7 @@ func (e *Engine) completeTextTurn(c *engineTurnCompletion) (bool, error) {
 			finalMsg = attachProviderReplayParts(finalMsg, providerReplayParts)
 			if compaction.softActive {
 				brief := ContinuationBriefFromAssistantMessage(finalMsg)
-				if brief != "" && compaction.config != nil && compaction.softOriginalCount > 0 {
+				if brief != "" && !c.briefToolCall && compaction.config != nil && compaction.softOriginalCount > 0 {
 					result := env.CompactionResultFromBriefPrepared(compaction.systemPrompt, brief, compaction.softPrepared, compaction.softOriginalCount, *compaction.config)
 					result.Model = strings.TrimSpace(req.Model)
 					result.Usage = compaction.softUsage

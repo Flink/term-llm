@@ -55,6 +55,7 @@ type providerTurnFrame struct {
 	syncToolsExecuted              bool
 	hasScriptObservation           bool
 	finishingToolExecuted          bool
+	briefToolCall                  bool
 	syncToolCalls                  []core.ToolCall
 	syncToolResults                []core.Message
 	syncTools                      *syncToolSupervisor
@@ -145,12 +146,9 @@ type providerTurnToolEvents struct {
 	buildPartialAssistant   func([]core.ToolCall) core.Message
 }
 
-func (h *providerTurnToolEvents) handle(event core.Event, softCompaction bool) (bool, error) {
+func (h *providerTurnToolEvents) handle(event core.Event) (bool, error) {
 	if event.Type != core.EventToolCall {
 		return false, nil
-	}
-	if softCompaction {
-		return true, nil
 	}
 	if event.Tool == nil {
 		return false, nil
@@ -481,10 +479,20 @@ func (e *Engine) runProviderTurn(state *engineRunTurnContext, attempt int) (retu
 			turn.turnMetrics = core.TurnMetrics{}
 			if compaction.softActive {
 				compaction.softUsage = core.Usage{}
+				turn.briefToolCall = false
 				continue
 			}
 			if err := stageOrSendModelEvent(event); err != nil {
 				return err
+			}
+			continue
+		}
+		if compaction.softActive && isCompactionToolEvent(event) {
+			turn.briefToolCall = true
+			if event.ToolResponse != nil {
+				// Nothing will answer a synchronous call from a brief. Close the
+				// stream and settle the failed brief without waiting for EOF.
+				break
 			}
 			continue
 		}
@@ -503,9 +511,6 @@ func (e *Engine) runProviderTurn(state *engineRunTurnContext, attempt int) (retu
 			continue
 		}
 		if event.Type == core.EventDiscoveryCall && event.DiscoveryCall != nil {
-			if compaction.softActive {
-				return fmt.Errorf("provider emitted native tool discovery during internal compaction")
-			}
 			nativePlanner, ok := planner.(core.NativeToolDiscoveryPlanner)
 			if !ok || run.req.NativeToolDiscovery == nil {
 				return fmt.Errorf("provider emitted native tool discovery without active planner support")
@@ -594,7 +599,7 @@ func (e *Engine) runProviderTurn(state *engineRunTurnContext, attempt int) (retu
 			}
 			continue
 		}
-		if handled, err := toolEvents.handle(event, compaction.softActive); handled {
+		if handled, err := toolEvents.handle(event); handled {
 			if err != nil {
 				return err
 			}
@@ -647,7 +652,7 @@ func (e *Engine) runProviderTurn(state *engineRunTurnContext, attempt int) (retu
 		reasoningItemID: turn.reasoningItemID, reasoningEncryptedContent: turn.reasoningEncryptedContent,
 		reasoningKind: turn.reasoningKind, providerReplayParts: turn.providerReplayParts, inlineSyncParts: turn.inlineSyncParts,
 		turnMetrics: turn.turnMetrics, buildOrderedInlineAssistant: buildOrderedInlineAssistant,
-		finishingToolExecuted: turn.finishingToolExecuted, preserveInlineToolOrder: preserveInlineToolOrder,
+		finishingToolExecuted: turn.finishingToolExecuted, preserveInlineToolOrder: preserveInlineToolOrder, briefToolCall: turn.briefToolCall,
 		syncToolsExecuted: turn.syncToolsExecuted, inlineToolLoop: inlineToolLoop,
 		recoveredToolWork: run.recoveredToolWork, recoveryPriorErr: run.recoveryPriorErr, uncommittedPriorErr: run.uncommittedPriorErr,
 	}

@@ -25,12 +25,13 @@ type preparedSessionCompaction struct {
 	systemPrompt string
 	model        string
 	config       engine.CompactionConfig
+	turn         core.Request // what the next turn would send, for the cached summary
 }
 
 // prepareCompaction reserves both admission and the runtime mutex. The owner
 // must call release, including if scheduling the prepared work fails.
 func (rt *serveRuntime) prepareCompaction(ctx context.Context, sessionID string) (*preparedSessionCompaction, error) {
-	if rt == nil {
+	if rt == nil || rt.swapCandidate.Load() {
 		return nil, errServeCompactionUnavailable
 	}
 	if !rt.compacting.CompareAndSwap(false, true) {
@@ -81,6 +82,8 @@ func (rt *serveRuntime) prepareCompaction(ctx context.Context, sessionID string)
 
 	prepared.history, prepared.systemPrompt = history, systemPrompt
 	prepared.model, prepared.config = model, config
+	turnMessages, _ := rt.turnMessages(rt.history, nil)
+	prepared.turn = core.Request{SessionID: sessionID, CacheRoutingID: rt.sessionMeta.CacheRoutingID, Messages: rt.projectSessionPrompt(turnMessages)}
 	return prepared, nil
 }
 
@@ -112,7 +115,18 @@ func (p *preparedSessionCompaction) execute(ctx context.Context) (*engine.Compac
 		rt.noteCompactionActivity(fmt.Sprintf("Context compacted natively (%d → %d tokens).", native.PreTokens, native.PostTokens))
 		return nil, nil
 	}
-	result, err := llm.SoftCompact(ctx, rt.provider, p.model, p.systemPrompt, p.history, p.config)
+	isolated := func() (*engine.CompactionResult, error) {
+		return llm.SoftCompact(ctx, rt.provider, p.model, p.systemPrompt, p.history, p.config)
+	}
+	var result *engine.CompactionResult
+	var err error
+	if rt.engine != nil {
+		// Asked as one more turn of the conversation, the summary reuses the
+		// provider's prompt cache; the isolated summarizer pays for it all.
+		result, err = rt.engine.CompactConversation(ctx, p.turn, p.config, isolated)
+	} else {
+		result, err = isolated()
+	}
 	if err != nil {
 		return nil, fmt.Errorf("compress conversation: %w", err)
 	}
@@ -129,6 +143,11 @@ func (p *preparedSessionCompaction) execute(ctx context.Context) (*engine.Compac
 	updated, _, refreshed, err := session.ApplyCompaction(ctx, rt.store, rt.sessionMeta, nil, result)
 	if err != nil {
 		return nil, fmt.Errorf("save compressed conversation: %w", err)
+	}
+	// SQLite invalidates durable checkpoints with the transcript rewrite;
+	// the provider instance still needs to forget its live continuation.
+	if resetter, ok := rt.provider.(interface{ ResetConversation() }); ok {
+		resetter.ResetConversation()
 	}
 	if refreshed != nil {
 		rt.sessionMeta = refreshed

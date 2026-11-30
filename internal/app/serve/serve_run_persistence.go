@@ -282,6 +282,20 @@ func (p *serveRunPersistence) recordCompactionStats(result *engine.CompactionRes
 	}
 }
 
+// Platform callbacks own persistence, but the runtime needs the durable
+// boundary identity and must retain the new cache routing ID even if the refresh fails.
+func (rt *serveRuntime) refreshPlatformCompactionMeta(ctx context.Context, routingID string) {
+	if rt.sessionMeta == nil {
+		return
+	}
+	if rt.store != nil && rt.sessionMeta.ID != "" {
+		if refreshed, err := rt.store.Get(ctx, rt.sessionMeta.ID); err == nil && refreshed != nil {
+			rt.sessionMeta = refreshed
+		}
+	}
+	rt.sessionMeta.CacheRoutingID = routingID
+}
+
 func (p *serveRunPersistence) applyCompaction(cbCtx context.Context, result *engine.CompactionResult) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -300,14 +314,7 @@ func (p *serveRunPersistence) applyCompaction(cbCtx context.Context, result *eng
 		if err := p.rt.compactionCB(cbCtx, result); err != nil {
 			return err
 		}
-		// Platform callbacks own persistence, but the response stream still
-		// needs the resulting durable boundary identity. Refresh the runtime
-		// snapshot after the callback has committed it.
-		if p.rt.store != nil && p.rt.sessionMeta != nil && p.rt.sessionMeta.ID != "" {
-			if refreshed, err := p.rt.store.Get(cbCtx, p.rt.sessionMeta.ID); err == nil && refreshed != nil {
-				p.rt.sessionMeta = refreshed
-			}
-		}
+		p.rt.refreshPlatformCompactionMeta(cbCtx, result.EnsureCacheRoutingID())
 	}
 	var compacted []core.Message
 	if handledByPlatform {

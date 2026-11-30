@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -109,8 +110,49 @@ func TestServeRuntimeCompactSessionPersistsAndReplacesActiveHistory(t *testing.T
 	if rt.sessionMeta.CompactionCount != 1 {
 		t.Fatalf("compaction count = %d, want 1", rt.sessionMeta.CompactionCount)
 	}
+	if result.CacheRoutingID == "" || rt.sessionMeta.CacheRoutingID != result.CacheRoutingID {
+		t.Fatalf("manual compaction routing ID = %q, runtime routing ID = %q", result.CacheRoutingID, rt.sessionMeta.CacheRoutingID)
+	}
 	if rt.cumulativeUsage.InputTokens != 20 || rt.cumulativeUsage.OutputTokens != 5 {
 		t.Fatalf("cumulative usage = %+v", rt.cumulativeUsage)
+	}
+}
+
+// Manual compaction after a turn is asked as one more turn on that turn's
+// request, so the provider can serve the summary's history from its cache.
+func TestServeRuntimeManualCompactionReusesLastTurn(t *testing.T) {
+	ctx := context.Background()
+	provider := mockprovider.NewMockProvider("mock").AddTextResponse("third answer").AddTextResponse("Manual brief.")
+	rt, _ := newServeCompactionTestRuntime(t, provider)
+	input := core.UserText("third question")
+	input.ClientMessageID = "client-third"
+	tools := []core.ToolSpec{(&serveCompactionContextTool{}).Spec()}
+	if _, err := rt.Run(ctx, true, false, []core.Message{input}, core.Request{SessionID: rt.sessionMeta.ID, Tools: tools}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if _, err := rt.compactSession(ctx, rt.sessionMeta.ID); err != nil {
+		t.Fatalf("compactSession: %v", err)
+	}
+	requests := provider.RecordedRequests()
+	if len(requests) != 2 {
+		t.Fatalf("provider requests = %d, want the turn and its summary", len(requests))
+	}
+	turn, summary := requests[0], requests[1]
+	if summary.Ephemeral || summary.SessionID != turn.SessionID || summary.CacheRoutingID != turn.CacheRoutingID || summary.Model != turn.Model {
+		t.Fatalf("summary identity = %q/%q/%q (ephemeral=%v), want the turn's %q/%q/%q", summary.SessionID, summary.CacheRoutingID, summary.Model, summary.Ephemeral, turn.SessionID, turn.CacheRoutingID, turn.Model)
+	}
+	if !reflect.DeepEqual(summary.Tools, turn.Tools) || summary.ToolChoice != turn.ToolChoice {
+		t.Fatalf("summary tools/choice = %v/%v, want the turn's %v/%v", summary.Tools, summary.ToolChoice, turn.Tools, turn.ToolChoice)
+	}
+	n := len(turn.Messages)
+	if len(summary.Messages) != n+2 || !reflect.DeepEqual(summary.Messages[:n], turn.Messages) {
+		t.Fatalf("summary history (%d messages) does not extend the turn's exact history (%d messages)", len(summary.Messages), n)
+	}
+	if got := core.MessageText(summary.Messages[n]); got != "third answer" {
+		t.Fatalf("summary message %d = %q, want the turn's reply", n, got)
+	}
+	if got := core.MessageText(summary.Messages[n+1]); got != engine.CompactionPrompt {
+		t.Fatalf("summary ends with %.60q, want the compaction prompt", got)
 	}
 }
 
@@ -126,6 +168,10 @@ func (p *nativeCompactProvider) ImportProviderState(state []byte) error {
 	return nil
 }
 
+func (p *nativeCompactProvider) ResetConversation() {
+	p.imported = ""
+}
+
 func (p *nativeCompactProvider) NativeCompact(context.Context, core.NativeCompactRequest) (*core.NativeCompactResult, error) {
 	p.calls++
 	if p.err != nil {
@@ -135,20 +181,30 @@ func (p *nativeCompactProvider) NativeCompact(context.Context, core.NativeCompac
 }
 
 func TestServeRuntimeCompactSessionPrefersNativeCompaction(t *testing.T) {
+	ctx := context.Background()
 	provider := &nativeCompactProvider{MockProvider: mockprovider.NewMockProvider("mock")}
 	rt, history := newServeCompactionTestRuntime(t, provider)
+	sessionID := rt.sessionMeta.ID
+	stateStore := rt.store.(session.ProviderStateStore)
+	const checkpoint = `{"session_id":"provider-session"}`
+	if err := stateStore.SaveProviderState(ctx, sessionID, "mock", []byte(checkpoint)); err != nil {
+		t.Fatal(err)
+	}
 	rt.beginCompactionActivity()
-	prepared, err := rt.prepareCompaction(context.Background(), rt.sessionMeta.ID)
+	prepared, err := rt.prepareCompaction(ctx, sessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := prepared.execute(context.Background())
+	result, err := prepared.execute(ctx)
 	rt.finishCompactionActivityWithRelease(err, prepared.release)
 	if err != nil || result != nil || provider.calls != 1 {
 		t.Fatalf("execute = %+v, %v; native calls = %d", result, err, provider.calls)
 	}
 	if len(rt.history) != len(history) || rt.sessionMeta.CompactionCount != 0 {
 		t.Fatalf("native compaction rewrote the transcript: history=%d count=%d", len(rt.history), rt.sessionMeta.CompactionCount)
+	}
+	if state, err := stateStore.LoadProviderState(ctx, sessionID, "mock"); err != nil || string(state) != checkpoint || provider.imported != checkpoint {
+		t.Fatalf("native continuation: live=%q, durable=%q, error=%v", provider.imported, state, err)
 	}
 	if got := rt.activitySnapshot(); got.Status != "completed" || got.Message != "Context compacted natively (900 → 300 tokens)." {
 		t.Fatalf("activity = %+v", got)
@@ -159,17 +215,27 @@ func TestServeRuntimeCompactSessionPrefersNativeCompaction(t *testing.T) {
 // thing that is broken: Claude Code cannot compact a single oversized exchange.
 // The transcript compaction does not depend on that session and must still run.
 func TestServeRuntimeCompactSessionFallsBackWhenNativeCompactionFails(t *testing.T) {
+	ctx := context.Background()
 	provider := &nativeCompactProvider{
-		MockProvider: mockprovider.NewMockProvider("mock").AddTurn(mockprovider.MockTurn{Text: "Continue from the second answer."}),
+		MockProvider: mockprovider.NewMockProvider("mock").AddTextResponse("Continue from the second answer.").AddTextResponse("Fresh answer."),
 		err:          errors.New("claude-bin native compact: Prompt is too long; a single-exchange conversation cannot be compacted"),
 	}
 	rt, history := newServeCompactionTestRuntime(t, provider)
+	sessionID := rt.sessionMeta.ID
+	stateStore := rt.store.(session.ProviderStateStore)
+	const checkpoint = `{"session_id":"provider-session"}`
+	if err := stateStore.SaveProviderState(ctx, sessionID, "mock", []byte(checkpoint)); err != nil {
+		t.Fatal(err)
+	}
+	if err := stateStore.SaveProviderState(ctx, sessionID, "other-provider", []byte(checkpoint)); err != nil {
+		t.Fatal(err)
+	}
 	rt.beginCompactionActivity()
-	prepared, err := rt.prepareCompaction(context.Background(), rt.sessionMeta.ID)
+	prepared, err := rt.prepareCompaction(ctx, sessionID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := prepared.execute(context.Background())
+	result, err := prepared.execute(ctx)
 	rt.finishCompactionActivityWithRelease(err, prepared.release)
 	if err != nil || provider.calls != 1 {
 		t.Fatalf("execute err = %v; native calls = %d", err, provider.calls)
@@ -179,6 +245,18 @@ func TestServeRuntimeCompactSessionFallsBackWhenNativeCompactionFails(t *testing
 	}
 	if rt.sessionMeta.CompactionCount != 1 {
 		t.Fatalf("compaction count = %d, want 1", rt.sessionMeta.CompactionCount)
+	}
+	if state, err := stateStore.LoadProviderState(ctx, sessionID, "mock"); err != nil || len(state) != 0 || provider.imported != "" {
+		t.Fatalf("stale continuation: live=%q, durable=%q, error=%v", provider.imported, state, err)
+	}
+	if state, err := stateStore.LoadProviderState(ctx, sessionID, "other-provider"); err != nil || len(state) != 0 {
+		t.Fatalf("another provider's stale checkpoint: state=%q, error=%v", state, err)
+	}
+	if _, err := rt.Run(ctx, true, false, []core.Message{core.UserText("next question")}, core.Request{SessionID: sessionID}); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if provider.imported != "" {
+		t.Fatalf("next run restored stale continuation %q", provider.imported)
 	}
 }
 

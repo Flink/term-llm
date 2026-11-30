@@ -2,10 +2,11 @@ package engine
 
 import (
 	"context"
-	"github.com/term-llm/term-llm/internal/llm/core"
-	corestream "github.com/term-llm/term-llm/internal/llm/core/stream"
+	"errors"
 	"strings"
 
+	"github.com/term-llm/term-llm/internal/llm/core"
+	corestream "github.com/term-llm/term-llm/internal/llm/core/stream"
 	"github.com/term-llm/term-llm/internal/runtimeoutput"
 )
 
@@ -79,20 +80,27 @@ func (c *runCompactionController) eligible(messages []core.Message) bool {
 }
 
 func (c *runCompactionController) apply(result *CompactionResult) bool {
-	if result != nil {
-		result.NewMessages = restoreToolDiscoveryReplay(result.NewMessages, collectToolDiscoveryReplay(c.req.Messages))
+	if result == nil {
+		c.lifecycle.end(errors.New("compaction produced no result"))
+		return false
 	}
+	result.NewMessages = restoreToolDiscoveryReplay(result.NewMessages, collectToolDiscoveryReplay(c.req.Messages))
 	if err := c.engine.PrepareCompactionContext(c.ctx, c.req.SessionID, c.req.Tools, result); err != nil {
 		runtimeoutput.Warn("compaction plan restoration failed; continuing without it", "error", err)
 	}
+	previousRoutingID := c.req.CacheRoutingID
+	c.req.CacheRoutingID = result.EnsureCacheRoutingID()
+	// The summary may have advanced live provider state. Never continue from
+	// it, even if the owner cannot commit the compacted transcript.
+	resetProviderConversation(c.engine.provider)
 	if cb := c.engine.getCompactionCallback(); cb != nil {
 		if err := cb(c.ctx, result); err != nil {
+			c.req.CacheRoutingID = previousRoutingID
 			runtimeoutput.Debug("compaction callback failed", "error", err)
 			c.lifecycle.end(err)
 			return false
 		}
 	}
-	resetProviderConversation(c.engine.provider)
 	c.req.Messages = result.ActiveMessages()
 	c.resumePending = true
 	c.engine.callbackMu.Lock()
@@ -229,7 +237,7 @@ func (c *runCompactionController) maybeAfterResponse(pending []core.Message) boo
 		c.lifecycle.end(err)
 		return false
 	}
-	result, err := env.Compact(c.ctx, c.engine.provider, c.req.Model, c.systemPrompt, nonSystemMessages(c.req.Messages), *c.config)
+	result, err := c.compactCached(c.req.Messages)
 	if err != nil {
 		runtimeoutput.Debug("post-response compaction failed", "error", err)
 		c.lifecycle.end(err)
@@ -242,13 +250,16 @@ func (c *runCompactionController) beforeTurn() error {
 	if c.config == nil || !c.eligible(c.req.Messages) {
 		return nil
 	}
-	if c.hardReached(c.req.Messages) {
+	softReached := !c.softInjected && len(c.req.Tools) > 0 && c.softReached(c.req.Messages)
+	// Providers that execute tools inside their stream must use the isolated
+	// helper, even at the soft threshold, rather than a tool-enabled brief.
+	if c.hardReached(c.req.Messages) || (softReached && c.engine.provider.Capabilities().InlineToolLoop) {
 		c.lifecycle.begin()
 		if err := c.send.Send(core.Event{Type: core.EventPhase, Text: PhaseCompactingSummarizeHistory}); err != nil {
 			c.lifecycle.end(err)
 			return err
 		}
-		result, err := env.Compact(c.ctx, c.engine.provider, c.req.Model, c.systemPrompt, nonSystemMessages(c.req.Messages), *c.config)
+		result, err := c.compactCached(c.req.Messages)
 		if err == nil {
 			c.apply(result)
 		} else {
@@ -258,7 +269,7 @@ func (c *runCompactionController) beforeTurn() error {
 		}
 		return nil
 	}
-	if !c.softInjected && len(c.req.Tools) > 0 && c.softReached(c.req.Messages) {
+	if softReached {
 		c.lifecycle.begin()
 		if err := c.send.Send(core.Event{Type: core.EventPhase, Text: PhaseCompactingWriteBrief}); err != nil {
 			c.lifecycle.end(err)
@@ -266,11 +277,7 @@ func (c *runCompactionController) beforeTurn() error {
 		}
 		c.beginSoft()
 		c.req.Messages = append(c.req.Messages, core.UserText(ContextContinuationBriefPrompt))
-		if c.engine.provider.Capabilities().SupportsToolChoice {
-			c.req.ToolChoice = core.ToolChoice{Mode: core.ToolChoiceNone}
-		} else {
-			c.req.Tools = nil
-		}
+		c.req.ToolChoice = briefToolChoice(c.req.ToolChoice)
 	}
 	return nil
 }

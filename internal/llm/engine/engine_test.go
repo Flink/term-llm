@@ -3181,8 +3181,10 @@ func TestRunLoopSoftThresholdCheckpointsCompactsAndContinues(t *testing.T) {
 	if got := core.CollectTextParts(first.Messages[len(first.Messages)-1].Parts); !strings.Contains(got, ContextContinuationBriefPrompt) {
 		t.Fatalf("first call missing continuation brief prompt: %.120q", got)
 	}
-	if first.ToolChoice.Mode != core.ToolChoiceNone {
-		t.Fatalf("first ToolChoice = %q, want none", first.ToolChoice.Mode)
+	// The brief must keep the conversation's tool surface: the ChatGPT backend
+	// renders tool_choice into the prefix, so "none" would miss the cache.
+	if first.ToolChoice.Mode == core.ToolChoiceNone || len(first.Tools) != 1 {
+		t.Fatalf("brief request tool_choice = %q with %d tools, want the conversation's tool surface", first.ToolChoice.Mode, len(first.Tools))
 	}
 	for i, call := range provider.calls {
 		last := core.CollectTextParts(call.Messages[len(call.Messages)-1].Parts)
@@ -7011,6 +7013,10 @@ func TestEngineForcedRetrySurvivesUncommittedStreamRetry(t *testing.T) {
 	}
 }
 
+func isSoftBriefRequest(req core.Request) bool {
+	return len(req.Messages) > 0 && strings.TrimSpace(core.CollectTextParts(req.Messages[len(req.Messages)-1].Parts)) == strings.TrimSpace(ContextContinuationBriefPrompt)
+}
+
 // A soft-compaction summary that runs in place of the owed forced retry must not
 // spend it: the retry follows the summary, still forced.
 func TestEngineForcedRetrySurvivesSoftCompaction(t *testing.T) {
@@ -7027,7 +7033,7 @@ func TestEngineForcedRetrySurvivesSoftCompaction(t *testing.T) {
 			case call == 0:
 				// Ignore the force; report enough usage to cross the soft threshold.
 				return []core.Event{{Type: core.EventTextDelta, Text: "ignored"}, {Type: core.EventUsage, Use: &core.Usage{InputTokens: 180, OutputTokens: 2}}}
-			case req.ToolChoice.Mode == core.ToolChoiceNone:
+			case isSoftBriefRequest(req):
 				return []core.Event{{Type: core.EventTextDelta, Text: "checkpoint: brief"}, {Type: core.EventUsage, Use: &core.Usage{InputTokens: 60, OutputTokens: 2}}}
 			case req.ToolChoice.Mode == core.ToolChoiceName:
 				return []core.Event{{Type: core.EventToolCall, Tool: &core.ToolCall{ID: "call-1", Name: name, Arguments: json.RawMessage(`{}`)}}, {Type: core.EventUsage, Use: &core.Usage{InputTokens: 20, OutputTokens: 2}}}
@@ -7067,8 +7073,12 @@ func TestEngineForcedRetrySurvivesSoftCompaction(t *testing.T) {
 	briefSeen := false
 	for _, call := range provider.calls {
 		modes = append(modes, string(call.ToolChoice.Mode))
-		if call.ToolChoice.Mode == core.ToolChoiceNone {
+		if isSoftBriefRequest(call) {
 			briefSeen = true
+			// A forced choice would leave no room for the brief's text.
+			if call.ToolChoice.Mode != core.ToolChoiceAuto {
+				t.Fatalf("brief tool_choice = %q, want the forced choice relaxed to auto", call.ToolChoice.Mode)
+			}
 		}
 	}
 	if !briefSeen {

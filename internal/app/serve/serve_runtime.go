@@ -959,7 +959,7 @@ func (rt *serveRuntime) restorePersistedHistory(ctx context.Context, sess *sessi
 	}
 	rt.history = llmMsgs
 	rt.historyPersisted = true
-	if rt.inputs.Load() != nil {
+	if rt.inputs.Load() != nil || !rt.borrowedEngine { // Durable API continuations have no UI selection.
 		applyPersistedContextEstimate(rt.engine, sess)
 	}
 	return true
@@ -1834,18 +1834,8 @@ func (rt *serveRuntime) runOnce(ctx context.Context, stateful bool, replaceHisto
 		}
 	}()
 
-	messages := make([]core.Message, 0, len(baseHistory)+len(inputMessages)+1)
-	systemPromptInjected := rt.systemPrompt != "" && !containsSystemMessage(baseHistory) && !containsSystemMessage(inputMessages)
-	if systemPromptInjected {
-		messages = append(messages, core.SystemText(rt.systemPrompt))
-	}
-	messages = append(messages, baseHistory...)
-	messages = append(messages, inputMessages...)
-
-	req.Messages = messages
-	if selected := rt.inputs.Load(); selected != nil {
-		req.Messages = session.ProjectSelectedSessionPrompt(req.Messages, selected.Prompt)
-	}
+	messages, systemPromptInjected := rt.turnMessages(baseHistory, inputMessages)
+	req.Messages = rt.projectSessionPrompt(messages)
 	// The runtime's restored session/worktree binding is authoritative for both
 	// local tools and local CLI providers. Keep caller-supplied values only when
 	// this runtime has no explicit base directory.

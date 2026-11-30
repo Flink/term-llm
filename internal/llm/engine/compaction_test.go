@@ -7,6 +7,36 @@ import (
 	"github.com/term-llm/term-llm/internal/llm/core"
 )
 
+func TestEstimateMessageTokensIsAdditive(t *testing.T) {
+	msgs := []core.Message{
+		core.SystemText("system prompt"),
+		core.UserText("first question"),
+		{Role: core.RoleAssistant, Parts: []core.Part{{
+			Type:                      core.PartText,
+			Text:                      "first answer",
+			ReasoningContent:          "a short summary",
+			ReasoningSummaryParts:     []string{" a short summary "},
+			ReasoningEncryptedContent: "opaque replay",
+		}}},
+		{Role: core.RoleEvent, Parts: []core.Part{{Type: core.PartText, Text: "event"}}},
+		core.UserText("follow-up question"),
+		{Role: core.RoleAssistant, Parts: []core.Part{{
+			Type:                      core.PartText,
+			Text:                      "second answer",
+			ReasoningContent:          "raw thinking",
+			ReasoningEncryptedContent: "thinking signature",
+		}}},
+	}
+
+	want := 0
+	for _, msg := range msgs {
+		want += estimateSingleMessageTokens(msg)
+	}
+	if got := EstimateMessageTokens(msgs); got != want {
+		t.Errorf("EstimateMessageTokens = %d, want sum of per-message estimates %d", got, want)
+	}
+}
+
 func TestTrimMessagesToFit(t *testing.T) {
 	sys := core.SystemText("system prompt")
 	// Each message is ~5 tokens (20 bytes / 4)

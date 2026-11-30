@@ -252,6 +252,13 @@ type Request struct {
 	Model      string
 	SessionID  string // Optional session ID for provider-side continuity/caching hints
 	WorkingDir string // Optional working directory for local subprocess providers
+	// CacheRoutingID selects which provider-side prompt cache serves this
+	// conversation. Empty means SessionID. Forks inherit their source's ID and
+	// each compaction issues a new one. ChatGPT sends it as the session_id
+	// header; it is unrelated to the request-body prompt_cache_key, and other
+	// providers ignore it. SessionID, not this, owns connections and response
+	// chains.
+	CacheRoutingID string
 	// Ephemeral marks one-shot internal requests (title generation, summaries,
 	// vision helpers) that must not participate in provider-side conversation/session
 	// state. Stateful providers should avoid resuming an existing session and must

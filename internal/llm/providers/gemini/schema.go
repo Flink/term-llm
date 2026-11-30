@@ -1,5 +1,10 @@
 package gemini
 
+import (
+	"maps"
+	"slices"
+)
+
 // normalizeSchemaForGemini ensures schema meets Gemini's requirements by removing
 // unsupported format values and ensuring required fields are complete.
 func normalizeSchemaForGemini(schema map[string]interface{}) map[string]interface{} {
@@ -80,12 +85,9 @@ func normalizeGeminiSchemaRecursive(schema map[string]interface{}) map[string]in
 			}
 		}
 
-		// Ensure required includes all property keys for Gemini
-		required := make([]string, 0, len(props))
-		for key := range props {
-			required = append(required, key)
-		}
-		schema["required"] = required
+		// Require every property, sorted so the tool schema is identical on
+		// every request (map order is random) and stays prompt-cacheable.
+		schema["required"] = slices.Sorted(maps.Keys(props))
 	}
 
 	// Handle array items

@@ -24,6 +24,7 @@ func (e *Engine) runSimpleScratchpad(ctx context.Context, req core.Request, send
 		if err != nil {
 			return err
 		}
+		e.rememberTurnRequest(req)
 
 		var scratchpadHasDiscardableOutput bool
 		var textBuilder strings.Builder

@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/term-llm/term-llm/internal/llm/core"
+	"github.com/term-llm/term-llm/internal/llm/engine"
 	"github.com/term-llm/term-llm/internal/llm/mockprovider"
 	"github.com/term-llm/term-llm/internal/testutil"
 )
@@ -66,6 +68,100 @@ func TestEngineHarness_MultiTurnConversation(t *testing.T) {
 		t.Fatalf("Run() turn 2 error = %v", err)
 	}
 	testutil.AssertContains(t, output2, "I'm doing well")
+}
+
+func TestEngineHarness_ColdHistoryIgnoresEncryptedReasoningForCompaction(t *testing.T) {
+	t.Parallel()
+
+	h := testutil.NewEngineHarness()
+	h.Engine.SetCompaction(250_000, engine.DefaultCompactionConfig())
+	h.Provider.AddTextResponse("follow-up answer").AddTextResponse("unexpected second response")
+
+	// This fresh engine has no provider usage baseline, as after a fork.
+	// The history has ~20k visible tokens; charging for 880 KB of replay data
+	// at four bytes per token would push it over the 237,500 hard threshold.
+	replay := strings.Repeat("abcd", 110_000)
+	first := core.AssistantText(strings.Repeat("old response text.  ", 2_000))
+	first.Parts[0].ReasoningEncryptedContent = replay
+	second := core.AssistantText(strings.Repeat("more response text. ", 2_000))
+	second.Parts[0].ReasoningEncryptedContent = replay
+	messages := []core.Message{
+		core.UserText("start"), first,
+		core.UserText("go on"), second,
+		core.UserText("follow up"),
+	}
+
+	// A tool-enabled request exercises the turn loop's pre-turn compaction.
+	tool := h.AddMockTool("read_file", "unused")
+	output, err := h.Run(t.Context(), core.Request{Messages: messages, Tools: []core.ToolSpec{tool.Spec()}})
+	if err != nil {
+		t.Fatalf("Run() error = %v", err)
+	}
+	for _, event := range h.Events {
+		if event.Type == core.EventCompaction {
+			t.Error("unexpected compaction of cold history with encrypted reasoning")
+		}
+	}
+	requests := h.Provider.RecordedRequests()
+	if len(requests) != 1 || requests[0].Ephemeral {
+		t.Fatalf("expected one normal provider request and no summarizer call, got %d requests", len(requests))
+	}
+	if !reflect.DeepEqual(requests[0].Messages, messages) {
+		t.Error("provider did not receive the original history, including encrypted replay")
+	}
+	if output != "follow-up answer" {
+		t.Errorf("answer = %q, want follow-up answer", output)
+	}
+}
+
+func TestEngineHarness_RotatesCacheRoutingIDMidToolLoop(t *testing.T) {
+	t.Parallel()
+
+	h := testutil.NewEngineHarness()
+	h.Engine.SetCompaction(1000, engine.DefaultCompactionConfig())
+	tool := h.AddMockTool("lookup", "tool result")
+	h.Provider.AddTurn(mockprovider.MockTurn{
+		ToolCalls: []core.ToolCall{{ID: "call-1", Name: "lookup", Arguments: json.RawMessage(`{}`)}},
+		Usage:     core.Usage{InputTokens: 950, OutputTokens: 1},
+	}).AddTextResponse("compaction summary").AddTextResponse("answer after compaction")
+
+	var compactionRoutingID string
+	h.Engine.SetCompactionCallback(func(_ context.Context, result *engine.CompactionResult) error {
+		compactionRoutingID = result.CacheRoutingID
+		return nil
+	})
+	const sessionID, originalRoutingID = "real-session", "shared-affinity"
+	output, err := h.Run(t.Context(), core.Request{
+		SessionID: sessionID, CacheRoutingID: originalRoutingID,
+		Messages: []core.Message{core.UserText("previous question"), core.AssistantText("prior answer"), core.UserText("use the tool")},
+		Tools:    []core.ToolSpec{tool.Spec()},
+	})
+	if err != nil || output != "answer after compaction" {
+		t.Fatalf("Run() = %q, %v", output, err)
+	}
+	requests := h.Provider.RecordedRequests()
+	if len(requests) != 3 || requests[0].Ephemeral || requests[1].Ephemeral || requests[2].Ephemeral {
+		t.Fatalf("expected a tool turn, an inline summary, and a resumed turn; got %d requests", len(requests))
+	}
+	// The summary is one more request in the live conversation, so it reuses
+	// the conversation's cached prefix: same session, routing ID, tools and
+	// history, with only the compaction prompt appended.
+	turn, summary := requests[0], requests[1]
+	if turn.CacheRoutingID != originalRoutingID || summary.CacheRoutingID != originalRoutingID || summary.SessionID != sessionID {
+		t.Fatalf("tool turn and summary routing IDs = %q and %q, summary session = %q", turn.CacheRoutingID, summary.CacheRoutingID, summary.SessionID)
+	}
+	if !reflect.DeepEqual(summary.Tools, turn.Tools) || summary.ToolChoice != turn.ToolChoice {
+		t.Fatalf("summary tools/choice = %v/%v, want the turn's %v/%v", summary.Tools, summary.ToolChoice, turn.Tools, turn.ToolChoice)
+	}
+	if n := len(turn.Messages); len(summary.Messages) <= n || !reflect.DeepEqual(summary.Messages[:n], turn.Messages) {
+		t.Fatal("summary history does not start with the tool turn's exact history")
+	}
+	if last := core.MessageText(summary.Messages[len(summary.Messages)-1]); last != engine.CompactionPrompt {
+		t.Fatalf("summary ends with %.60q, want the compaction prompt", last)
+	}
+	if got := requests[2]; got.CacheRoutingID == "" || got.CacheRoutingID == originalRoutingID || got.CacheRoutingID != compactionRoutingID || got.SessionID != sessionID {
+		t.Fatalf("resumed request routing ID = %q, callback routing ID = %q, session ID = %q", got.CacheRoutingID, compactionRoutingID, got.SessionID)
+	}
 }
 
 func TestEngineHarness_ToolCall(t *testing.T) {

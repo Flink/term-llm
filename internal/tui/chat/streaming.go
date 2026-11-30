@@ -886,6 +886,7 @@ func (m *Model) startStreamTurn(content string, barrier *agentBarrierTurn) tea.C
 		req := core.Request{
 			Resume:                  continuation,
 			SessionID:               m.sess.ID,
+			CacheRoutingID:          m.sess.CacheRoutingID,
 			WorkingDir:              m.effectiveWorkingDir(),
 			Model:                   strings.TrimSpace(m.modelName),
 			Messages:                messages,
@@ -958,6 +959,7 @@ func (m *Model) startStreamTurn(content string, barrier *agentBarrierTurn) tea.C
 					Engine:                    m.engine,
 					ProviderInstance:          m.provider,
 					SessionID:                 req.SessionID,
+					CacheRoutingID:            req.CacheRoutingID,
 					Cwd:                       req.WorkingDir,
 					DeferSession:              true,
 					DisableRuntimePersistence: true,

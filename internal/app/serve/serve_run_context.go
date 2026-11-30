@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/term-llm/term-llm/internal/llm/core"
+	"github.com/term-llm/term-llm/internal/session"
 	"github.com/term-llm/term-llm/internal/tools"
 )
 
@@ -60,5 +61,17 @@ func (rt *serveRuntime) prepareRunContext(ctx context.Context, collaboration too
 		req.Model = model
 	}
 	req.ReasoningEffort = effort
+	if rt.sessionMeta != nil && rt.sessionMeta.ID == req.SessionID {
+		req.CacheRoutingID = rt.sessionMeta.CacheRoutingID
+	}
 	return ctx, model, effort
+}
+
+// runnerCacheRoutingID prefers persisted metadata. A deferred-session caller
+// such as the TUI supplies its own metadata instead.
+func runnerCacheRoutingID(sess *session.Session, callerRoutingID string) string {
+	if sess != nil {
+		return sess.CacheRoutingID
+	}
+	return callerRoutingID
 }

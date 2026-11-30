@@ -53,6 +53,7 @@ type ResponsesClient struct {
 	wsMu                       sync.Mutex
 	wsConn                     *responsesWebSocketConnection
 	wsConnSessionID            string
+	wsConnCacheRoutingID       string
 	wsConnBetaHeader           string
 	wsLastRequest              *ResponsesRequest
 	wsContinuationBaseline     *responsesWebSocketContinuationBaseline
@@ -98,6 +99,7 @@ type ResponsesRequest struct {
 	PreviousResponseID              string                       `json:"previous_response_id,omitempty"`
 	ServiceTier                     string                       `json:"service_tier,omitempty"`
 	SessionID                       string                       `json:"-"`
+	CacheRoutingID                  string                       `json:"-"` // Sent as the session_id header; empty uses SessionID.
 	ForceHTTP                       bool                         `json:"-"` // Bypass WebSocket for request features that require HTTP/SSE.
 	ForceWebSocket                  bool                         `json:"-"` // Require WebSocket and never downgrade this request to HTTP/SSE.
 	ExtraHeaders                    map[string]string            `json:"-"` // Request-scoped headers (combined with client headers).

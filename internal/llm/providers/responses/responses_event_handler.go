@@ -20,6 +20,9 @@ type responsesStreamEventHandler struct {
 	hasFinalAnswer                 bool
 	outputItems                    []ResponsesInputItem
 	replayItems                    []ProviderReplayItem
+	replayItemHeaders              []responsesOutputItemHeader
+	terminalOutput                 []responsesOutputItemHeader
+	hasUnreplayedDiscovery         bool
 	visibleMessageByOutputIndex    map[int]bool
 	visibleMessageByItemID         map[string]bool
 	textByOutputIndex              map[int]*strings.Builder
@@ -58,8 +61,14 @@ func newResponsesStreamEventHandler(client *ResponsesClient, responseStateGenera
 
 func (h *responsesStreamEventHandler) Emitted() bool { return h.emitted }
 
-func (h *responsesStreamEventHandler) OutputItems() []ResponsesInputItem {
-	return append([]ResponsesInputItem(nil), h.outputItems...)
+// ReplayInputItems returns the output items exactly as the provider sent
+// them: the form a transcript replays on the next request.
+func (h *responsesStreamEventHandler) ReplayInputItems() []ResponsesInputItem {
+	items := make([]ResponsesInputItem, len(h.replayItems))
+	for i, item := range h.replayItems {
+		items[i] = ResponsesInputItem{Raw: item.Raw}
+	}
+	return items
 }
 
 func (h *responsesStreamEventHandler) FunctionCallIDs() []string {
@@ -311,10 +320,10 @@ func (h *responsesStreamEventHandler) handleOutputItemAdded(ctx responsesEventCo
 		return fmt.Errorf("decode Responses API added output item type: %w", err)
 	}
 	var item responsesOutputItem
-	if itemType.Type != "tool_search_call" {
-		if err := json.Unmarshal(envelope.Item, &item); err != nil {
-			return fmt.Errorf("decode Responses API added output item: %w", err)
-		}
+	if itemType.Type == "tool_search_call" {
+		h.hasUnreplayedDiscovery = true
+	} else if err := json.Unmarshal(envelope.Item, &item); err != nil {
+		return fmt.Errorf("decode Responses API added output item: %w", err)
 	}
 	return h.recordAddedOutputItem(ctx, envelope.OutputIndex, itemType.Type, item)
 }
@@ -373,6 +382,9 @@ func (h *responsesStreamEventHandler) recordDoneItem(ctx responsesEventContext, 
 		return fmt.Errorf("decode Responses API output item type: %w", err)
 	}
 	if itemType.Type == "tool_search_call" {
+		// Discovery is emitted separately and rebuilt by the provider adapter,
+		// so neither replay nor normalized output can prove this item.
+		h.hasUnreplayedDiscovery = true
 		return h.handleToolDiscoveryDone(ctx, raw)
 	}
 	var item responsesOutputItem
@@ -386,6 +398,10 @@ func (h *responsesStreamEventHandler) recordDoneItem(ctx responsesEventContext, 
 	}
 	// json.RawMessage from the event decoder already owns these bytes.
 	h.replayItems = append(h.replayItems, ProviderReplayItem{Raw: raw})
+	h.replayItemHeaders = append(h.replayItemHeaders, item.responsesOutputItemHeader)
+	if normalized, ok := responsesOutputItemToInputItem(item); ok {
+		h.outputItems = append(h.outputItems, normalized)
+	}
 	return h.recordDoneOutputItem(ctx, outputIndex, item)
 }
 
@@ -419,7 +435,6 @@ func (h *responsesStreamEventHandler) handleToolDiscoveryDone(ctx responsesEvent
 func (h *responsesStreamEventHandler) recordDoneOutputItem(ctx responsesEventContext, outputIndex int, item responsesOutputItem) error {
 	switch item.Type {
 	case "function_call":
-		h.outputItems = append(h.outputItems, responsesOutputItemToInputItem(item)...)
 		h.toolState.FinishCall(outputIndex, item.CallID, item.Namespace, item.Name, item.Arguments)
 		h.toolState.SetCaller(outputIndex, item.Caller)
 		return nil
@@ -463,7 +478,6 @@ func (h *responsesStreamEventHandler) handleWebSearchDone(ctx responsesEventCont
 }
 
 func (h *responsesStreamEventHandler) handleReasoningDone(ctx responsesEventContext, outputIndex int, item responsesOutputItem) error {
-	h.outputItems = append(h.outputItems, responsesOutputItemToInputItem(item)...)
 	h.reasoningState.Finish(outputIndex, item.ID, item.EncryptedContent, item.Summary)
 	part := h.reasoningState.Part(outputIndex)
 	if part == nil || !h.reasoningState.NeedsFinalEvent(outputIndex) {
@@ -506,7 +520,6 @@ func (h *responsesStreamEventHandler) rootMessageVisible(index int, item respons
 }
 
 func (h *responsesStreamEventHandler) handleMessageDone(ctx responsesEventContext, outputIndex int, item responsesOutputItem) error {
-	h.outputItems = append(h.outputItems, responsesOutputItemToInputItem(item)...)
 	if !h.rootMessageVisible(outputIndex, item.responsesOutputItemHeader) {
 		h.rememberMessageVisibility(outputIndex, item.ID, false)
 		h.markMessageDone(outputIndex, item.ID)
@@ -694,6 +707,7 @@ func (h *responsesStreamEventHandler) handleResponseTerminal(ctx responsesEventC
 	h.recordUsage(event.Response.Usage)
 	h.terminationReason = strings.TrimPrefix(eventType, "response.")
 	if eventType != "response.incomplete" {
+		h.terminalOutput = event.Response.Output
 		return true, h.reconcileTerminalFinals(ctx, event.Response.Output)
 	}
 	if err := h.FinishIncomplete(ctx.send); err != nil {
@@ -830,21 +844,21 @@ func responsesWebSearchToolInfo(action responsesWebSearchAction) string {
 	return "(" + value + ")"
 }
 
-func responsesOutputItemToInputItem(item responsesOutputItem) []ResponsesInputItem {
+func responsesOutputItemToInputItem(item responsesOutputItem) (ResponsesInputItem, bool) {
 	switch item.Type {
 	case "function_call":
 		callID := strings.TrimSpace(item.CallID)
 		if callID == "" {
-			return nil
+			return ResponsesInputItem{}, false
 		}
 		args := strings.TrimSpace(item.Arguments)
 		if args == "" {
 			args = "{}"
 		}
-		return []ResponsesInputItem{{Type: "function_call", CallID: callID, Name: item.Name, Namespace: item.Namespace, Arguments: args, Caller: item.Caller}}
+		return ResponsesInputItem{Type: "function_call", CallID: callID, Name: item.Name, Namespace: item.Namespace, Arguments: args, Caller: item.Caller}, true
 	case "reasoning":
 		summary := responsesReasoningSummary(item.Summary)
-		return []ResponsesInputItem{{Type: "reasoning", ID: item.ID, EncryptedContent: item.EncryptedContent, Summary: &summary}}
+		return ResponsesInputItem{Type: "reasoning", ID: item.ID, EncryptedContent: item.EncryptedContent, Summary: &summary}, true
 	case "message":
 		var text strings.Builder
 		for _, content := range item.Content {
@@ -855,11 +869,11 @@ func responsesOutputItemToInputItem(item responsesOutputItem) []ResponsesInputIt
 			}
 		}
 		if text.Len() == 0 {
-			return nil
+			return ResponsesInputItem{}, false
 		}
-		return []ResponsesInputItem{{Type: "message", Role: "assistant", Content: text.String()}}
+		return ResponsesInputItem{Type: "message", Role: "assistant", Content: text.String()}, true
 	default:
-		return nil
+		return ResponsesInputItem{}, false
 	}
 }
 

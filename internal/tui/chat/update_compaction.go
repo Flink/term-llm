@@ -48,17 +48,9 @@ func (m *Model) handleCompactDone(msg compactDoneMsg) (tea.Model, tea.Cmd) {
 	m.messagesMu.Lock()
 	full := append([]session.Message(nil), m.messages...)
 	m.messagesMu.Unlock()
-	var updated []session.Message
-	var activeStart int
-	var refreshed *session.Session
-	if m.store != nil {
-		var err error
-		updated, activeStart, refreshed, err = session.ApplyCompaction(context.Background(), m.store, m.sess, full, msg.result)
-		if err != nil {
-			return m.showFooterError(fmt.Sprintf("Compaction finished, but saving failed: %v", err))
-		}
-	} else {
-		updated, activeStart, refreshed, _ = session.ApplyCompaction(context.Background(), nil, m.sess, full, msg.result)
+	updated, activeStart, refreshed, err := session.ApplyCompaction(context.Background(), m.store, m.sess, full, msg.result)
+	if err != nil {
+		return m.showFooterError(fmt.Sprintf("Compaction finished, but saving failed: %v", err))
 	}
 	m.setStreamingContextMessages(msg.result.ActiveMessages())
 	m.applyCompactionToUI(compactionAppliedMsg{

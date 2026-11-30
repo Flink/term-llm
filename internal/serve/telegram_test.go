@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -4645,13 +4646,15 @@ func TestHandleMessage_PhotoInterruptCancelsAndPreservesImage(t *testing.T) {
 // Exercise the Telegram/runner handoff directly; the runtime's compaction
 // algorithm is covered separately by TestServeRuntimeCompactionCallbackUpdatesActiveContext.
 type telegramCompactionRunner struct {
-	requests     [][]core.Message
-	failFirst    bool
-	suspendFirst bool
+	requests          [][]core.Message
+	requestRoutingIDs []string
+	failFirst         bool
+	suspendFirst      bool
 }
 
 func (r *telegramCompactionRunner) Run(ctx context.Context, req runpkg.Request, sink runpkg.EventSink) (runpkg.Result, error) {
 	r.requests = append(r.requests, append([]core.Message(nil), req.Messages...))
+	r.requestRoutingIDs = append(r.requestRoutingIDs, req.CacheRoutingID)
 	emit := func(text string) error {
 		msg := core.AssistantText(text)
 		if err := req.OnResponseCompleted(ctx, 0, msg, core.TurnMetrics{}); err != nil {
@@ -4666,10 +4669,11 @@ func (r *telegramCompactionRunner) Run(ctx context.Context, req runpkg.Request, 
 		if req.OnCompaction != nil {
 			// Two compactions in one run must use the latest boundary, without
 			// dropping pre-boundary output from the transcript.
-			for _, summary := range []string{"superseded summary", "[Context Compaction] compact summary"} {
-				if err := req.OnCompaction(ctx, &engine.CompactionResult{NewMessages: []core.Message{
-					core.SystemText("be helpful"), core.UserText(summary), core.AssistantText("retained tail"),
-				}}); err != nil {
+			for i, summary := range []string{"superseded summary", "[Context Compaction] compact summary"} {
+				if err := req.OnCompaction(ctx, &engine.CompactionResult{
+					CacheRoutingID: fmt.Sprintf("compacted-%d", i+1),
+					NewMessages:    []core.Message{core.SystemText("be helpful"), core.UserText(summary), core.AssistantText("retained tail")},
+				}); err != nil {
 					return runpkg.Result{}, err
 				}
 			}
@@ -4755,6 +4759,9 @@ func TestStreamReply_RetainsCompactedContextAndFullTranscript(t *testing.T) {
 				} else if err := mgr.streamReply(ctx, bot, sess, 42, core.UserText(input)); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if want := []string{"", "compacted-2", "compacted-2"}; !slices.Equal(runner.requestRoutingIDs, want) {
+				t.Fatalf("request cache routing IDs = %v, want %v", runner.requestRoutingIDs, want)
 			}
 			textOf := func(messages []core.Message) string {
 				var b strings.Builder

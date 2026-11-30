@@ -163,5 +163,6 @@ func (e *Engine) openProviderTurnStream(ctx context.Context, req *core.Request, 
 		return nil, err
 	}
 
+	e.rememberTurnRequest(*req)
 	return stream, nil
 }

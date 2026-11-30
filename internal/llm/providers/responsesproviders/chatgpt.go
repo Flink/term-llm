@@ -334,10 +334,8 @@ func (p *ChatGPTProvider) Stream(ctx context.Context, req Request) (Stream, erro
 	}
 	history := scanResponsesHistory(req.Messages)
 
-	// Send system messages via the instructions field but leave the transcript in
-	// raw message form so the Responses client can lazily build a continuation-only
-	// suffix on follow-up WebSocket turns. Native discovery replay is translated
-	// here, at the exact capable adapter boundary, rather than in ToolSpec.
+	// Keep the transcript in raw message form for lazy input construction.
+	// Translate native discovery replay at this adapter boundary, not in ToolSpec.
 	messages := req.Messages
 	if req.NativeToolDiscovery != nil || history.HasDiscoveryParts {
 		var err error
@@ -346,23 +344,24 @@ func (p *ChatGPTProvider) Stream(ctx context.Context, req Request) (Stream, erro
 			return nil, fmt.Errorf("translate native tool discovery replay: %w", err)
 		}
 	}
-	instructions := collectRoleText(messages, RoleSystem)
 
+	// GPT-6.2+ bills top-level instructions uncached after input. Like Codex
+	// #51156 and our OpenAI adapter, send system messages as developer input.
+	// Keep later system updates in place so the earlier prefix stays cacheable.
 	responsesReq := ResponsesRequest{
-		Model:                           model,
-		Instructions:                    instructions,
-		Messages:                        messages,
-		IncludeDeveloperInContinuation:  req.IncludeDeveloperInContinuation,
-		FileUploadPolicy:                p.effectiveFileUploadPolicy(),
-		ExtractInstructionsFromMessages: true,
-		Tools:                           tools,
-		Include:                         []string{"reasoning.encrypted_content"},
-		// The ChatGPT Codex backend's implicit prefix caching regresses for long
-		// prompts when prompt_cache_key is present. Keep session_id for routing and
-		// WebSocket continuation, but let the backend choose its cache route.
-		Store:          boolPtr(false),
-		Stream:         true,
-		SessionID:      req.SessionID,
+		Model:                          model,
+		Messages:                       messages,
+		IncludeDeveloperInContinuation: req.IncludeDeveloperInContinuation,
+		FileUploadPolicy:               p.effectiveFileUploadPolicy(),
+		Tools:                          tools,
+		Include:                        []string{"reasoning.encrypted_content"},
+		Store:                          boolPtr(false),
+		Stream:                         true,
+		SessionID:                      req.SessionID,
+		// The backend picks a warm prompt cache by the session_id header, which
+		// carries CacheRoutingID. The body prompt_cache_key had no measurable
+		// effect in live tests, so it stays unset.
+		CacheRoutingID: req.CacheRoutingID,
 		ForceWebSocket: req.NativeToolDiscovery != nil || history.HasDiscoveryParts,
 	}
 

@@ -98,6 +98,10 @@ type Session struct {
 	ParentID   string `json:"parent_id,omitempty"`   // For session branching
 	IsSubagent bool   `json:"is_subagent,omitempty"` // True if this is a subagent session
 
+	// CacheRoutingID is the persisted core.Request.CacheRoutingID: inherited by
+	// forks and replaced on each compaction. Empty uses ID.
+	CacheRoutingID string `json:"cache_routing_id,omitempty"`
+
 	// Session settings (restored on resume unless overridden)
 	Search bool   `json:"search,omitempty"` // Web search enabled
 	Tools  string `json:"tools,omitempty"`  // Enabled tools (comma-separated)

@@ -180,6 +180,7 @@ func (s *SQLiteStore) setCurrentColumns() {
 	s.hasPinned = true
 	s.hasPinOrder = true
 	s.hasModelPolicy = true
+	s.hasCacheRoutingID = true
 	s.hasTitleSkippedAt = true
 	s.hasLastUserMessageAt = true
 	s.hasLastMessageAt = true
@@ -273,6 +274,8 @@ func (s *SQLiteStore) probeSessionColumns() {
 			s.hasPinned = true
 		case "model_policy":
 			s.hasModelPolicy = true
+		case "cache_routing_id":
+			s.hasCacheRoutingID = true
 		case "pin_order":
 			s.hasPinOrder = true
 		case "title_skipped_at":
@@ -421,7 +424,7 @@ func (s *SQLiteStore) sessionSelectCols() string {
 	} else {
 		base += ", NULL AS model_policy"
 	}
-	return base + ", " + s.createdByColumn("") + ", " + s.branchParentSessionColumns()
+	return base + ", " + s.createdByColumn("") + ", " + s.branchParentSessionColumns() + ", " + s.cacheRoutingIDColumn()
 }
 
 // scanSessionRow scans a session row into a Session struct. The flags
@@ -469,7 +472,7 @@ func scanSessionRow(row *sql.Row, hasGeneratedTitles, hasCacheWriteTokens, hasCo
 		scanArgs = append(scanArgs, &sess.CompactionCount)
 	}
 
-	scanArgs = append(scanArgs, &modelPolicyRaw, &sess.CreatedBy, &sess.BranchParentSessionID, &sess.BranchParentNumber)
+	scanArgs = append(scanArgs, &modelPolicyRaw, &sess.CreatedBy, &sess.BranchParentSessionID, &sess.BranchParentNumber, &sess.CacheRoutingID)
 	err := row.Scan(scanArgs...)
 	if err == sql.ErrNoRows {
 		return nil, nil

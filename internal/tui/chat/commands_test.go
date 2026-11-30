@@ -2472,6 +2472,27 @@ func TestUpdate_CompactDone_SuccessUsesFooterMessage(t *testing.T) {
 	}
 }
 
+func TestUpdate_CompactDone_RotatesCacheRoutingID(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		store session.Store
+	}{
+		{"without store", nil},
+		{"failed refresh", &mockStore{getErr: errors.New("refresh failed")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newTestChatModel(false)
+			m.store = tc.store
+			m.sess = &session.Session{ID: "session", CacheRoutingID: "old-routing-id"}
+			result := &engine.CompactionResult{CacheRoutingID: "new-routing-id", NewMessages: []core.Message{core.UserText("summary")}}
+			updated, _ := m.Update(compactDoneMsg{result: result})
+			if got := updated.(*Model).sess.CacheRoutingID; got != result.CacheRoutingID {
+				t.Fatalf("in-memory cache routing ID = %q, want %q", got, result.CacheRoutingID)
+			}
+		})
+	}
+}
+
 func TestUpdate_CompactDone_PersistErrorDoesNotMutateMemory(t *testing.T) {
 	store := &mockStore{compactErr: errors.New("disk full")}
 	m := newTestChatModel(false)

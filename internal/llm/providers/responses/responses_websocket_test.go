@@ -2026,7 +2026,8 @@ func TestResponsesClientWebSocketReusesExactSocketOnlyForToolContinuation(t *tes
 			return
 		}
 		_ = conn.WriteJSON(map[string]any{"type": "response.output_item.added", "output_index": 0, "item": map[string]any{"type": "function_call", "call_id": "call_1", "name": "read_file"}})
-		_ = conn.WriteJSON(map[string]any{"type": "response.output_item.done", "output_index": 0, "item": map[string]any{"type": "function_call", "call_id": "call_1", "name": "read_file", "arguments": "{}"}})
+		// The provider ID is not present in the client's normalized function call.
+		_ = conn.WriteJSON(map[string]any{"type": "response.output_item.done", "output_index": 0, "item": map[string]any{"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "read_file", "arguments": "{}"}})
 		_ = conn.WriteJSON(map[string]any{"type": "response.completed", "response": map[string]any{"id": "resp_tool"}})
 
 		_, body, err = conn.ReadMessage()
@@ -2076,8 +2077,8 @@ func TestResponsesClientWebSocketReusesExactSocketOnlyForToolContinuation(t *tes
 	if secondRequest["previous_response_id"] != "resp_tool" {
 		t.Fatalf("previous_response_id = %#v, want resp_tool", secondRequest["previous_response_id"])
 	}
-	if !strings.Contains(toJSON(secondRequest["input"]), "call_1") {
-		t.Fatalf("continuation input = %#v, want call_1 output", secondRequest["input"])
+	if want := `[{"call_id":"call_1","output":"contents","type":"function_call_output"}]`; toJSON(secondRequest["input"]) != want {
+		t.Fatalf("continuation input = %s, want %s", toJSON(secondRequest["input"]), want)
 	}
 	client.wsMu.Lock()
 	retained := client.wsConn

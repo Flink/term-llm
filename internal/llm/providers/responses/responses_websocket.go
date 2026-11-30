@@ -3,7 +3,6 @@ package responses
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -876,7 +875,7 @@ func (c *ResponsesClient) streamWebSocketPrepared(ctx context.Context, req Respo
 
 		lastResponseID, _, stateSessionID := c.responseState()
 		if stateSessionID == wireReq.SessionID {
-			c.wsContinuationBaseline = newResponsesWebSocketContinuationBaseline(wireReq.SessionID, lastResponseID, fullRequestInput, handler.OutputItems())
+			c.wsContinuationBaseline = handler.webSocketContinuationBaseline(wireReq.SessionID, lastResponseID, fullRequestInput)
 		} else {
 			c.wsContinuationBaseline = nil
 		}
@@ -958,81 +957,6 @@ func isPreviousResponseIDRejected(err error) bool {
 		(strings.Contains(msg, "invalid") || strings.Contains(msg, "unsupported") || strings.Contains(msg, "not found"))
 }
 
-type responsesWebSocketContinuationBaseline struct {
-	sessionID      string
-	responseID     string
-	requestInput   [][sha256.Size]byte
-	responseOutput [][sha256.Size]byte
-}
-
-func newResponsesWebSocketContinuationBaseline(sessionID, responseID string, requestInput, responseOutput []ResponsesInputItem) *responsesWebSocketContinuationBaseline {
-	responseID = strings.TrimSpace(responseID)
-	if responseID == "" {
-		return nil
-	}
-	requestFingerprints, ok := responsesInputFingerprints(requestInput)
-	if !ok {
-		return nil
-	}
-	responseFingerprints, ok := responsesInputFingerprints(responseOutput)
-	if !ok {
-		return nil
-	}
-	return &responsesWebSocketContinuationBaseline{
-		sessionID:      sessionID,
-		responseID:     responseID,
-		requestInput:   requestFingerprints,
-		responseOutput: responseFingerprints,
-	}
-}
-
-func responsesInputFingerprints(items []ResponsesInputItem) ([][sha256.Size]byte, bool) {
-	fingerprints := make([][sha256.Size]byte, len(items))
-	for i, item := range items {
-		raw, err := json.Marshal(item)
-		if err != nil {
-			return nil, false
-		}
-		decoder := json.NewDecoder(bytes.NewReader(raw))
-		decoder.UseNumber()
-		var normalized any
-		if err := decoder.Decode(&normalized); err != nil {
-			return nil, false
-		}
-		canonical, err := json.Marshal(normalized)
-		if err != nil {
-			return nil, false
-		}
-		fingerprints[i] = sha256.Sum256(canonical)
-	}
-	return fingerprints, true
-}
-
-func (b *responsesWebSocketContinuationBaseline) incrementalSuffix(sessionID, responseID string, current []ResponsesInputItem) ([]ResponsesInputItem, bool) {
-	if b == nil || b.sessionID != sessionID || b.responseID != responseID {
-		return nil, false
-	}
-	currentFingerprints, ok := responsesInputFingerprints(current)
-	if !ok {
-		return nil, false
-	}
-	prefixLen := len(b.requestInput) + len(b.responseOutput)
-	if len(currentFingerprints) < prefixLen {
-		return nil, false
-	}
-	for i, expected := range b.requestInput {
-		if currentFingerprints[i] != expected {
-			return nil, false
-		}
-	}
-	for i, expected := range b.responseOutput {
-		if currentFingerprints[len(b.requestInput)+i] != expected {
-			return nil, false
-		}
-	}
-	return append([]ResponsesInputItem(nil), current[prefixLen:]...), true
-}
-
 func (c *ResponsesClient) prepareWebSocketContinuationLocked(req ResponsesRequest, buildContinuationInput func() []ResponsesInputItem, buildFullInput func() []ResponsesInputItem) ResponsesRequest {
 	lastResponseID, _, responseStateSessionID := c.responseState()
 	if responseStateSessionID != req.SessionID {
@@ -1107,6 +1031,7 @@ func responsesRequestNonInputEqual(prev, current ResponsesRequest) bool {
 		reflect.DeepEqual(prev.Include, current.Include) &&
 		reflect.DeepEqual(prev.ExtraHeaders, current.ExtraHeaders) &&
 		prev.PromptCacheKey == current.PromptCacheKey &&
+		prev.effectiveCacheRoutingID() == current.effectiveCacheRoutingID() &&
 		reflect.DeepEqual(prev.Store, current.Store) &&
 		reflect.DeepEqual(prev.Generate, current.Generate) &&
 		reflect.DeepEqual(prev.StreamOptions, current.StreamOptions)
@@ -1399,11 +1324,12 @@ func (c *ResponsesClient) ensureWebSocket(ctx context.Context, req ResponsesRequ
 	betaHeader := headerValueFold(c.ExtraHeaders, "OpenAI-Beta")
 	betaHeader = composeBetaHeader(betaHeader, headerValueFold(req.ExtraHeaders, "OpenAI-Beta"))
 	betaHeader = composeBetaHeader(betaHeader, responsesWebSocketBetaHeader)
+	cacheRoutingID := req.effectiveCacheRoutingID()
 	if c.wsConn != nil {
-		if c.wsConn.healthy() && c.wsConnSessionID == req.SessionID && c.wsConnBetaHeader == betaHeader && c.wsConn.reserveResponse(req.SessionID, req.PreviousResponseID, req.Input) {
+		if c.wsConn.healthy() && c.wsConnSessionID == req.SessionID && c.wsConnCacheRoutingID == cacheRoutingID && c.wsConnBetaHeader == betaHeader && c.wsConn.reserveResponse(req.SessionID, req.PreviousResponseID, req.Input) {
 			return c.wsConn, true, nil
 		}
-		// SessionID and feature betas are WebSocket handshake state. A read
+		// The session_id header and feature betas are handshake state. A read
 		// error also makes the connection ineligible for reuse, even when it
 		// arrived while no response stream was consuming application frames.
 		c.discardWebSocketLocked()
@@ -1422,9 +1348,7 @@ func (c *ResponsesClient) ensureWebSocket(ctx context.Context, req ResponsesRequ
 	if c.GetAuthHeader != nil {
 		header.Set("Authorization", c.GetAuthHeader())
 	}
-	if req.SessionID != "" {
-		header.Set("session_id", req.SessionID)
-	}
+	req.setSessionIDHeader(header)
 	applyResponsesHeaders(header, c.ExtraHeaders, req.ExtraHeaders)
 	// WebSocket transport and request-scoped feature betas are additive.
 	header.Set("OpenAI-Beta", betaHeader)
@@ -1438,10 +1362,12 @@ func (c *ResponsesClient) ensureWebSocket(ctx context.Context, req ResponsesRequ
 			lease.release()
 		}
 	}()
-	adoptConnection := func(conn *websocket.Conn) *responsesWebSocketConnection {
-		ws := newResponsesWebSocketConnection(conn, lease, req.SessionID, c.WebSocketIdleTimeout, c.WebSocketFirstEventTimeout, c.WebSocketParkedTimeout)
+	adoptConnection := func(conn *websocket.Conn) {
+		c.wsConn = newResponsesWebSocketConnection(conn, lease, req.SessionID, c.WebSocketIdleTimeout, c.WebSocketFirstEventTimeout, c.WebSocketParkedTimeout)
 		lease = nil
-		return ws
+		c.wsConnSessionID = req.SessionID
+		c.wsConnCacheRoutingID = cacheRoutingID
+		c.wsConnBetaHeader = betaHeader
 	}
 
 	connectTimeout := c.WebSocketConnectTimeout
@@ -1471,9 +1397,7 @@ func (c *ResponsesClient) ensureWebSocket(ctx context.Context, req ResponsesRequ
 					defer retryCancel()
 					conn, retryResp, retryErr := dialOnce(retryCtx, headerWithFreshAuth(header, c))
 					if retryErr == nil {
-						c.wsConn = adoptConnection(conn)
-						c.wsConnSessionID = req.SessionID
-						c.wsConnBetaHeader = betaHeader
+						adoptConnection(conn)
 						return c.wsConn, false, nil
 					}
 					if retryResp != nil {
@@ -1490,9 +1414,7 @@ func (c *ResponsesClient) ensureWebSocket(ctx context.Context, req ResponsesRequ
 		}
 		return nil, false, fmt.Errorf("connect Responses WebSocket: %w", err)
 	}
-	c.wsConn = adoptConnection(conn)
-	c.wsConnSessionID = req.SessionID
-	c.wsConnBetaHeader = betaHeader
+	adoptConnection(conn)
 	return c.wsConn, false, nil
 }
 
@@ -1536,6 +1458,7 @@ func (c *ResponsesClient) closeWebSocketConnectionLocked(clearLastRequest bool) 
 	_ = c.wsConn.close()
 	c.wsConn = nil
 	c.wsConnSessionID = ""
+	c.wsConnCacheRoutingID = ""
 	c.wsConnBetaHeader = ""
 	if clearLastRequest {
 		c.wsLastRequest = nil

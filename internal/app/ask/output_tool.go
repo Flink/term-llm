@@ -5,11 +5,76 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
 
 	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/llm/engine"
 	"github.com/term-llm/term-llm/internal/tools"
 )
+
+// outputToolContext tracks the active request history and its routing ID as a
+// pair. The output finalizer runs separately from the engine that compacts it.
+type outputToolContext struct {
+	mu  sync.Mutex
+	req core.Request
+}
+
+func newOutputToolContext(req core.Request) *outputToolContext {
+	req.Messages = append([]core.Message(nil), req.Messages...)
+	return &outputToolContext{req: req}
+}
+
+func (c *outputToolContext) request() core.Request {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	req := c.req
+	req.Messages = append([]core.Message(nil), req.Messages...)
+	return req
+}
+
+func (c *outputToolContext) appendMessages(messages ...core.Message) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.req.Messages = append(c.req.Messages, messages...)
+}
+
+func (c *outputToolContext) applyCompaction(result *engine.CompactionResult) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.req.Messages = append([]core.Message(nil), result.ActiveMessages()...)
+	c.req.CacheRoutingID = result.EnsureCacheRoutingID()
+}
+
+func (p *PersistenceCallbacks) WrapOutputTool(output *outputToolContext) {
+	response, turn, compact := p.ResponseCompleted, p.TurnCompleted, p.Compaction
+	p.ResponseCompleted = func(ctx context.Context, turnIndex int, message core.Message, metrics core.TurnMetrics) error {
+		if response != nil {
+			if err := response(ctx, turnIndex, message, metrics); err != nil {
+				return err
+			}
+		}
+		output.appendMessages(message)
+		return nil
+	}
+	p.TurnCompleted = func(ctx context.Context, turnIndex int, messages []core.Message, metrics core.TurnMetrics) error {
+		output.appendMessages(messages...)
+		if turn != nil {
+			return turn(ctx, turnIndex, messages, metrics)
+		}
+		return nil
+	}
+	p.Compaction = func(ctx context.Context, result *engine.CompactionResult) error {
+		if compact != nil {
+			if err := compact(ctx, result); err != nil {
+				return err
+			}
+		}
+		if result != nil {
+			output.applyCompaction(result)
+		}
+		return nil
+	}
+}
 
 func EnsureOutputToolCaptured(ctx context.Context, provider core.Provider, registry *engine.ToolRegistry, baseReq core.Request, outputTool *tools.SetOutputTool, assistantText string) error {
 	if outputTool == nil || outputTool.Captured() {
@@ -49,6 +114,7 @@ func runOutputToolFinalization(ctx context.Context, provider core.Provider, regi
 		finalReq := core.Request{
 			Model:             baseReq.Model,
 			SessionID:         baseReq.SessionID,
+			CacheRoutingID:    baseReq.CacheRoutingID,
 			WorkingDir:        baseReq.WorkingDir,
 			Messages:          attemptMessages,
 			Tools:             []core.ToolSpec{outputTool.Spec()},

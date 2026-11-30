@@ -10,13 +10,21 @@ import (
 	"github.com/term-llm/term-llm/internal/tools"
 )
 
-func telegramStreamContext(ctx context.Context, sess *telegramSession, chatID int64) (context.Context, string) {
+func telegramStreamContext(ctx context.Context, sess *telegramSession, chatID int64) (context.Context, string, string) {
 	if sess.meta == nil || sess.meta.ID == "" {
-		return ctx, ""
+		return ctx, "", ""
 	}
 	return tools.ContextWithQueueAgentOrigin(ctx, tools.QueueAgentOriginContext{
 		Origin: tools.QueueAgentOriginTelegram, SessionID: sess.meta.ID, TelegramChatID: chatID,
-	}), sess.meta.ID
+	}), sess.meta.ID, sess.meta.CacheRoutingID
+}
+
+func (sess *telegramSession) setActiveCacheRoutingID(routingID string) {
+	// Telegram keeps only its uncompacted transcript in SQLite. The live cache routing ID
+	// follows the compacted active history, including in the reload snapshot.
+	if sess.meta != nil {
+		sess.meta.CacheRoutingID = routingID
+	}
 }
 
 func initialTelegramActiveHistory(sess *telegramSession, user core.Message, resume *telegramContinuation) []core.Message {

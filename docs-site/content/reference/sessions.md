@@ -165,7 +165,7 @@ Long sessions do not keep sending the entire transcript forever. When `auto_comp
 Compaction is intentionally non-destructive:
 
 1. The full original transcript remains in the SQLite session store for scrollback and auditability.
-2. term-llm asks the model for an internal continuation summary of the old context.
+2. term-llm asks the model for an internal continuation summary. Automatic compaction and manual `/compact` in a warm Web or terminal session can request the brief as one more turn with the conversation’s tools and settings, so the provider can reuse its prompt cache. If there is no matching live turn or the inline brief fails, manual compaction uses a separate summary request.
 3. It appends a compacted active-context block to the same session: a `[Context Compaction]` summary message followed by a recent raw tail of exact messages.
 4. The session records `compaction_seq` as the sequence number where active model context now begins, plus a `compaction_count`.
 5. Future model requests load only messages at or after that boundary, plus the configured system/instruction prompt when needed.

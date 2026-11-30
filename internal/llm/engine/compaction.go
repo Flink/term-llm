@@ -74,61 +74,16 @@ func EffectiveCompactionThresholdRatios(config *CompactionConfig) (soft, hard fl
 	return soft, hard
 }
 
-// CompactionResult describes what happened during compaction.
-type CompactionResult struct {
-	Summary           string
-	NewMessages       []core.Message
-	EphemeralMessages []core.Message
-	OriginalCount     int
-	CompactedCount    int
-	Model             string     // Model used by the helper LLM call.
-	Usage             core.Usage // Token usage/cost of the helper LLM call that produced the summary.
-}
-
-// ActiveMessages returns the durable replacement history plus request-only
-// restoration context. Developer context is placed before the latest user turn
-// so providers without a native developer role can fold it into that turn. The
-// ordinary no-ephemeral path returns NewMessages directly, preserving allocation
-// and identity behavior for existing agents.
-func (r *CompactionResult) ActiveMessages() []core.Message {
-	if r == nil {
-		return nil
-	}
-	if len(r.EphemeralMessages) == 0 {
-		return r.NewMessages
-	}
-	active := append([]core.Message(nil), r.NewMessages...)
-	for _, ephemeral := range r.EphemeralMessages {
-		if ephemeral.Role != core.RoleDeveloper {
-			active = append(active, ephemeral)
-			continue
-		}
-		insertAt := len(active)
-		for i := len(active) - 1; i >= 0; i-- {
-			if active[i].Role == core.RoleUser {
-				insertAt = i
-				break
-			}
-		}
-		active = append(active, core.Message{})
-		copy(active[insertAt+1:], active[insertAt:])
-		active[insertAt] = ephemeral
-	}
-	return active
-}
-
 // EstimateTokens returns an approximate token count for a string using a
 // simple 4-bytes-per-token heuristic (same as codex).
 func EstimateTokens(text string) int {
 	return (len(text) + approxBytesPerToken - 1) / approxBytesPerToken
 }
 
-// EstimateMessageTokens returns an approximate token count for a slice of
-// messages by summing all text content across parts.
+// EstimateMessageTokens returns an approximate token count by summing the
+// per-message text estimates. It excludes opaque provider replay payloads
+// (encrypted reasoning and thinking signatures), which aren't input text.
 func EstimateMessageTokens(msgs []core.Message) int {
-	if len(msgs) == 0 {
-		return 0
-	}
 	total := 0
 	for _, msg := range msgs {
 		total += estimateSingleMessageTokens(msg)
@@ -136,6 +91,7 @@ func EstimateMessageTokens(msgs []core.Message) int {
 	return total
 }
 
+// estimateSingleMessageTokens skips opaque replay payloads because byte size doesn't reflect their context cost.
 func estimateSingleMessageTokens(msg core.Message) int {
 	if msg.Role == core.RoleEvent || len(msg.Parts) == 0 {
 		return 0
@@ -143,17 +99,25 @@ func estimateSingleMessageTokens(msg core.Message) int {
 	total := 0
 	for _, part := range msg.Parts {
 		total += EstimateTokens(part.Text)
-		total += EstimateTokens(part.ReasoningContent)
-		for _, summaryPart := range part.ReasoningSummaryParts {
-			total += EstimateTokens(summaryPart)
-		}
-		total += EstimateTokens(part.ReasoningEncryptedContent)
+		total += estimateReasoningTextTokens(part)
 		if part.ToolCall != nil {
 			total += EstimateTokens(string(part.ToolCall.Arguments))
 		}
 		if part.ToolResult != nil {
 			total += EstimateTokens(part.ToolResult.Content)
 		}
+	}
+	return total
+}
+
+// Match the Responses wire format: use trimmed summaries or fall back to reasoning text.
+func estimateReasoningTextTokens(part core.Part) int {
+	total := 0
+	for _, text := range part.ReasoningSummaryParts {
+		total += EstimateTokens(strings.TrimSpace(text))
+	}
+	if total == 0 {
+		return EstimateTokens(strings.TrimSpace(part.ReasoningContent))
 	}
 	return total
 }
@@ -543,6 +507,7 @@ func (e CompactionEnv) CompactionResultFromBriefPrepared(systemPrompt, brief str
 	newMessages = e.insertConversationStart(newMessages, prepared.ConversationStart)
 	return &CompactionResult{
 		Summary:        summary,
+		CacheRoutingID: newCacheRoutingID(),
 		NewMessages:    newMessages,
 		OriginalCount:  originalCount,
 		CompactedCount: len(newMessages),

@@ -159,6 +159,7 @@ type Engine struct {
 	reportedContext       core.ContextUsage // display-only reading from providers that manage their own context
 	restoredContextWindow int               // saved window, used only when displaying an unknown limit
 	contextModelKey       string            // provider/model the display readings belong to
+	lastTurnRequest       *core.Request     // settings of the last provider request, without messages
 	systemPrompt          string            // Captured for re-injection after compaction
 	contextNoticeEmitted  atomic.Bool       // one-shot flag: WARNING emitted once per session
 
@@ -653,6 +654,7 @@ func (e *Engine) resetConversationState() {
 	e.reportedContext = core.ContextUsage{}
 	e.restoredContextWindow = 0
 	e.systemPrompt = ""
+	e.lastTurnRequest = nil
 	e.claimedSteeringIDs = nil
 	e.claimedSteeringOrder = nil
 	e.committedSteeringIDs = nil
