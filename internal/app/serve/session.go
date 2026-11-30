@@ -476,6 +476,9 @@ func (s *SessionSettings) toolConfig(cfg *config.Config, visionTarget string) to
 	if visionTarget != "" {
 		toolConfig.Enabled = appendUniqueString(toolConfig.Enabled, tools.ViewImageToolName)
 	}
+	if len(s.ExcludeTools) > 0 {
+		toolConfig.Enabled = appruntime.FilterOutTools(toolConfig.Enabled, s.ExcludeTools...)
+	}
 	toolConfig.AgentDir = s.AgentDir
 	toolConfig.PlanGuidance = s.PlanGuidance
 	toolConfig.Workspace = s.Workspace

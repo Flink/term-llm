@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -16,7 +18,107 @@ import (
 	"github.com/term-llm/term-llm/internal/restart"
 	runpkg "github.com/term-llm/term-llm/internal/run"
 	"github.com/term-llm/term-llm/internal/session"
+	"github.com/term-llm/term-llm/internal/tools"
 )
+
+// A legacy delegated prompt is live work, not a continuation: a clean reload
+// must let the bridge resolve it during drain, before replacing the process.
+func TestHostedChildReloadDrainsOutstandingAskUser(t *testing.T) {
+	old := restart.Default
+	c := &restart.Coordinator{Timeout: 10 * time.Second, InterruptAfter: time.Hour}
+	restart.Default = c
+	defer func() { restart.Default = old }()
+	f := newChildRunFixture(t, true)
+	f.srv.responseRuns = newServeResponseRunManager()
+	t.Cleanup(f.srv.responseRuns.Close)
+
+	parentRun := newResponseRun("resp-parent", f.parent.ID, "", "fast", time.Now().Unix(), nil)
+	if err := f.srv.responseRuns.create(parentRun); err != nil {
+		t.Fatal(err)
+	}
+	f.srv.responseRuns.setActiveRun(f.parent.ID, parentRun.id)
+	childID := fmt.Sprintf("reload-asking-child-%d", childBarrierTestSeq.Add(1))
+	handle := f.srv.ensureChildRuns().ChildRunStarted(childRunInfo{
+		ChildSessionID: childID, ParentSessionID: f.parent.ID, CallID: "spawn-reload",
+	})
+	mock := mockprovider.NewMockProvider("mock").AddToolCall("call-ask", tools.AskUserToolName, tools.AskUserArgs{Questions: []tools.AskUserQuestion{{
+		Header: "Target", Question: "Which schema?",
+		Options: []tools.AskUserOption{{Label: "v2", Description: "new"}, {Label: "v3", Description: "newer"}},
+	}}}).AddTextResponse("finished")
+	replacement := make(chan struct{})
+	stop, err := c.Bind(t.Context(), func(context.Context) error {
+		close(replacement)
+		return errors.New("fixture exec failure")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+
+	// Reconstruct the pre-1a tool surface without letting the new model make
+	// a delegated ask_user call in production.
+	ask := tools.NewAskUserTool()
+	sink := &spawnRunSink{handle: handle}
+	runner := newCmdRunner(f.env.cfg, cmdRunnerOptions{Store: f.store})
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	var runErr error
+	cwd := t.TempDir()
+	go func() {
+		defer close(done)
+		_, runErr = runner.Run(ctx, runpkg.Request{
+			Platform: runpkg.PlatformWeb, SessionID: childID, ParentSessionID: f.parent.ID,
+			IsSubagent: true, ChildKind: runpkg.ChildRunSpawnAgent, Persist: true, Cwd: cwd,
+			ProviderInstance: mock, Prompt: "work", ExtraTools: []core.ToolSpec{ask.Spec()},
+			OnEngineReady: func(e *engine.Engine) {
+				if err := e.RegisterTool(ask); err != nil {
+					t.Errorf("register legacy ask_user: %v", err)
+				}
+			},
+		}, sink)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+
+	callID := childID + ":call-ask"
+	waitForServeCondition(t, 3*time.Second, func() bool {
+		return parentRun.hasPendingInteraction("ask_user", callID)
+	}, "legacy delegated prompt to reach the parent")
+	c.Request()
+	if phase := c.Status().Phase; phase != "draining" {
+		t.Fatalf("reload phase with pending prompt = %q, want draining", phase)
+	}
+	if rr := postChildAskUser(t, f.srv, f.parent.ID, parentRun.id, callID, "v2", false); rr.Code != http.StatusOK {
+		t.Fatalf("answer during reload = %d %s", rr.Code, rr.Body.String())
+	}
+	select {
+	case <-done:
+		if runErr != nil {
+			t.Fatal(runErr)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("answer did not unblock delegated run")
+	}
+	select {
+	case <-replacement:
+	case <-time.After(3 * time.Second):
+		t.Fatal("reload did not reach replacement after the answer")
+	}
+	requests := mock.RecordedRequests()
+	if len(requests) != 2 {
+		t.Fatalf("recorded %d provider requests, want 2", len(requests))
+	}
+	for _, msg := range requests[1].Messages {
+		for _, part := range msg.Parts {
+			if result := part.ToolResult; result != nil && result.ID == "call-ask" && !result.IsError && strings.Contains(result.Content, "v2") {
+				return
+			}
+		}
+	}
+	t.Fatal("follow-up provider request lost the delegated answer")
+}
 
 // A hosted response cannot park independently of the runner waiting for its
 // settlement. Exercise Run, not just Execute: Run's outer activity ticket is the

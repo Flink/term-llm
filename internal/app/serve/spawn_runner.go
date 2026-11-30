@@ -345,6 +345,7 @@ func (r *SpawnAgentRunner) buildChildExecutionRequest(ctx context.Context, reque
 		Search:                   &search,
 		ParentSessionID:          parentSessionID,
 		IsSubagent:               true,
+		ChildKind:                request.Kind,
 		Depth:                    request.Depth,
 		RemainingDepth:           request.RemainingDepth,
 		ApprovalRole:             approvalRole,
@@ -880,6 +881,7 @@ func (r *SpawnAgentRunner) setupAgentToolsWithBudget(cfg *config.Config, engine 
 		return nil, err
 	}
 	settings.SessionID = childSessionID
+	settings.ExcludeTools = []string{tools.AskUserToolName}
 	settings.Provider = strings.TrimSpace(cfg.DefaultProvider)
 	settings.Model = strings.TrimSpace(bootstrap.ActiveModel(cfg))
 	toolMgr, err := settings.SetupToolManager(cfg, engine)

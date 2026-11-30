@@ -283,10 +283,7 @@ func (r *cmdRunner) prepare(ctx context.Context, req runpkg.Request, sink runpkg
 		}
 	}
 	settings.SessionID = req.SessionID
-	if suffix := strings.TrimSpace(req.SystemSuffix); suffix != "" {
-		settings.SystemPrompt = strings.TrimSpace(settings.SystemPrompt) + "\n\n" + suffix
-	}
-	baseSystemPrompt := appendChildSkillSystemContext(settings.SystemPrompt, req.ChildSkill)
+	baseSystemPrompt := applyRunnerChildPolicy(&settings, req)
 	skillsSetup := SetupSkillsInDir(&cfg.Skills, "", agentSkills, r.errWriter(), settings.BaseDir)
 	settings.SystemPrompt = baseSystemPrompt
 	if req.Engine != nil {
@@ -378,7 +375,7 @@ func (r *cmdRunner) prepare(ctx context.Context, req runpkg.Request, sink runpkg
 			})
 			toolMgr.Registry.SetPlanStore(store)
 		}
-		if agent != nil && agent.OutputTool.IsConfigured() && req.Platform != runpkg.PlatformChat {
+		if runnerHasAgentOutputTool(agent, req.Platform, settings.ExcludeTools) {
 			appruntime.RegisterAgentOutputTool(agent.OutputTool, toolMgr, engine)
 		}
 	}

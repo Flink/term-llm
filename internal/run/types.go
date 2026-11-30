@@ -142,6 +142,7 @@ type Request struct {
 	// Sub-agent/session-linking options used by spawn_agent migrations.
 	ParentSessionID          string
 	IsSubagent               bool
+	ChildKind                ChildRunKind // Host-supplied origin of the child execution.
 	Depth                    int
 	RemainingDepth           *int // Child budget cap; nil for top-level runs
 	ApprovalRole             string

@@ -24,6 +24,7 @@ type SessionSettings struct {
 	// Tool settings
 	Tools        string
 	AutoTools    []string // Transient tools required by structured user attachments; never persisted as configured tools.
+	ExcludeTools []string // Built-in tool names to omit before registration.
 	ReadDirs     []string
 	WriteDirs    []string
 	ShellAllow   []string
