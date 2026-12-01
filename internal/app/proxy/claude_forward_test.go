@@ -295,7 +295,7 @@ func TestClaudeForwardUsageInferenceAndOrdinaryPolicy(t *testing.T) {
 	if code, _ := claudeForwardNativeCall(t, conn, reader, "POST", "/v1/messages", claudeAPIHost+":443", f.access, ""); code != 200 {
 		t.Fatal("inference", code)
 	}
-	for _, path := range []string{"/_proxy/api/state", "/v1/forbidden", "/api/oauth/profile", "/v1/mcp_servers"} {
+	for _, path := range []string{"/_proxy/api/state", "/v1/forbidden", "/api/oauth/profile", "/api/claude_cli/bootstrap", "/v1/mcp_servers"} {
 		if code, _ := claudeForwardNativeCall(t, conn, reader, "GET", path, claudeAPIHost, f.access, ""); code != 403 {
 			t.Fatal("ordinary policy bypass", path, code)
 		}
@@ -304,7 +304,7 @@ func TestClaudeForwardUsageInferenceAndOrdinaryPolicy(t *testing.T) {
 		t.Fatal("denied request dispatched", f.vendorCalls.Load())
 	}
 	records, _, err = f.service.store.records(nil, 100)
-	if err != nil || len(records) != 3 {
+	if err != nil || len(records) != 4 {
 		t.Fatal("ordinary ledger not used", len(records), err)
 	}
 	found := false
@@ -339,6 +339,7 @@ func TestClaudeForwardEnforcesSharedSurfaceEvenWithoutRouteAllowlist(t *testing.
 	for _, endpoint := range []struct{ method, path string }{
 		{"GET", "/api/oauth/usage?fixture=a%2Fb"},
 		{"GET", "/api/claude_code/settings"},
+		{"GET", "/api/claude_cli/bootstrap?fixture=a%2Fb"},
 		{"POST", "/v1/messages"},
 	} {
 		code, body := claudeForwardNativeCall(t, conn, reader, endpoint.method, endpoint.path, claudeAPIHost, f.access, "")
@@ -350,6 +351,9 @@ func TestClaudeForwardEnforcesSharedSurfaceEvenWithoutRouteAllowlist(t *testing.
 		{"GET", "/v1/mcp_servers?cursor=a%2Fb"},
 		{"POST", "/api/event_logging/v2/batch"},
 		{"POST", "/api/artifacts/mcp"},
+		{"POST", "/api/claude_cli/bootstrap"},
+		{"HEAD", "/api/claude_cli/bootstrap"},
+		{"GET", "/api/claude_cli/bootstrap/other"},
 		{"GET", "/api/future-endpoint"},
 	} {
 		if code, _ := claudeForwardNativeCall(t, conn, reader, endpoint.method, endpoint.path, claudeAPIHost, f.access, ""); code != http.StatusForbidden {
@@ -362,8 +366,8 @@ func TestClaudeForwardEnforcesSharedSurfaceEvenWithoutRouteAllowlist(t *testing.
 	if out := call(f.service, "GET", "/claude/v1/models", "X-Scoped-Key", f.token, nil); out.Code != http.StatusBadGateway {
 		t.Fatalf("native account used without a native session: %d", out.Code)
 	}
-	if f.vendorCalls.Load() != 3 {
-		t.Fatalf("upstream calls = %d, want 3 authenticated native requests", f.vendorCalls.Load())
+	if f.vendorCalls.Load() != 4 {
+		t.Fatalf("upstream calls = %d, want 4 authenticated native requests", f.vendorCalls.Load())
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strings"
 
@@ -72,18 +73,34 @@ func prepareClaudeLaunch(ctx context.Context, provider string, cmd *exec.Cmd) (f
 }
 
 func prepareClaudeProxyCommand(ctx context.Context, cmd *exec.Cmd) (func(), error) {
-	root := envValue(cmd.Env, claudeProxyRootEnv)
-	if root == "" {
-		return nil, nil
-	}
-	binding, ok := proxyclient.Lookup(root)
-	if !ok || binding.Kind != "claude-bin" || !proxyclient.SameRoot(binding.Root, root) ||
-		proxyclient.ValidateClaudeNativeToken(binding.Token) != nil {
-		return nil, errors.New("claude-bin proxy root has no scoped credential binding")
+	binding, err := claudeProxyBinding(envValue(cmd.Env, claudeProxyRootEnv))
+	if err != nil || binding.Root == "" {
+		return nil, err
 	}
 	stateDir, err := proxyclient.ClaudeNativeStateDir(binding.Root, binding.Token)
 	if err != nil {
 		return nil, err
 	}
 	return proxyclient.PrepareClaudeNativeCommand(ctx, cmd, binding.Root, binding.Token, stateDir)
+}
+
+// ClaudeBinProxyRoot reports the scoped root Claude Code would inherit. It
+// also distinguishes an explicitly empty provider override from a missing key.
+func ClaudeBinProxyRoot(env map[string]string) string {
+	if root, ok := env[claudeProxyRootEnv]; ok {
+		return root
+	}
+	return os.Getenv(claudeProxyRootEnv)
+}
+
+func claudeProxyBinding(root string) (proxyclient.Binding, error) {
+	if root == "" {
+		return proxyclient.Binding{}, nil
+	}
+	binding, ok := proxyclient.Lookup(root)
+	if !ok || binding.Kind != "claude-bin" || !proxyclient.SameRoot(binding.Root, root) ||
+		proxyclient.ValidateClaudeNativeToken(binding.Token) != nil {
+		return proxyclient.Binding{}, errors.New("claude-bin proxy root has no scoped credential binding")
+	}
+	return binding, nil
 }

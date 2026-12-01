@@ -90,7 +90,7 @@ func discoveryModelFacts(cfg *config.Config, provider string, model core.ModelIn
 			model.DefaultReasoningEffort = entry.DefaultReasoningEffort
 		}
 	}
-	if len(model.ReasoningEfforts) == 0 {
+	if len(model.ReasoningEfforts) == 0 && !usesScopedClaudeModelCatalog(cfg, provider) {
 		model.ReasoningEfforts = ReasoningEffortsForProviderModel(provider, model.ID)
 	}
 	model.DefaultReasoningEffort = strings.TrimSpace(model.DefaultReasoningEffort)

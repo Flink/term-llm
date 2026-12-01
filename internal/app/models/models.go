@@ -222,7 +222,14 @@ var modelListerConstructors = map[providerspec.ModelListing]modelListerConstruct
 		return clibin.NewAgyBinProvider(providerCfg.Model, providerCfg.Env), nil
 	},
 	providerspec.ModelListingClaudeBin: func(providerName string, providerType config.ProviderType, providerCfg config.ProviderConfig, configured bool) (ModelLister, error) {
-		return liveCLIBinModelLister{list: clibin.NewClaudeBinProvider(providerCfg.Model, providerCfg.Env).ListModels, providerName: providerName}, nil
+		lister := liveCLIBinModelLister{list: clibin.NewClaudeBinProvider(providerCfg.Model, providerCfg.Env).ListModels, providerName: providerName}
+		if root := clibin.ClaudeBinProxyRoot(providerCfg.Env); root != "" {
+			lister.cached = func() []core.ModelInfo {
+				models, _, _ := clibin.CachedDelegatedClaudeBinModels(root)
+				return models
+			}
+		}
+		return lister, nil
 	},
 	providerspec.ModelListingVibeBin: func(providerName string, providerType config.ProviderType, providerCfg config.ProviderConfig, configured bool) (ModelLister, error) {
 		return liveCLIBinModelLister{list: clibin.NewVibeBinProvider(providerCfg.Model, providerCfg.Env).ListModels, providerName: providerName}, nil
@@ -288,12 +295,20 @@ func newAnthropicModelLister(providerCfg config.ProviderConfig) (ModelLister, er
 type liveCLIBinModelLister struct {
 	list         func(context.Context) ([]core.ModelInfo, error)
 	providerName string
+	cached       func() []core.ModelInfo
 }
 
 func (l liveCLIBinModelLister) ListModels(ctx context.Context) ([]core.ModelInfo, error) {
 	models, err := l.list(ctx)
 	if err == nil {
 		return models, nil
+	}
+	if l.cached != nil {
+		if models := l.cached(); len(models) > 0 {
+			fmt.Fprintf(os.Stderr, "Warning: %v; showing the last known model list\n\n", err)
+			return models, nil
+		}
+		return nil, err
 	}
 	ids := llm.DedupeEffortVariantsForProvider(l.providerName, llm.ResolveProviderModelIDs(l.providerName))
 	if len(ids) == 0 {

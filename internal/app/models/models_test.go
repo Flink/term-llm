@@ -57,6 +57,22 @@ func TestClaudeBinModelListerFallsBackToCuratedList(t *testing.T) {
 	}
 }
 
+func TestClaudeBinModelListerKeepsFailedProxyListingScoped(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	clibin.RefreshClaudeBinCacheSync([]core.ModelInfo{{ID: "claude-local-only"}})
+	failure := errors.New("proxy unavailable")
+	lister := liveCLIBinModelLister{providerName: "claude-bin", list: func(context.Context) ([]core.ModelInfo, error) {
+		return nil, failure
+	}, cached: func() []core.ModelInfo { return nil }}
+	if models, err := lister.ListModels(t.Context()); models != nil || !errors.Is(err, failure) {
+		t.Fatalf("cold proxy catalog unexpectedly fell back outside its scope: %v, %v", models, err)
+	}
+	lister.cached = func() []core.ModelInfo { return []core.ModelInfo{{ID: "claude-scoped-only"}} }
+	if models, err := lister.ListModels(t.Context()); err != nil || len(models) != 1 || models[0].ID != "claude-scoped-only" {
+		t.Fatalf("expected scoped cached catalog: %v, %v", models, err)
+	}
+}
+
 func TestVibeBinModelListerFallsBackToCuratedList(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	lister := liveCLIBinModelLister{providerName: "vibe-bin", list: func(context.Context) ([]core.ModelInfo, error) {

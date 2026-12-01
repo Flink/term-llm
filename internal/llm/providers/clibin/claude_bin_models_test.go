@@ -6,6 +6,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/term-llm/term-llm/internal/cache"
+	"github.com/term-llm/term-llm/internal/llm/core"
+	"github.com/term-llm/term-llm/internal/proxyclient"
 )
 
 // claudeListModelsFixture is trimmed from Claude Code 2.1.303's response to
@@ -102,6 +106,132 @@ func TestClaudeBinListModelsCachesCatalog(t *testing.T) {
 		if m.ID == "claude-sonnet-4-6" && !slices.Equal(m.ReasoningEfforts, []string{"low", "medium", "high", "max"}) {
 			t.Fatalf("cached sonnet-4-6 efforts = %v", m.ReasoningEfforts)
 		}
+	}
+}
+
+func TestClaudeBinListModelsSupplementsProxiedPicker(t *testing.T) {
+	binding := proxyclient.Binding{Root: "https://catalog-proxy.example.test/claude/", Kind: "claude-bin", Token: "scoped-test-token"}
+	if err := proxyclient.Register([]proxyclient.Binding{binding}); err != nil {
+		t.Fatal(err)
+	}
+	original, originalProxy := claudeModelsCommandOutput, listClaudeProxyModels
+	t.Cleanup(func() { claudeModelsCommandOutput, listClaudeProxyModels = original, originalProxy })
+	claudeModelsCommandOutput = func(context.Context, *ClaudeBinProvider) ([]byte, error) {
+		return []byte(`{"type":"control_response","response":{"subtype":"success","request_id":"term-llm-list-models","response":{"models":[{"value":"opus","displayName":"Picker Opus"}]}}}`), nil
+	}
+	for _, tc := range []struct {
+		name, root string
+		catalogErr error
+		wantCalls  int
+		wantIDs    []string
+	}{
+		{name: "shared catalog", root: binding.Root, wantCalls: 1, wantIDs: []string{"opus", "claude-mythos-5-2"}},
+		{name: "catalog unavailable", root: binding.Root, catalogErr: context.DeadlineExceeded, wantCalls: 1, wantIDs: []string{"opus"}},
+		{name: "local CLI only", wantIDs: []string{"opus"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("XDG_CACHE_HOME", t.TempDir())
+			calls := 0
+			listClaudeProxyModels = func(_ context.Context, got proxyclient.Binding) ([]core.ModelInfo, error) {
+				calls++
+				if !proxyclient.SameRoot(got.Root, binding.Root) || !got.SamePrincipal(binding) {
+					t.Fatal("catalog did not use the registered Claude binding")
+				}
+				return []core.ModelInfo{{ID: "opus", DisplayName: "API Opus"}, {ID: "claude-mythos-5-2", ReasoningEfforts: []string{"high"}}, {ID: "bad id"}}, tc.catalogErr
+			}
+			models, err := NewClaudeBinProvider("", map[string]string{claudeProxyRootEnv: tc.root}).ListModels(t.Context())
+			if err != nil || !slices.Equal(modelIDs(models), tc.wantIDs) || calls != tc.wantCalls {
+				t.Fatalf("models = %v, calls = %d, err = %v; want %v, %d calls", modelIDs(models), calls, err, tc.wantIDs, tc.wantCalls)
+			}
+			if models[0].DisplayName != "Picker Opus" {
+				t.Fatal("picker metadata was not retained")
+			}
+			if tc.root == "" {
+				if !slices.Equal(GetCachedClaudeBinModels(), tc.wantIDs) {
+					t.Fatal("local picker was not cached")
+				}
+				return
+			}
+			cached, fresh, err := CachedDelegatedClaudeBinModels(tc.root)
+			if err != nil || len(GetCachedClaudeBinModels()) != 0 {
+				t.Fatalf("route cache error or leaked local entries: %v", err)
+			}
+			if tc.catalogErr != nil && (len(cached) != 0 || fresh) || tc.catalogErr == nil && (!slices.Equal(modelIDs(cached), tc.wantIDs) || !fresh) {
+				t.Fatalf("cached = %v, fresh = %v", modelIDs(cached), fresh)
+			}
+		})
+	}
+}
+
+func TestClaudeBinProxyCatalogFailurePreservesCacheAndScopesBackoff(t *testing.T) {
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	a := proxyclient.Binding{Root: "https://catalog-proxy.example.test/route-a", Kind: "claude-bin", Token: "scoped-test-a"}
+	b := proxyclient.Binding{Root: "https://catalog-proxy.example.test/route-b", Kind: "claude-bin", Token: a.Token}
+	if err := proxyclient.Register([]proxyclient.Binding{a, b}); err != nil {
+		t.Fatal(err)
+	}
+	env := func(root string) map[string]string { return map[string]string{claudeProxyRootEnv: root} }
+	original, originalProxy := claudeModelsCommandOutput, listClaudeProxyModels
+	t.Cleanup(func() { claudeModelsCommandOutput, listClaudeProxyModels = original, originalProxy })
+	claudeModelsCommandOutput = func(context.Context, *ClaudeBinProvider) ([]byte, error) {
+		return []byte(`{"type":"control_response","response":{"subtype":"success","request_id":"term-llm-list-models","response":{"models":[{"value":"opus"}]}}}`), nil
+	}
+	calls := map[string]int{}
+	listClaudeProxyModels = func(_ context.Context, binding proxyclient.Binding) ([]core.ModelInfo, error) {
+		calls[binding.Root]++
+		if binding.Root == a.Root && calls[a.Root] == 2 {
+			return nil, context.DeadlineExceeded
+		}
+		return []core.ModelInfo{{ID: "claude-" + binding.Root[strings.LastIndex(binding.Root, "/")+1:]}}, nil
+	}
+	RefreshClaudeBinCacheSync([]core.ModelInfo{{ID: "claude-local"}})
+	if err := RefreshClaudeBinModelsIfStale(t.Context(), "", env(a.Root)); err != nil {
+		t.Fatal(err)
+	}
+	aKey, _ := claudeModelCacheKeys(a)
+	before, err := cache.ReadModelCache(aKey)
+	if err != nil || !slices.Equal(before.Models, []string{"opus", "claude-route-a"}) {
+		t.Fatalf("route A catalog = %v, err = %v", before, err)
+	}
+	models, err := NewClaudeBinProvider("", env(a.Root)).ListModels(t.Context())
+	if err != nil || !slices.Equal(modelIDs(models), []string{"opus"}) {
+		t.Fatalf("transient failure did not return picker results: %v, %v", modelIDs(models), err)
+	}
+	after, err := cache.ReadModelCache(aKey)
+	if err != nil || !after.FetchedAt.Equal(before.FetchedAt) || !slices.Equal(after.Models, before.Models) {
+		t.Fatalf("transient failure replaced or freshened route A: %v, %v", after, err)
+	}
+	if err := RefreshClaudeBinModelsIfStale(t.Context(), "", env(b.Root)); err != nil {
+		t.Fatal(err)
+	}
+	bModels, fresh, err := CachedDelegatedClaudeBinModels(b.Root)
+	if err != nil || !fresh || !slices.Equal(modelIDs(bModels), []string{"opus", "claude-route-b"}) || calls[b.Root] != 1 {
+		t.Fatalf("route B was blocked by another scope's cache or backoff: %v, fresh=%t, calls=%v, err=%v", modelIDs(bModels), fresh, calls, err)
+	}
+	if local := GetCachedClaudeBinModels(); !slices.Equal(local, []string{"claude-local"}) {
+		t.Fatalf("proxy models replaced local models: %v", local)
+	}
+	otherCaller := a
+	otherCaller.Token = b.Token + "-different"
+	if key, _ := claudeModelCacheKeys(otherCaller); key == aKey {
+		t.Fatal("different callers at the same route share a catalog")
+	}
+}
+
+func TestClaudeBinProxyCatalogFailsClosedForUnregisteredRoot(t *testing.T) {
+	original, originalProxy := claudeModelsCommandOutput, listClaudeProxyModels
+	t.Cleanup(func() { claudeModelsCommandOutput, listClaudeProxyModels = original, originalProxy })
+	claudeModelsCommandOutput = func(context.Context, *ClaudeBinProvider) ([]byte, error) {
+		t.Fatal("unbound proxy spawned Claude Code")
+		return nil, nil
+	}
+	listClaudeProxyModels = func(context.Context, proxyclient.Binding) ([]core.ModelInfo, error) {
+		t.Fatal("unbound proxy attempted API discovery")
+		return nil, nil
+	}
+	p := NewClaudeBinProvider("", map[string]string{claudeProxyRootEnv: "https://unregistered-proxy.example.test/claude"})
+	if _, err := p.ListModels(t.Context()); err == nil {
+		t.Fatal("expected unbound proxy error")
 	}
 }
 

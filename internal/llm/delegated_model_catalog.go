@@ -5,6 +5,7 @@ import (
 
 	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/llm/core"
+	"github.com/term-llm/term-llm/internal/llm/providers/clibin"
 	rp "github.com/term-llm/term-llm/internal/llm/providers/responsesproviders"
 )
 
@@ -17,6 +18,9 @@ var delegatedCatalogs = map[config.ProviderType]delegatedCatalog{
 	config.ProviderTypeGrok:    {rp.CachedDelegatedGrokModels, rp.RefreshDelegatedGrokModelsIfStale},
 	config.ProviderTypeChatGPT: {rp.CachedDelegatedChatGPTModels, rp.RefreshDelegatedChatGPTModelsIfStale},
 	config.ProviderTypeCopilot: {rp.CachedDelegatedCopilotModels, rp.RefreshDelegatedCopilotModelsIfStale},
+	// The Claude CLI refresher already uses the selected provider's model,
+	// environment and startup budget. Reuse its cache without a second probe.
+	config.ProviderTypeClaudeBin: {cached: clibin.CachedDelegatedClaudeBinModels},
 }
 
 func delegatedModelRoute(pc config.ProviderConfig) string {
@@ -26,9 +30,14 @@ func delegatedModelRoute(pc config.ProviderConfig) string {
 	return ""
 }
 
-func delegatedModelCatalogFor(provider string, pc config.ProviderConfig) (delegatedCatalog, bool) {
-	discovery, ok := delegatedCatalogs[config.InferProviderType(provider, pc.Type)]
-	return discovery, ok && delegatedModelRoute(pc) != ""
+func delegatedModelCatalogFor(provider string, pc config.ProviderConfig) (delegatedCatalog, string) {
+	kind := config.InferProviderType(provider, pc.Type)
+	discovery := delegatedCatalogs[kind]
+	root := delegatedModelRoute(pc)
+	if kind == config.ProviderTypeClaudeBin && root == "" {
+		root = clibin.ClaudeBinProxyRoot(pc.Env)
+	}
+	return discovery, root
 }
 
 // RefreshDelegatedModelDiscovery primes completion without prompting for local
@@ -42,8 +51,8 @@ func RefreshDelegatedModelDiscovery(ctx context.Context, cfg *config.Config, pro
 	if len(pc.Models) > 0 && config.InferProviderType(provider, pc.Type) != config.ProviderTypeChatGPT {
 		return
 	}
-	if discovery, ok := delegatedModelCatalogFor(provider, pc); ok {
-		_ = discovery.refresh(ctx, pc.BaseURL)
+	if discovery, root := delegatedModelCatalogFor(provider, pc); discovery.refresh != nil && root != "" {
+		_ = discovery.refresh(ctx, root)
 	}
 }
 
@@ -54,8 +63,17 @@ func DelegatedModelCatalog(cfg *config.Config, provider string) (models []core.M
 		return nil, false, false
 	}
 	pc := cfg.Providers[provider]
-	if discovery, ok := delegatedModelCatalogFor(provider, pc); ok {
-		models, fresh, _ = discovery.cached(pc.BaseURL)
+	if discovery, root := delegatedModelCatalogFor(provider, pc); discovery.cached != nil && root != "" {
+		models, fresh, _ = discovery.cached(root)
+		if len(models) == 0 && config.InferProviderType(provider, pc.Type) == config.ProviderTypeClaudeBin {
+			// A cold scoped cache still offers Claude Code's built-in aliases,
+			// never full IDs learned under the local login or another route.
+			for _, model := range ProviderModels["claude-bin"] {
+				if clibin.IsClaudeModelAlias(model.ID) {
+					models = append(models, core.ModelInfo{ID: model.ID, ReasoningEfforts: model.ReasoningEfforts})
+				}
+			}
+		}
 		return models, fresh, true
 	}
 	return nil, false, false
@@ -72,11 +90,20 @@ func delegatedModelIDs(models []core.ModelInfo, fallback string) []string {
 	return ids
 }
 
+func usesScopedClaudeModelCatalog(cfg *config.Config, provider string) bool {
+	if cfg == nil {
+		return false
+	}
+	pc := cfg.Providers[provider]
+	return config.InferProviderType(provider, pc.Type) == config.ProviderTypeClaudeBin &&
+		(delegatedModelRoute(pc) != "" || clibin.ClaudeBinProxyRoot(pc.Env) != "")
+}
+
 // UsesDelegatedModelCatalog reports whether discovery is scoped to a proxy route.
 func UsesDelegatedModelCatalog(cfg *config.Config, provider string) bool {
 	if cfg == nil {
 		return false
 	}
-	_, ok := delegatedModelCatalogFor(provider, cfg.Providers[provider])
-	return ok
+	discovery, root := delegatedModelCatalogFor(provider, cfg.Providers[provider])
+	return discovery.cached != nil && root != ""
 }

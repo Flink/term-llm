@@ -176,6 +176,9 @@ func claudeSharedRequestAllowed(r *http.Request) bool {
 		return r.URL.EscapedPath() == "/v1/messages" || r.URL.EscapedPath() == "/v1/messages/count_tokens"
 	case http.MethodGet, http.MethodHead:
 		switch r.URL.EscapedPath() {
+		case "/api/claude_cli/bootstrap":
+			// Claude Code loads account-specific model options from this endpoint.
+			return r.Method == http.MethodGet
 		case "/v1/models", "/api/oauth/profile", "/api/oauth/usage", "/api/claude_code/settings", "/api/claude_code/policy_limits":
 			return true
 		}

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,7 +17,11 @@ import (
 
 	"github.com/term-llm/term-llm/internal/cache"
 	"github.com/term-llm/term-llm/internal/llm/core"
+	"github.com/term-llm/term-llm/internal/llm/providers/anthropic"
 	"github.com/term-llm/term-llm/internal/procutil"
+	"github.com/term-llm/term-llm/internal/proxyclient"
+	"github.com/term-llm/term-llm/internal/proxyprofile"
+	"github.com/term-llm/term-llm/internal/runtimeoutput"
 )
 
 const (
@@ -35,6 +40,9 @@ const (
 	claudeRefreshRetryInterval = 10 * time.Minute
 	// claudeModelIDMaxLen bounds model IDs accepted from the CLI.
 	claudeModelIDMaxLen = 128
+	// Scoped API discovery supplements the picker; a slow catalog must not
+	// prevent an otherwise successful CLI listing from being returned.
+	claudeProxyCatalogTimeout = 8 * time.Second
 )
 
 // claudeCatalogGateEnv are the isolation variables that hide the account's
@@ -110,21 +118,48 @@ func mapModelToClaudeArg(model string) string {
 	return m
 }
 
-// RefreshClaudeBinModelsIfStale refreshes the on-disk model catalog when it is
-// missing or older than the shared model-cache TTL, attempting at most once
-// per retry interval so failures do not stall every completion. A failed
-// refresh leaves any stale cache available as a completion fallback.
+// RefreshClaudeBinModelsIfStale refreshes the catalog for the selected local
+// or proxied Claude Code profile, with independent refresh backoff per scope.
 func RefreshClaudeBinModelsIfStale(ctx context.Context, model string, env map[string]string) error {
-	cached, err := cache.ReadModelCache(claudeBinModelCacheKey)
+	binding, err := claudeProxyBinding(ClaudeBinProxyRoot(env))
+	if err != nil {
+		return err
+	}
+	key, attemptKey := claudeModelCacheKeys(binding)
+	cached, err := cache.ReadModelCache(key)
 	if err == nil && cache.IsCacheValid(cached) && (len(cached.ModelInfos) > 0 || len(cached.Models) > 0) {
 		return nil
 	}
-	if attempt, err := cache.ReadModelCache(claudeRefreshAttemptKey); err == nil && time.Since(attempt.FetchedAt) < claudeRefreshRetryInterval {
+	if attempt, err := cache.ReadModelCache(attemptKey); err == nil && time.Since(attempt.FetchedAt) < claudeRefreshRetryInterval {
 		return nil
 	}
-	_ = cache.WriteModelCache(claudeRefreshAttemptKey, nil)
-	_, err = NewClaudeBinProvider(model, env).ListModels(ctx)
+	_ = cache.WriteModelCache(attemptKey, nil)
+	_, err = NewClaudeBinProvider(model, env).listAndCacheModels(ctx, binding)
 	return err
+}
+
+func claudeModelCacheKeys(binding proxyclient.Binding) (catalog, attempt string) {
+	if binding.Root == "" {
+		return claudeBinModelCacheKey, claudeRefreshAttemptKey
+	}
+	// Match the native profile's route+caller scope, ignoring attribution tags.
+	caller, _ := proxyprofile.SplitCallerToken(binding.Token)
+	id := fmt.Sprintf("%x", sha256.Sum256([]byte(binding.Root+"\x00"+caller)))
+	return "claude-bin-delegated-" + id, "claude-bin-delegated-refresh-attempt-" + id
+}
+
+// CachedDelegatedClaudeBinModels returns the last complete catalog for this
+// route and caller, including stale entries. It never reads the local cache.
+func CachedDelegatedClaudeBinModels(root string) ([]core.ModelInfo, bool, error) {
+	if root == "" {
+		return nil, false, errors.New("Claude catalog requires a proxy route")
+	}
+	binding, err := claudeProxyBinding(root)
+	if err != nil {
+		return nil, false, err
+	}
+	key, _ := claudeModelCacheKeys(binding)
+	return readClaudeModelCache(key)
 }
 
 // GetCachedClaudeBinModels returns the last live model list fetched from
@@ -141,24 +176,36 @@ func GetCachedClaudeBinModels() []string {
 	return ids
 }
 
-// GetCachedClaudeBinModelInfos returns cached live Claude Code model metadata,
-// including each model's supported effort levels. Stale entries are still
-// returned because they are preferable to the curated fallback.
+// GetCachedClaudeBinModelInfos returns the local (non-proxied) Claude Code
+// catalog. Stale entries are preferable to the curated fallback.
 func GetCachedClaudeBinModelInfos() []core.ModelInfo {
-	cached, err := cache.ReadModelCache(claudeBinModelCacheKey)
-	if err != nil || cached == nil || (len(cached.ModelInfos) == 0 && len(cached.Models) == 0) {
-		return nil
-	}
-	return modelInfosFromCache(cached)
+	models, _, _ := readClaudeModelCache(claudeBinModelCacheKey)
+	return models
 }
 
-// RefreshClaudeBinCacheSync stores a freshly fetched Claude Code model list
-// for completions, effort pickers and offline provider/model pickers.
-func RefreshClaudeBinCacheSync(models []core.ModelInfo) {
-	if len(models) == 0 {
-		return
+func readClaudeModelCache(key string) ([]core.ModelInfo, bool, error) {
+	cached, err := cache.ReadModelCache(key)
+	if os.IsNotExist(err) {
+		return nil, false, nil
 	}
-	_ = cache.WriteModelInfoCache(claudeBinModelCacheKey, modelInfosToCache(models))
+	if err != nil {
+		return nil, false, err
+	}
+	if len(cached.ModelInfos) == 0 && len(cached.Models) == 0 {
+		return nil, false, nil
+	}
+	return modelInfosFromCache(cached), cache.IsCacheValid(cached), nil
+}
+
+// RefreshClaudeBinCacheSync stores a freshly fetched local Claude Code catalog.
+func RefreshClaudeBinCacheSync(models []core.ModelInfo) {
+	writeClaudeModelCache(claudeBinModelCacheKey, models)
+}
+
+func writeClaudeModelCache(key string, models []core.ModelInfo) {
+	if len(models) != 0 {
+		_ = cache.WriteModelInfoCache(key, modelInfosToCache(models))
+	}
 }
 
 // buildModelListEnv mirrors the inference environment's credential handling
@@ -238,10 +285,41 @@ func defaultClaudeModelsCommandOutput(ctx context.Context, p *ClaudeBinProvider)
 
 var claudeModelsCommandOutput = defaultClaudeModelsCommandOutput
 
-// ListModels asks Claude Code for the account-specific model catalog through
-// the stream-json list_models control request (the one the Agent SDK uses),
-// then saves it in term-llm's shared model cache. No prompt is sent.
+// ListModels combines Claude Code's picker with the scoped account catalog
+// for proxied sessions and caches the result. No prompt is sent.
 func (p *ClaudeBinProvider) ListModels(ctx context.Context) ([]core.ModelInfo, error) {
+	binding, err := claudeProxyBinding(ClaudeBinProxyRoot(p.extraEnv))
+	if err != nil {
+		return nil, err
+	}
+	return p.listAndCacheModels(ctx, binding)
+}
+
+func (p *ClaudeBinProvider) listAndCacheModels(ctx context.Context, binding proxyclient.Binding) ([]core.ModelInfo, error) {
+	models, err := p.listCLIModels(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if binding.Root != "" {
+		if ctx.Err() != nil {
+			return models, nil
+		}
+		catalog, err := listClaudeProxyModels(ctx, binding)
+		if err != nil {
+			// Return the picker, but do not replace (or freshen) the last
+			// complete catalog when the supplemental request fails.
+			// Don't log the error body; the proxy controls its contents.
+			runtimeoutput.Debug("claude-bin proxy catalog unavailable; showing only the Claude Code picker")
+			return models, nil
+		}
+		models = mergeClaudeProxyModels(models, catalog)
+	}
+	key, _ := claudeModelCacheKeys(binding)
+	writeClaudeModelCache(key, models)
+	return models, nil
+}
+
+func (p *ClaudeBinProvider) listCLIModels(ctx context.Context) ([]core.ModelInfo, error) {
 	output, err := claudeModelsCommandOutput(ctx, p)
 	models, parseErr := parseClaudeListModelsOutput(output)
 	if parseErr != nil {
@@ -254,8 +332,38 @@ func (p *ClaudeBinProvider) ListModels(ctx context.Context) ([]core.ModelInfo, e
 		}
 		return nil, fmt.Errorf("list Claude models: %w%s", err, claudeStderrSummary(err))
 	}
-	RefreshClaudeBinCacheSync(models)
 	return models, nil
+}
+
+var listClaudeProxyModels = defaultListClaudeProxyModels
+
+func defaultListClaudeProxyModels(ctx context.Context, binding proxyclient.Binding) ([]core.ModelInfo, error) {
+	ctx, cancel := context.WithTimeout(ctx, claudeProxyCatalogTimeout)
+	defer cancel()
+	client, err := proxyclient.NewClaudeNativeModelClient(ctx, binding.Root, binding.Token)
+	if err != nil {
+		return nil, err
+	}
+	defer client.CloseIdleConnections()
+	return anthropic.ListModelsWithScopedClient(ctx, client)
+}
+
+// The picker is authoritative for aliases and CLI-specific capability data.
+// The account catalog adds explicit IDs the headless picker didn't enumerate.
+func mergeClaudeProxyModels(cli, catalog []core.ModelInfo) []core.ModelInfo {
+	seen := make(map[string]bool, len(cli)+len(catalog))
+	for _, info := range cli {
+		seen[info.ID] = true
+	}
+	for _, info := range catalog {
+		if !validClaudeModelID(info.ID) || seen[info.ID] {
+			continue
+		}
+		seen[info.ID] = true
+		info.OwnedBy, info.InputPrice, info.OutputPrice = "anthropic", -1, -1
+		cli = append(cli, info)
+	}
+	return cli
 }
 
 // claudeListModelsRejectedError is Claude Code's own error reply to the

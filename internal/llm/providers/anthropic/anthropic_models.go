@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"regexp"
 	"slices"
@@ -31,16 +33,39 @@ var anthropicEffortOrder = []string{"low", "medium", "high", "xhigh", "max"}
 // ListModels returns available models from Anthropic. Results from the public
 // API refresh the shared cache used by completion and model pickers.
 func (p *AnthropicProvider) ListModels(ctx context.Context) ([]core.ModelInfo, error) {
-	records, err := p.client.listModels(ctx)
+	models, err := p.client.listModelInfos(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if key := p.client.catalogCacheKey(); key != "" && len(models) > 0 {
+		_ = cache.WriteModelInfoCache(key, modelInfosToCache(models))
+	}
+	return models, nil
+}
+
+// ListModelsWithScopedClient reads the Anthropic catalog with an explicit
+// credential-bound transport. It doesn't read or update the public API cache.
+func ListModelsWithScopedClient(ctx context.Context, httpClient *http.Client) ([]core.ModelInfo, error) {
+	if httpClient == nil || httpClient.Transport == nil {
+		return nil, errors.New("Anthropic model list requires an explicit transport")
+	}
+	scoped := *httpClient
+	scoped.CheckRedirect = refuseAnthropicRedirect
+	client, err := newAnthropicClient("", anthropicDefaultBaseURL, &scoped)
+	if err != nil {
+		return nil, err
+	}
+	return client.listModelInfos(ctx)
+}
+
+func (c *anthropicClient) listModelInfos(ctx context.Context) ([]core.ModelInfo, error) {
+	records, err := c.listModels(ctx)
 	if err != nil {
 		return nil, err
 	}
 	models := make([]core.ModelInfo, 0, len(records))
 	for _, record := range records {
 		models = append(models, anthropicModelInfo(record))
-	}
-	if key := p.client.catalogCacheKey(); key != "" && len(models) > 0 {
-		_ = cache.WriteModelInfoCache(key, modelInfosToCache(models))
 	}
 	return models, nil
 }

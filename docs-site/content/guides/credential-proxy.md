@@ -197,6 +197,12 @@ If you also use a [top-level `proxy:` block](#using-term-llm-as-a-client), list
 only the other providers there (for example, `providers: [chatgpt, venice]`).
 Do not list `claude-bin` in both places.
 
+`term-llm models -p claude-bin` combines the Claude Code picker with the shared
+subscription's `/v1/models` catalog, which can differ from what `/model` shows
+in a local Claude Code login. If the route has a custom request allowlist,
+include `GET =/v1/models` for the full catalog and `GET =/api/claude_cli/bootstrap`
+so Claude Code can load its account-specific picker options.
+
 ```sh
 term-llm proxy run claude
 term-llm proxy run claude -- --resume
