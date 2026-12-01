@@ -837,7 +837,7 @@ node. Its environment template documents the Hub URL and node arguments,
 
 ## Useful flags
 
-Ordinary serve platforms default to Guardian-reviewed auto approval. To require human approval for unmatched actions, launch with `--approval prompt` (or set `serve.approval_mode: prompt`). Auto is fail-closed: serve startup fails if Guardian cannot initialize.
+Ordinary serve platforms default to Guardian-reviewed auto approval. To require human approval for unmatched actions, launch with `--approval prompt` (or set `serve.approval_mode: prompt`). Auto fails closed for sessions with approval-managed tools if Guardian cannot initialize. Sessions without approval-managed tools neither initialize Guardian nor show approval controls. This includes sessions limited to asking questions, loading skill instructions, or capturing structured output. Enabling an MCP server does not enable Guardian: MCP calls use the server selection, access policy, and credentials rather than local per-action approval. MCP sampling has its own approval settings. Skill scripts have a separate installation and project-trust policy; a skill that calls an approval-managed tool still uses that tool’s normal approvals.
 
 ```bash
 term-llm serve web \

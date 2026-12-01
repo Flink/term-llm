@@ -88,6 +88,59 @@ it.each(['deleted', 'wrong ID', 'wrong file'])('does not render a %s preview', a
   expect(section.querySelector('pre')?.textContent).toBe('');
 });
 
+it.each([
+  { tailLost: true, paged: true },
+  { tailLost: true, paged: false },
+  { tailLost: false, paged: true },
+  { tailLost: false, paged: false },
+  { tailLost: undefined, paged: true },
+])(
+  'distinguishes capture tail loss ($tailLost) from browser paging ($paged)',
+  async ({ tailLost, paged }) => {
+    const { open, lookup, preview } = setup();
+    const file = 'response.body';
+    const stored = paged ? (tailLost ? 4_194_304 : 5_800_000) : 4096;
+    const seen = tailLost ? 5_800_000 : stored;
+    lookup.mockResolvedValueOnce({
+      ...metadata,
+      files: [file],
+      streams:
+        tailLost === undefined
+          ? undefined
+          : { [file]: { bytes_seen: seen, bytes_stored: stored, truncated: tailLost } },
+    });
+    preview.mockResolvedValueOnce({
+      id,
+      file,
+      offset: 0,
+      total_bytes: stored,
+      bytes_returned: Math.min(65_536, stored),
+      encoding: 'utf8',
+      truncated: paged,
+      content: 'exact raw preview',
+    });
+    const section = open();
+    const reveal = await waitFor(() => getByRole(section, 'button', revealName));
+    expect(preview).not.toHaveBeenCalled();
+    fireEvent.click(reveal);
+    await waitFor(() =>
+      expect(section.querySelector('pre')).toHaveTextContent('exact raw preview'),
+    );
+    expect(preview).toHaveBeenCalledExactlyOnceWith(id, file, 0, 65_536);
+    const text = section.textContent || '';
+    expect(text.includes('Capture truncated: tail not stored.')).toBe(tailLost === true);
+    expect(text.includes('--debug-payload-max-bytes')).toBe(tailLost === true);
+    expect(text.includes('Showing part of stored capture (paged)')).toBe(
+      paged && tailLost !== undefined,
+    );
+    expect(text.includes('Truncated preview')).toBe(paged && tailLost === undefined);
+    if (tailLost !== undefined)
+      expect(section).toHaveTextContent(
+        `Stored ${stored.toLocaleString()} of ${seen.toLocaleString()} bytes seen`,
+      );
+  },
+);
+
 it('lets Requests switch from the raw body to any available header summary', async () => {
   const { open, lookup, preview } = setup();
   const summaries = [

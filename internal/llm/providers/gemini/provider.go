@@ -114,6 +114,9 @@ func (p *Provider) Credential() string {
 }
 
 func (p *Provider) Capabilities() core.Capabilities {
+	if _, isLyria := lyriaModelID(p.model); isLyria {
+		return core.Capabilities{}
+	}
 	return core.Capabilities{
 		NativeWebSearch:    true,
 		NativeWebFetch:     false, // No native URL fetch
@@ -122,7 +125,20 @@ func (p *Provider) Capabilities() core.Capabilities {
 	}
 }
 
+func lyriaModelID(model string) (string, bool) {
+	model = strings.TrimPrefix(strings.TrimSpace(model), "models/")
+	return model, strings.HasPrefix(model, "lyria-")
+}
+
 func (p *Provider) Stream(ctx context.Context, req core.Request) (core.Stream, error) {
+	if model, isLyria := lyriaModelID(core.ChooseModel(req.Model, p.model)); isLyria {
+		switch model {
+		case "lyria-3.5", "lyria-3-clip-preview", "lyria-3-pro-preview":
+			return nil, fmt.Errorf("%s generates music, not chat replies; use term-llm music -p gemini:%s (or substitute your configured Gemini provider name)", model, model)
+		default:
+			return nil, fmt.Errorf("%s is a music model and cannot be used for chat; see term-llm music --help for supported Gemini music models", model)
+		}
+	}
 	effectiveModel, thinking, err := p.requestThinking(req)
 	if err != nil {
 		return nil, err

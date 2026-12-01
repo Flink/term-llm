@@ -9,8 +9,8 @@ import {
 import { byteValue } from './bytes';
 import { clipboardButton } from './clipboard';
 import { requestCapture } from './debug-preview';
-import { moneyLabel } from './home';
-import { effortValue, finishValue, thinkingValue } from './request-insights';
+import { moneyAmount, moneyLabel } from './home';
+import { effortValue, finishValue, interactionOutputRows, thinkingValue } from './request-insights';
 import {
   actions,
   button,
@@ -38,6 +38,7 @@ import {
   normalizedInput,
   priceValue,
   requestGroups,
+  songUnitEstimate,
   statusValue,
   timestamp,
   timeValue,
@@ -95,9 +96,12 @@ export function requestDetail(
     return el('div', el('h3', title), fields(values));
   }
   const meta = request.request_meta;
-  const usage = request.usage?.usage;
   const response = request.response_meta;
   const protocol = request.usage?.protocol || meta?.protocol;
+  const interactions = protocol === 'gemini_interactions' || !!response?.interaction;
+  const usage = request.usage?.usage;
+  const tokenUsage =
+    interactions && ['unknown', 'not_applicable'].includes(usage?.source || '') ? undefined : usage;
   const connectionId = request.websocket_connection_id;
   const missing = meta?.state === 'observed' ? 'Not sent' : 'Not observed';
   const setting = (value: unknown) =>
@@ -126,6 +130,7 @@ export function requestDetail(
     ['Summary', meta?.reasoning_summary],
     ['Temperature', meta?.temperature],
     ['Top-p', meta?.top_p],
+    ['Background', meta?.background],
     ['Stream', meta?.stream],
     ['Verbosity', meta?.verbosity],
     ['Tool choice', meta?.tool_choice],
@@ -143,19 +148,29 @@ export function requestDetail(
   );
   const plan = request.money?.billing === 'plan';
   const price = plan ? request.money?.api_equivalent : request.money;
+  const songEstimate = songUnitEstimate(request.money);
   const responseRows: [string, unknown][] = [
     [
-      'Finish',
-      (response?.finish || response?.status || 'Not reported') +
+      interactions ? 'Interaction status' : 'Finish',
+      ((interactions ? response?.status : response?.finish || response?.status) || 'Not reported') +
         (response?.state === 'partial' ? ' · partial' : ''),
     ],
-    ['Model', usage?.ambiguous ? 'Ambiguous' : usage?.model || 'Not reported'],
+    [
+      interactions ? 'Served model' : 'Model',
+      usage?.ambiguous ? 'Ambiguous' : usage?.model || 'Not reported',
+    ],
     ['Tier', usage?.ambiguous ? 'Ambiguous' : usage?.tier || 'Not reported'],
     ['First byte', timing(request.first_byte_ms)],
     ['Duration', timing(request.total_ms)],
-    ['Cache write', tokenCount(usage?.cache_write, isPartial(request))],
+    ['Cache write', tokenCount(tokenUsage?.cache_write, isPartial(request))],
     [plan ? 'API equivalent' : 'Price', titledValue(priceValue(request))],
   ];
+  if (songEstimate) {
+    responseRows.push([
+      'Estimated unit price',
+      `${moneyAmount(songEstimate.amount, songEstimate.currency)} / song`,
+    ]);
+  }
   if (request.money?.billing === 'plan') responseRows.push(['Billing', moneyLabel(request.money)]);
   if (response?.incomplete_reason)
     responseRows.push(['Incomplete reason', response.incomplete_reason]);
@@ -180,27 +195,48 @@ export function requestDetail(
   const tokenValues = [
     [
       'Input',
-      usage?.input,
-      protocol === 'messages' || protocol === 'bedrock'
-        ? 'Input excludes cache reads and writes'
-        : 'Cache reads included in input',
+      tokenUsage?.input,
+      interactions
+        ? 'Reported input tokens'
+        : protocol === 'messages' || protocol === 'bedrock'
+          ? 'Input excludes cache reads and writes'
+          : 'Cache reads included in input',
     ],
-    [protocol === 'gemini' ? 'Output · candidates' : 'Output', usage?.output, 'Reported output'],
+    [
+      protocol === 'gemini' ? 'Output · candidates' : 'Output',
+      tokenUsage?.output,
+      'Reported output',
+    ],
     [
       protocol === 'gemini'
         ? 'Thinking · extra'
         : ['responses', 'chat_completions'].includes(protocol || '')
           ? 'Thinking · included'
           : 'Thinking',
-      usage?.reasoning,
+      tokenUsage?.reasoning,
       protocol === 'gemini'
         ? 'Additional to candidate output'
         : ['responses', 'chat_completions'].includes(protocol || '')
           ? 'Already included in output'
           : 'Reported thinking tokens (when separately available)',
     ],
-    ['Cache read', usage?.cached_input, 'Cache-read tokens'],
+    ['Cache read', tokenUsage?.cached_input, 'Cache-read tokens'],
   ] as const;
+  const hasTokenMetrics = tokenValues.some(([, value]) => knownCount(value));
+  if (interactions) {
+    responseRows.push(
+      [
+        'Usage',
+        hasTokenMetrics || knownCount(tokenUsage?.total) || knownCount(tokenUsage?.cache_write)
+          ? 'Reported tokens'
+          : 'Not reported · transfer sizes are bytes',
+      ],
+      ...interactionOutputRows(response?.interaction).map(([label, value]): [string, unknown] => [
+        label,
+        typeof value === 'string' ? value : titledValue(value),
+      ]),
+    );
+  }
   const tokenHeading = el('h3', 'Tokens');
   tokenHeading.className = 'visually-hidden';
   const tokenList = el('dl');
@@ -238,7 +274,10 @@ export function requestDetail(
         (usage?.source || 'unknown') + (usage?.ambiguous ? ' · ambiguous model/tier' : ''),
       ],
       ...(response ? [['Diagnostics', response.state] satisfies [string, unknown]] : []),
-      ['Status', request.status === 101 ? webSocketUpgrade : request.status || '—'],
+      [
+        interactions ? 'HTTP status' : 'Status',
+        request.status === 101 ? webSocketUpgrade : request.status || '—',
+      ],
       [
         connectionId ? 'Turn outcome' : 'Outcome',
         connectionId ? statusValue(request).word : outcomeLabel(request.outcome),
@@ -253,11 +292,11 @@ export function requestDetail(
           : (timestamp(request.ended)?.toString() ?? 'Not reported'),
       ],
       ['Headers', timing(request.header_ms)],
-      ['Sent upstream', titledValue(sent)],
-      ['Received upstream', titledValue(received)],
-      ...(knownCount(usage?.total)
+      [interactions ? 'Bytes sent upstream' : 'Sent upstream', titledValue(sent)],
+      [interactions ? 'Bytes received upstream' : 'Received upstream', titledValue(received)],
+      ...(knownCount(tokenUsage?.total)
         ? [
-            ['Total tokens', tokenCount(usage.total, isPartial(request))] satisfies [
+            ['Total tokens', tokenCount(tokenUsage.total, isPartial(request))] satisfies [
               string,
               unknown,
             ],
@@ -266,7 +305,10 @@ export function requestDetail(
       ...(!connectionId && request.status === 101 && knownCount(usage?.turns)
         ? [['Observed turns', usage.turns] satisfies [string, unknown]]
         : []),
-      ['Price state', price?.kind || 'Not reported'],
+      [
+        'Price state',
+        songEstimate ? 'Estimated · 1 song · not a provider charge' : price?.kind || 'Not reported',
+      ],
       ...(priceReason ? [['Price reason', priceReason] satisfies [string, unknown]] : []),
       ...(connectionId && capture
         ? [['Capture scope', 'WebSocket connection'] satisfies [string, unknown]]
@@ -561,14 +603,17 @@ export function requestsView(state: ProxyState, api: ProxyClient, context: UICon
       const date = timestamp(request.started);
       if (date) time.dateTime = date.toISOString();
       const partial = isPartial(request);
+      const usage = request.usage?.usage;
+      const interactions = request.usage?.protocol === 'gemini_interactions';
+      const unavailable = ['unknown', 'not_applicable'].includes(usage?.source || '');
       const tokenInput = countValue(
-        normalizedInput(request),
-        'Total input tokens (including cached tokens)',
+        interactions && !unavailable && !usage?.ambiguous ? usage?.input : normalizedInput(request),
+        interactions ? 'Reported input tokens' : 'Total input tokens (including cached tokens)',
         partial,
       );
-      const tokenOutput = ['unknown', 'not_applicable'].includes(request.usage?.usage?.source || '')
+      const tokenOutput = unavailable
         ? { text: '—', title: 'Output tokens: unknown · usage evidence unavailable' }
-        : countValue(request.usage?.usage?.output, 'Output tokens', partial);
+        : countValue(usage?.output, 'Output tokens', partial);
       const fallback = tokenInput.text === '—' && tokenOutput.text === '—';
       const [input, output] = fallback ? transferValues(request) : [tokenInput, tokenOutput];
       const latest = ' · Latest request, not aggregate';

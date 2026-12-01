@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, getByLabelText, getByRole, waitFor } from '@testing-library/preact';
-import { ProxyClient, type ProxyRequest, type ProxyState } from '../src/api/proxy-client';
+import {
+  ProxyAPIError,
+  ProxyClient,
+  type ProxyRequest,
+  type ProxyState,
+} from '../src/api/proxy-client';
 import { mountProxy } from './app';
 import { requestDetail as renderRequestDetail, requestPageNumbers } from './requests';
 
@@ -478,6 +483,106 @@ function detailValues(root: HTMLElement): Record<string, string | null> {
     ]),
   );
 }
+describe('Gemini Interactions request details', () => {
+  it('shows the structured response and dated per-song estimate without raw capture', async () => {
+    const { root, api, requests } = setup(1);
+    const request: ProxyRequest = {
+      ...record(1),
+      path: '/v1beta/interactions',
+      received: 5_800_400,
+      request_meta: { state: 'observed', protocol: 'gemini_interactions', model: 'lyria-3.5' },
+      response_meta: {
+        state: 'observed',
+        status: 'completed',
+        interaction: {
+          text_blocks: 1,
+          audio_blocks: 1,
+          audio_mime_type: 'audio/mpeg',
+          inline_audio_bytes: 5_800_000,
+        },
+      },
+      usage: { protocol: 'gemini_interactions', usage: { model: 'lyria-3.5', source: 'unknown' } },
+      money: {
+        billing: 'pay_as_you_go',
+        kind: 'estimated',
+        amount_micros: 80_000,
+        currency: 'USD',
+        asof: '2026-12-01',
+        source: 'Google Gemini API pricing',
+        unit_price: { unit: 'song', quantity: 1, amount_micros: 80_000 },
+      },
+    };
+    vi.spyOn(api, 'debugCapture').mockRejectedValue(new ProxyAPIError(404, 'Not found'));
+    const preview = vi.spyOn(api, 'debugFile');
+    requests.mockResolvedValueOnce({ requests: [request], next: 0, total: 1, page: 1 });
+    await ready(root);
+    expect(root.querySelector('.request-output')).toHaveAttribute(
+      'title',
+      `Bytes out (received from upstream): ${request.received.toLocaleString()} bytes`,
+    );
+    fireEvent.click(getByRole(root, 'button', { name: 'POST /v1beta/interactions' }));
+    const detail = root.querySelector<HTMLElement>('.request-detail')!;
+    await waitFor(() => expect(detail).toHaveTextContent('No raw payload capture'));
+    expect(preview).not.toHaveBeenCalled();
+    expect(detailValues(detailGroup(detail, 'Requested')).Model).toBe('lyria-3.5');
+    expect(detailValues(detailGroup(detail, 'Response'))).toMatchObject({
+      'Interaction status': 'completed',
+      'Served model': 'lyria-3.5',
+      Usage: 'Not reported · transfer sizes are bytes',
+      'Text blocks': '1',
+      'Audio blocks': '1',
+      Media: 'Inline audio omitted · audio/mpeg · 5.8 MB encoded',
+      'Estimated unit price': 'US$0.08 / song',
+    });
+    expect(detailValues(detail)).toMatchObject({
+      'HTTP status': '200',
+      'Bytes received upstream': '~5.8M',
+      'Price state': 'Estimated · 1 song · not a provider charge',
+      'Price date': '2026-12-01',
+      'Price source': 'Google Gemini API pricing',
+    });
+    expect(detail.querySelector('.request-tokens')).toBeNull();
+  });
+
+  it('preserves reported zero tokens, absent served identity, and failure despite HTTP success', async () => {
+    const { root, requests } = setup(1);
+    const request: ProxyRequest = {
+      ...record(1),
+      request_meta: { state: 'observed', protocol: 'gemini_interactions', model: 'lyria-3.5' },
+      response_meta: { state: 'observed', status: 'failed', interaction: { error_count: 1 } },
+      usage: {
+        protocol: 'gemini_interactions',
+        usage: { source: 'reported', input: 0, output: -1, total: 0 },
+      },
+      money: { billing: 'pay_as_you_go', kind: 'unpriced', reason: 'The interaction failed.' },
+    };
+    requests.mockResolvedValueOnce({ requests: [request], next: 0, total: 1, page: 1 });
+    await ready(root);
+    expect(root.querySelector('.request-input')).toHaveAttribute(
+      'title',
+      'Reported input tokens: 0',
+    );
+    expect(root.querySelector('.request-output')).toHaveTextContent('—');
+    const detail = requestDetail(request);
+    expect(detailValues(detailGroup(detail, 'Response'))).toMatchObject({
+      'Interaction status': 'failed',
+      'Served model': 'Not reported',
+      Usage: 'Reported tokens',
+      'Provider errors': '1',
+      Price: '—',
+    });
+    expect(detailValues(detail)).toMatchObject({
+      'HTTP status': '200',
+      Input: '0',
+      Output: 'Not reported',
+      'Total tokens': '0',
+      'Price reason': 'The interaction failed.',
+    });
+    expect(detail).not.toHaveTextContent('Inline audio omitted');
+    expect(detail).not.toHaveTextContent('Estimated · 1 song');
+  });
+});
+
 describe('provider-reported request usage', () => {
   it('shows the endpoint and compact transfer sizes when model and tokens are unavailable', async () => {
     const { root, requests } = setup(1);

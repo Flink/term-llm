@@ -10,15 +10,26 @@ import (
 // statuses are finite wire-family enums. Nil counts are unknown, not zero.
 // Choice reasons are indexed and bounded; cumulative events replace, not add.
 type ResponseMetadata struct {
-	State             string         `json:"state"`
-	Status            string         `json:"status,omitempty"`
-	Finish            string         `json:"finish,omitempty"`
-	IncompleteReason  string         `json:"incomplete_reason,omitempty"`
-	Choices           []ChoiceFinish `json:"choices,omitempty"`
-	CacheWrite5m      *int64         `json:"cache_write_5m,omitempty"`
-	CacheWrite1h      *int64         `json:"cache_write_1h,omitempty"`
-	WebSearchRequests *int64         `json:"web_search_requests,omitempty"`
-	WebFetchRequests  *int64         `json:"web_fetch_requests,omitempty"`
+	State             string               `json:"state"`
+	Status            string               `json:"status,omitempty"`
+	Finish            string               `json:"finish,omitempty"`
+	IncompleteReason  string               `json:"incomplete_reason,omitempty"`
+	Choices           []ChoiceFinish       `json:"choices,omitempty"`
+	CacheWrite5m      *int64               `json:"cache_write_5m,omitempty"`
+	CacheWrite1h      *int64               `json:"cache_write_1h,omitempty"`
+	WebSearchRequests *int64               `json:"web_search_requests,omitempty"`
+	WebFetchRequests  *int64               `json:"web_fetch_requests,omitempty"`
+	Interaction       *InteractionMetadata `json:"interaction,omitempty"`
+}
+
+// InteractionMetadata counts only model output; inline bytes are the length
+// of the encoded string after JSON unescaping, not decoded audio or wire bytes.
+type InteractionMetadata struct {
+	TextBlocks       int    `json:"text_blocks,omitempty"`
+	AudioBlocks      int    `json:"audio_blocks,omitempty"`
+	InlineAudioBytes int64  `json:"inline_audio_bytes,omitempty"`
+	AudioMIMEType    string `json:"audio_mime_type,omitempty"`
+	ErrorCount       int    `json:"error_count,omitempty"`
 }
 
 type ChoiceFinish struct {

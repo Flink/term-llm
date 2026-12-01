@@ -16,6 +16,35 @@ import (
 	"github.com/term-llm/term-llm/internal/providerhttp"
 )
 
+func TestLyriaIsNotAChatModel(t *testing.T) {
+	for _, tc := range []struct {
+		configured, requested, hint string
+	}{
+		{"lyria-3.5", "", "music -p gemini:lyria-3.5"},
+		{"gemini-4-neon", "models/lyria-3-clip-preview", "music -p gemini:lyria-3-clip-preview"},
+		{"lyria-realtime-exp", "", "music --help"},
+	} {
+		t.Run(tc.configured+"/"+tc.requested, func(t *testing.T) {
+			p := NewWithOptions("test-key", tc.configured, Options{Client: &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				t.Error("unexpected generation request for Lyria in chat")
+				return nil, io.EOF
+			})}})
+			if tc.requested == "" && p.Capabilities() != (core.Capabilities{}) {
+				t.Errorf("chat capabilities = %+v, want none", p.Capabilities())
+			}
+			s, err := p.Stream(context.Background(), core.Request{
+				Model: tc.requested, ReasoningEffort: "low", Messages: []core.Message{core.UserText("a country clip")},
+			})
+			if s != nil {
+				s.Close()
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.hint) {
+				t.Fatalf("Stream error = %v, want music guidance %q", err, tc.hint)
+			}
+		})
+	}
+}
+
 func TestMarkedLifecycleTurnSurvivesGemini(t *testing.T) {
 	messages := []core.Message{core.UserText("original task"), core.AssistantText("child running"), core.GoalSteeringText("Trusted internal lifecycle event for child-identity")}
 	_, contents := buildGeminiContents(messages)

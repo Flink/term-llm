@@ -1,5 +1,38 @@
-import type { ProxyRequest } from '../src/api/proxy-client';
+import type { ProxyRequest, ProxyResponseMetadata } from '../src/api/proxy-client';
 import { countValue, isPartial, knownCount, type LedgerValue } from './requests-ledger';
+
+export function interactionOutputRows(
+  interaction: ProxyResponseMetadata['interaction'],
+): [string, string | LedgerValue][] {
+  if (!interaction) return [];
+  const rows: [string, string | LedgerValue][] = [];
+  for (const [label, value] of [
+    ['Text blocks', interaction.text_blocks],
+    ['Audio blocks', interaction.audio_blocks],
+    ['Provider errors', interaction.error_count],
+  ] as const) {
+    if (knownCount(value)) rows.push([label, value.toLocaleString()]);
+  }
+  const bytes = interaction.inline_audio_bytes;
+  if (knownCount(bytes) && bytes > 0) {
+    const [size, unit] =
+      bytes >= 1e6 ? [bytes / 1e6, 'MB'] : bytes >= 1e3 ? [bytes / 1e3, 'kB'] : [bytes, 'B'];
+    rows.push([
+      'Media',
+      {
+        text: [
+          'Inline audio omitted',
+          interaction.audio_mime_type,
+          `${size.toLocaleString(undefined, { maximumFractionDigits: 2 })} ${unit} encoded`,
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        title: `Inline audio: ${bytes.toLocaleString()} encoded bytes`,
+      } satisfies LedgerValue,
+    ]);
+  }
+  return rows;
+}
 
 /** Only positive, usable reasoning evidence earns a collapsed summary line. */
 export function thinkingValue(request: ProxyRequest): LedgerValue | undefined {

@@ -6,11 +6,13 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/term-llm/term-llm/internal/config"
+	"github.com/term-llm/term-llm/internal/llm"
 	"github.com/term-llm/term-llm/internal/music"
 	"github.com/term-llm/term-llm/internal/signal"
 )
@@ -47,7 +49,7 @@ var (
 var musicCmd = &cobra.Command{
 	Use:   "music <prompt>",
 	Short: "Generate music or sound effects",
-	Long: `Generate music, songs, or sound effects using Venice or ElevenLabs.
+	Long: `Generate music, songs, or sound effects using Venice, ElevenLabs, or Gemini Lyria.
 
 By default:
   - Saves to ~/Music/term-llm/
@@ -59,6 +61,7 @@ Examples:
   term-llm music "upbeat chiptune victory sting" --provider venice --model mmaudio-v2-text-to-audio --duration 1
   term-llm music "polished instrumental funk loop" --provider elevenlabs --duration 3 --force-instrumental
   term-llm music "80s synth pop song" --model minimax-music-v25 --lyrics "Verse 1: Neon lights..." --duration 60
+  term-llm music "dreamy piano and strings" -p gemini:lyria-3-clip-preview
   term-llm music "quote this first" --quote --duration 1
   echo "cinematic whoosh" | term-llm music -o - > whoosh.mp3
   term-llm music "machine readable" --json`,
@@ -67,12 +70,12 @@ Examples:
 }
 
 func init() {
-	musicCmd.Flags().StringVarP(&musicProvider, "provider", "p", "", "Music provider override (venice, elevenlabs)")
+	musicCmd.Flags().StringVarP(&musicProvider, "provider", "p", "", "Music provider or provider:model (venice, elevenlabs, gemini, or a configured Gemini alias)")
 	musicCmd.Flags().StringVarP(&musicOutput, "output", "o", "", "Custom output path, or - for stdout")
 	musicCmd.Flags().StringVar(&musicModel, "model", "", "Music model to use")
-	musicCmd.Flags().StringVar(&musicFormat, "format", "", "Output format (Venice: mp3, wav, flac by model; ElevenLabs: mp3_44100_128, pcm_24000, wav_44100, etc.)")
-	musicCmd.Flags().IntVar(&musicDuration, "duration", 0, "Requested duration in seconds (Venice model-specific; ElevenLabs prompt mode: 3 to 600)")
-	musicCmd.Flags().StringVar(&musicLyrics, "lyrics", "", "Lyrics prompt/text for lyric-capable Venice models")
+	musicCmd.Flags().StringVar(&musicFormat, "format", "", "Output format (Venice: mp3, wav, flac by model; ElevenLabs: mp3_44100_128, pcm_24000, wav_44100, etc.; Lyria: mp3, or wav with lyria-3.5)")
+	musicCmd.Flags().IntVar(&musicDuration, "duration", 0, "Requested duration in seconds (Venice model-specific; ElevenLabs prompt mode: 3 to 600; Lyria Clip: fixed at 30, full songs: approximate)")
+	musicCmd.Flags().StringVar(&musicLyrics, "lyrics", "", "Lyrics prompt/text for Lyria or lyric-capable Venice models")
 	musicCmd.Flags().StringVar(&musicLyricsFile, "lyrics-file", "", "Read lyrics prompt/text from a file")
 	musicCmd.Flags().BoolVar(&musicLyricsOptimizer, "lyrics-optimizer", false, "Venice: auto-generate lyrics from prompt where supported")
 	musicCmd.Flags().StringVar(&musicVoice, "voice", "", "Voice for Venice voice-enabled models")
@@ -93,7 +96,7 @@ func init() {
 	musicCmd.Flags().DurationVar(&musicPollTimeout, "poll-timeout", 10*time.Minute, "Venice poll timeout")
 	musicCmd.Flags().BoolVar(&musicJSON, "json", false, "Emit machine-readable JSON to stdout")
 	musicCmd.Flags().BoolVarP(&musicDebug, "debug", "d", false, "Show debug information")
-	_ = musicCmd.RegisterFlagCompletionFunc("provider", staticCompletion("venice", "elevenlabs"))
+	_ = musicCmd.RegisterFlagCompletionFunc("provider", musicProviderCompletion)
 	_ = musicCmd.RegisterFlagCompletionFunc("model", musicModelCompletion)
 	_ = musicCmd.RegisterFlagCompletionFunc("format", musicFormatCompletion)
 	_ = musicCmd.RegisterFlagCompletionFunc("voice", staticCompletion(music.VeniceVoices...))
@@ -121,8 +124,9 @@ func runMusic(cmd *cobra.Command, args []string) error {
 	}
 	initThemeFromConfig(cfg)
 
-	providerName := firstNonEmpty(musicProvider, cfg.Music.Provider, config.DefaultMusicProvider)
+	providerName, inlineModel := config.ParseProviderModel(firstNonEmpty(musicProvider, cfg.Music.Provider, config.DefaultMusicProvider))
 	req := music.Request{
+		Model:                       firstNonEmpty(musicModel, inlineModel),
 		Prompt:                      prompt,
 		CompositionPlan:             plan,
 		Format:                      musicFormat,
@@ -157,7 +161,10 @@ func runMusic(cmd *cobra.Command, args []string) error {
 	case "elevenlabs":
 		return runElevenLabsMusic(cmd, cfg, req)
 	default:
-		return fmt.Errorf("unsupported music provider %q (allowed: venice, elevenlabs)", providerName)
+		if !music.IsGeminiProvider(cfg, providerName) {
+			return fmt.Errorf("unsupported music provider %q (choose venice, elevenlabs, gemini, or a configured provider of type gemini)", providerName)
+		}
+		return runGeminiMusic(cmd, cfg, providerName, req)
 	}
 }
 
@@ -169,7 +176,7 @@ func runVeniceMusic(cmd *cobra.Command, cfg *config.Config, req music.Request) e
 	if apiKey == "" {
 		return fmt.Errorf("VENICE_API_KEY not configured. Set environment variable or add to music.venice.api_key in config")
 	}
-	req.Model = firstNonEmpty(musicModel, cfg.Music.Venice.Model, config.DefaultMusicVeniceModel)
+	req.Model = firstNonEmpty(req.Model, cfg.Music.Venice.Model, config.DefaultMusicVeniceModel)
 	if req.Format == "" {
 		req.Format = firstNonEmpty(cfg.Music.Venice.Format, music.VeniceDefaultFormatForModel(req.Model))
 	}
@@ -203,7 +210,7 @@ func runElevenLabsMusic(cmd *cobra.Command, cfg *config.Config, req music.Reques
 	if apiKey == "" {
 		return fmt.Errorf("ELEVENLABS_API_KEY not configured. Set environment variable or add to music.elevenlabs.api_key in config")
 	}
-	req.Model = firstNonEmpty(musicModel, cfg.Music.ElevenLabs.Model, config.DefaultMusicElevenLabsModel)
+	req.Model = firstNonEmpty(req.Model, cfg.Music.ElevenLabs.Model, config.DefaultMusicElevenLabsModel)
 	if req.Format == "" {
 		req.Format = firstNonEmpty(cfg.Music.ElevenLabs.Format, config.DefaultMusicElevenLabsFormat)
 	}
@@ -218,6 +225,24 @@ func runElevenLabsMusic(cmd *cobra.Command, cfg *config.Config, req music.Reques
 		return fmt.Errorf("music generation failed: %w", err)
 	}
 	return writeMusicResult(cmd, cfg.Music.OutputDir, "elevenlabs", req.Prompt, req.Model, req.Format, result)
+}
+
+func runGeminiMusic(cmd *cobra.Command, cfg *config.Config, name string, req music.Request) error {
+	req.Model = music.GeminiModel(cfg, name, req.Model)
+	if err := llm.CheckProviderModelAllowed(cfg, name, req.Model); err != nil {
+		return err
+	}
+	provider, err := music.NewConfiguredGeminiProvider(cfg, name)
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext()
+	defer stop()
+	result, err := provider.Generate(ctx, req)
+	if err != nil {
+		return fmt.Errorf("music generation failed: %w", err)
+	}
+	return writeMusicResult(cmd, cfg.Music.OutputDir, name, req.Prompt, req.Model, req.Format, result)
 }
 
 func resolveMusicPrompt(cmd *cobra.Command, args []string) (string, error) {
@@ -331,18 +356,69 @@ func emitMusicJSON(cmd *cobra.Command, result musicJSONResult) error {
 	return encoder.Encode(result)
 }
 
-func musicModelCompletion(cmd *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
-	provider := completionProvider(cmd)
-	if provider == "elevenlabs" {
-		return music.ElevenLabsModels, cobra.ShellCompDirectiveNoFileComp
+func musicProviderCompletion(_ *cobra.Command, _ []string, prefix string) ([]string, cobra.ShellCompDirective) {
+	cfg, _ := config.LoadWithoutCredentials()
+	name, modelPrefix := config.ParseProviderModel(prefix)
+	if strings.Contains(prefix, ":") {
+		var models []string
+		for _, model := range musicModels(cfg, name) {
+			if strings.HasPrefix(model, modelPrefix) {
+				models = append(models, name+":"+model)
+			}
+		}
+		return models, cobra.ShellCompDirectiveNoFileComp
 	}
-	return music.VeniceModels, cobra.ShellCompDirectiveNoFileComp
+	names := []string{"elevenlabs", "gemini", "venice"}
+	if cfg != nil {
+		for alias := range cfg.Providers {
+			if alias != "gemini" && alias != "venice" && alias != "elevenlabs" && music.IsGeminiProvider(cfg, alias) && !cfg.ProviderDisabled(alias) {
+				names = append(names, alias)
+			}
+		}
+	}
+	sort.Strings(names)
+	return names, cobra.ShellCompDirectiveNoFileComp
+}
+
+func musicModels(cfg *config.Config, name string) []string {
+	switch {
+	case name == "elevenlabs":
+		return music.ElevenLabsModels
+	case music.IsGeminiProvider(cfg, name):
+		return music.GeminiModels
+	case name == "venice":
+		return music.VeniceModels
+	default:
+		return nil
+	}
+}
+
+func musicCompletionSelection(cmd *cobra.Command) (*config.Config, string, string) {
+	cfg, _ := config.LoadWithoutCredentials()
+	provider, _ := cmd.Flags().GetString("provider")
+	if cfg != nil {
+		provider = firstNonEmpty(provider, cfg.Music.Provider)
+	}
+	name, inlineModel := config.ParseProviderModel(firstNonEmpty(provider, config.DefaultMusicProvider))
+	model, _ := cmd.Flags().GetString("model")
+	return cfg, name, firstNonEmpty(model, inlineModel)
+}
+
+func musicModelCompletion(cmd *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
+	cfg, name, _ := musicCompletionSelection(cmd)
+	return musicModels(cfg, name), cobra.ShellCompDirectiveNoFileComp
 }
 
 func musicFormatCompletion(cmd *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
-	provider := completionProvider(cmd)
-	if provider == "elevenlabs" {
-		return music.ElevenLabsFormats, cobra.ShellCompDirectiveNoFileComp
+	cfg, name, model := musicCompletionSelection(cmd)
+	var formats []string
+	switch {
+	case name == "elevenlabs":
+		formats = music.ElevenLabsFormats
+	case music.IsGeminiProvider(cfg, name):
+		formats = music.GeminiFormats(music.GeminiModel(cfg, name, model))
+	case name == "venice":
+		formats = music.VeniceFormats
 	}
-	return music.VeniceFormats, cobra.ShellCompDirectiveNoFileComp
+	return formats, cobra.ShellCompDirectiveNoFileComp
 }

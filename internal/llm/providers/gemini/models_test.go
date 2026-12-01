@@ -30,7 +30,7 @@ func TestListModelsPages(t *testing.T) {
 			if r.URL.Query().Has("pageToken") {
 				t.Fatal("unexpected initial token")
 			}
-			return catalogResponse(200, `{"models":[{"name":"models/gemini-4-neon","displayName":"Gemini 4 Neon","inputTokenLimit":1000,"outputTokenLimit":50,"supportedGenerationMethods":["countTokens","generateContent"]},{"name":"models/embed","supportedGenerationMethods":["embedContent"]},{"name":"models/","supportedGenerationMethods":["generateContent"]}],"nextPageToken":"a+b/c="}`), nil
+			return catalogResponse(200, `{"models":[{"name":"models/gemini-4-neon","displayName":"Gemini 4 Neon","inputTokenLimit":1000,"outputTokenLimit":50,"supportedGenerationMethods":["countTokens","generateContent"]},{"name":"models/embed","supportedGenerationMethods":["embedContent"]},{"name":"models/lyria-3.5","supportedGenerationMethods":["generateContent"]},{"name":"models/","supportedGenerationMethods":["generateContent"]}],"nextPageToken":"a+b/c="}`), nil
 		case 2:
 			if r.URL.Query().Get("pageToken") != "a+b/c=" {
 				t.Fatalf("bad token %v", r.URL)

@@ -8,7 +8,7 @@ import (
 	"github.com/term-llm/term-llm/internal/config"
 )
 
-func TestDraftApprovalActionsHonorMCPPreferences(t *testing.T) {
+func TestDraftApprovalActionsIgnoreMCPPreferences(t *testing.T) {
 	cfg := testConfig(t)
 	writeTestAgent(t, cfg, "enabled", "")
 	writeTestAgent(t, cfg, "disabled", "mcp: [{name: github}]\n")
@@ -21,9 +21,9 @@ func TestDraftApprovalActionsHonorMCPPreferences(t *testing.T) {
 		"enabled":  {MCP: &names},
 		"disabled": {MCP: &empty},
 	}
-	actions := DraftApprovalActions(cfg, "", false, "")
-	if governed, known := actions["enabled"]; known {
-		t.Fatalf("undiscovered preference-selected MCP capability = %v; want unknown without starting server", governed)
+	actions := DraftApprovalActions(cfg, "", false)
+	if governed, known := actions["enabled"]; !known || governed {
+		t.Fatalf("preference-selected MCP capability = %v (known %v); want known no local approvals", governed, known)
 	}
 	if governed, known := actions["disabled"]; !known || governed {
 		t.Fatalf("disabled default capability = %v (known %v); want known no approval actions", governed, known)

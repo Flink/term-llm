@@ -323,6 +323,7 @@ export interface ProxyAPIEquivalent {
 export interface ProxyMoney {
   api_equivalent?: ProxyAPIEquivalent;
   rate?: ProxyMoneyRate;
+  unit_price?: { unit: 'song'; quantity: 1; amount_micros: number };
   billing: 'pay_as_you_go' | 'plan' | 'local' | 'unspecified';
   kind:
     | 'charged'
@@ -399,6 +400,7 @@ export interface ProxyObservedUsage {
     | 'chat_completions'
     | 'messages'
     | 'gemini'
+    | 'gemini_interactions'
     | 'ollama'
     | 'bedrock'
     | 'not_applicable'
@@ -434,6 +436,7 @@ export interface ProxyRequestMetadata {
   service_tier?: string;
   temperature?: number;
   top_p?: number;
+  background?: boolean;
   stream?: boolean;
   verbosity?: string;
   tool_choice?: string;
@@ -448,6 +451,13 @@ export interface ProxyRequestMetadata {
 export interface ProxyResponseMetadata {
   state: 'observed' | 'partial';
   status?: string;
+  interaction?: {
+    text_blocks?: number;
+    audio_blocks?: number;
+    inline_audio_bytes?: number;
+    audio_mime_type?: string;
+    error_count?: number;
+  };
   finish?: string;
   incomplete_reason?: string;
   choices?: { index: number; reason: string }[];
@@ -523,6 +533,9 @@ export interface ProxyDebugCaptureFiles {
   id: string;
   finished: boolean;
   files: ProxyDebugFile[];
+  streams?: Partial<
+    Record<ProxyDebugFile, { bytes_seen: number; bytes_stored: number; truncated: boolean }>
+  >;
 }
 export interface ProxyDebugCapture extends ProxyDebugCaptureFiles {
   started: number;

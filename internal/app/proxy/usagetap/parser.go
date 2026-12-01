@@ -48,6 +48,9 @@ type Usage struct {
 	VeniceCostMicros *int64 `json:"venice_cost_micros,omitempty"`
 	// ExaCostMicros is a provider-reported estimate, not an invoice charge.
 	ExaCostMicros *int64 `json:"exa_cost_micros,omitempty"`
+	// LyriaCompleted attests a single completed first-party inline audio output,
+	// not a provider-reported charge.
+	LyriaCompleted bool `json:"lyria_completed,omitempty"`
 }
 
 // Protocol identifies the provider's response schema, never request content.

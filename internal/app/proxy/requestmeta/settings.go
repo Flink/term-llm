@@ -20,6 +20,12 @@ func (s *settings) extract(m *Metadata, path, profile, upstream string) {
 		s.messages(m)
 	case "gemini":
 		s.gemini(m, path)
+	case "gemini_interactions":
+		m.Background = s.boolean("background")
+		m.ReasoningEffort = s.enum("generation_config.thinking_level", "minimal", "low", "medium", "high", "xhigh")
+		m.ReasoningSummary = s.enum("generation_config.thinking_summaries", "auto", "none")
+		m.OutputLimit = s.integer("generation_config.max_output_tokens", 0, maxSetting)
+		m.ServiceTier = s.enum("service_tier", "standard", "flex", "priority")
 	case "ollama":
 		s.ollama(m)
 	}

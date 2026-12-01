@@ -228,17 +228,18 @@ func (s *Service) lockDebugCapture(id string) func() {
 }
 
 type payloadCaptureSummary struct {
-	ID        string   `json:"id"`
-	Started   int64    `json:"started"`
-	Ended     int64    `json:"ended,omitempty"`
-	Route     string   `json:"route"`
-	Method    string   `json:"method"`
-	LocalPath string   `json:"local_path"`
-	Outcome   string   `json:"outcome"`
-	Status    int      `json:"status,omitempty"`
-	Finished  bool     `json:"finished"`
-	WebSocket bool     `json:"websocket"`
-	Files     []string `json:"files"`
+	ID        string                     `json:"id"`
+	Started   int64                      `json:"started"`
+	Ended     int64                      `json:"ended,omitempty"`
+	Route     string                     `json:"route"`
+	Method    string                     `json:"method"`
+	LocalPath string                     `json:"local_path"`
+	Outcome   string                     `json:"outcome"`
+	Status    int                        `json:"status,omitempty"`
+	Finished  bool                       `json:"finished"`
+	WebSocket bool                       `json:"websocket"`
+	Files     []string                   `json:"files"`
+	Streams   map[string]*capturedStream `json:"streams,omitempty"`
 }
 
 func (s *Service) listPayloadCaptures(limit int) ([]payloadCaptureSummary, error) {
@@ -312,6 +313,7 @@ func (s *Service) payloadCaptureSummary(root *os.Root, id string) (payloadCaptur
 	}
 	summary = payloadCaptureSummary{ID: id, Started: manifest.Started, Ended: manifest.Ended, Route: manifest.Route, Method: manifest.Method, LocalPath: manifest.LocalPath, Outcome: manifest.Outcome, Status: manifest.Status, Finished: manifest.Finished, WebSocket: manifest.WebSocket, Files: []string{}}
 	summary.Files, err = payloadCaptureFiles(record, false)
+	summary.Streams = availableCaptureStreams(summary.Files, manifest.Streams)
 	return summary, err
 }
 
@@ -405,7 +407,24 @@ func (s *Service) describePayloadCapture(w http.ResponseWriter, id string) {
 		debugAPIFail(w, err)
 		return
 	}
-	jsonReply(w, 200, map[string]any{"id": id, "finished": manifest.Finished, "files": files})
+	result := map[string]any{"id": id, "finished": manifest.Finished, "files": files}
+	if streams := availableCaptureStreams(files, manifest.Streams); len(streams) > 0 {
+		result["streams"] = streams
+	}
+	jsonReply(w, 200, result)
+}
+
+func availableCaptureStreams(files []string, captured map[string]*capturedStream) map[string]*capturedStream {
+	var streams map[string]*capturedStream
+	for _, name := range files {
+		if stream := captured[name]; stream != nil {
+			if streams == nil {
+				streams = make(map[string]*capturedStream)
+			}
+			streams[name] = stream
+		}
+	}
+	return streams
 }
 
 func (s *Service) previewPayloadCapture(w http.ResponseWriter, id, name string, offset, limit int64, decoded bool) {

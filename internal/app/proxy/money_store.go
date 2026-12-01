@@ -478,6 +478,10 @@ func (s *Service) finalizeMoney(rec *Record, route Route) {
 		rec.Money = money
 		return
 	}
+	if money := interactionsMoney(rec, input); money != nil {
+		rec.Money = money
+		return
+	}
 	if rec.Usage != nil {
 		input = pricing.InputFromUsage(input, *rec.Usage)
 	}

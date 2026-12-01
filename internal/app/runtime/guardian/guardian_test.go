@@ -72,27 +72,6 @@ func (p *deadlineCapturingProvider) Stream(ctx context.Context, req core.Request
 	return p.delegate.Stream(ctx, req)
 }
 
-func TestPreflightHeadlessApproval(t *testing.T) {
-	calls := 0
-	withGuardianProviderFactory(t, func(*config.Config, string, string) (core.Provider, error) {
-		calls++
-		return nil, errors.New("guardian unavailable")
-	})
-	cfg := &config.Config{DefaultProvider: "mock", Providers: map[string]config.ProviderConfig{"mock": {FastModel: "mock-fast"}}}
-	if err := PreflightHeadlessApproval(cfg, runapproval.ResolvedMode{Mode: tools.ModePrompt}); err != nil {
-		t.Fatalf("prompt preflight: %v", err)
-	}
-	if calls != 0 {
-		t.Fatalf("prompt preflight initialized guardian %d times", calls)
-	}
-	if err := PreflightHeadlessApproval(cfg, runapproval.ResolvedMode{Mode: tools.ModeAuto}); err == nil || !strings.Contains(err.Error(), "auto approval unavailable") {
-		t.Fatalf("auto preflight error = %v", err)
-	}
-	if calls != 1 {
-		t.Fatalf("auto preflight guardian calls = %d, want 1", calls)
-	}
-}
-
 func TestApplyResolvedApprovalModeInteractiveFailureWarnsOnceAndFallsBack(t *testing.T) {
 	calls := 0
 	withGuardianProviderFactory(t, func(*config.Config, string, string) (core.Provider, error) {

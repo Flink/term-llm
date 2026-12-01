@@ -9,6 +9,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -122,20 +123,24 @@ func TestServeStartupConfigFallbackContract(t *testing.T) {
 	for _, tc := range []struct {
 		name, basePath, title, timeout string
 		locationEnabled                bool
+		approvalMode                   tools.ApprovalMode
 		mutate                         func(*Options, *FlagState)
 	}{
-		{"config fallbacks", "/configured", "Configured title", "7 minutes", false, nil},
-		{"explicit defaults override config", "/ui", "", "30 minutes", true, func(opts *Options, flags *FlagState) {
+		{"config fallbacks", "/configured", "Configured title", "7 minutes", false, tools.ModePrompt, nil},
+		{"auto without a Guardian reviewer", "/configured", "Configured title", "7 minutes", false, tools.ModeAuto, nil},
+		{"explicit defaults override config", "/ui", "", "30 minutes", true, tools.ModePrompt, func(opts *Options, flags *FlagState) {
 			opts.BasePath, opts.Title, opts.DisableLocationSharing, opts.ResponseTimeout = "/ui", "", false, 30*time.Minute
 			flags.BasePath, flags.Title, flags.DisableLocationSharing, flags.ResponseTimeout = true, true, true, true
 		}},
-		{"explicit values override config", "/chat", "CLI title", "1 hour", false, func(opts *Options, flags *FlagState) {
+		{"explicit values override config", "/chat", "CLI title", "1 hour", false, tools.ModePrompt, func(opts *Options, flags *FlagState) {
 			opts.BasePath, opts.Title, opts.DisableLocationSharing, opts.ResponseTimeout = "/chat/", " CLI title ", true, time.Hour
 			flags.BasePath, flags.Title, flags.DisableLocationSharing, flags.ResponseTimeout = true, true, true, true
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			writeServeContractConfig(t, `default_provider: debug
+			writeServeContractConfig(t, fmt.Sprintf(`default_provider: debug
+guardian:
+  policy_path: %q
 skills:
   enabled: false
 sessions:
@@ -150,7 +155,7 @@ serve:
   web_push:
     vapid_public_key: fixture-public
     vapid_private_key: fixture-private
-`)
+`, filepath.Join(t.TempDir(), "missing-guardian-policy.yaml")))
 			// Inject an OS-picked listener while retaining a valid nonzero Options
 			// port. Startup owns the listener as soon as runServeWith begins.
 			for attempt := 0; attempt < 3; attempt++ {
@@ -201,7 +206,7 @@ serve:
 				deps := serveDeps{Invocation: Invocation{
 					Flags: flags, Stdout: io.Discard, Stderr: stderr,
 					ResolveApproval: func(*config.Config) (runapproval.ResolvedMode, error) {
-						return runapproval.ResolvedMode{Mode: tools.ModePrompt}, nil
+						return runapproval.ResolvedMode{Mode: tc.approvalMode}, nil
 					},
 				}, Listener: listener}
 				err = runServeWith(ctx, deps, &opts, []string{"web"})

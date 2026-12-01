@@ -1,14 +1,20 @@
 package tools
 
-// ApprovalGoverned reports whether a tool can ask the approval system (prompt
-// or Guardian) to review an action. The Web UI uses this to decide whether
-// approval status is relevant at all: a conversation that can only send text
-// must not show approval warnings.
-//
-// Unknown names cover custom agent tools, MCP tools, and skill-provided dynamic
-// tools. They execute outside the built-in path and shell checks, so they are
-// treated as governed instead of silently hiding a status the user may need.
+import "github.com/term-llm/term-llm/internal/llm/core"
+
+// ApprovalGoverned classifies built-in tool names for approval status before
+// instances are available. Unknown names are treated conservatively; runtime
+// callers should use the registered implementation when possible.
 func ApprovalGoverned(name string) bool {
+	switch name {
+	case core.WebSearchToolName, core.ReadURLToolName, RunAgentScriptToolName,
+		CodeModeToolName, CodeExecToolName, CodeWaitToolName, CodeCancelToolName:
+		// Search/fetch use no local approvals, configured scripts use install
+		// trust, and code-mode calls retain each underlying tool's approvals.
+		return false
+	case UIGetSourceToolName:
+		return true // Extraction writes to an approval-checked path.
+	}
 	descriptor := lookupBuiltin(name)
 	if descriptor == nil {
 		return true

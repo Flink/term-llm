@@ -74,3 +74,52 @@ func isOfficialResponse(resp *http.Response, host, path string) bool {
 	}
 	return req.Host == "" || isProviderRoot((&url.URL{Scheme: req.URL.Scheme, Host: req.Host}).String(), host, "")
 }
+
+const geminiDeveloperHost = "generativelanguage.googleapis.com"
+
+func isInteractionsCreate(upstream string, resp *http.Response) bool {
+	req := resp.Request
+	if req == nil || req.URL == nil || req.Method != http.MethodPost {
+		return false
+	}
+	root, err := url.Parse(upstream)
+	if err != nil || !root.IsAbs() || root.Host == "" {
+		return false
+	}
+	rel, ok := strings.CutPrefix(req.URL.EscapedPath(), strings.TrimSuffix(root.EscapedPath(), "/"))
+	return ok && (rel == "/interactions" || versionedInteractionsPath(rel))
+}
+
+func versionedInteractionsPath(path string) bool {
+	return path == "/v1/interactions" || path == "/v1beta/interactions"
+}
+
+// Bare and versioned Developer API roots must resolve to the exact versioned
+// create endpoint. A compatible URL/authority can never attest Google pricing.
+func isOfficialInteractionsCreate(upstream string, resp *http.Response) bool {
+	req := resp.Request
+	if req == nil || req.URL == nil || req.Method != http.MethodPost || req.URL.RawQuery != "" || req.URL.ForceQuery ||
+		!versionedInteractionsPath(req.URL.EscapedPath()) || !isOfficialResponse(resp, geminiDeveloperHost, req.URL.EscapedPath()) {
+		return false
+	}
+	root, err := url.Parse(upstream)
+	if err != nil || !exactGeminiAuthority(root.Host) || !exactGeminiAuthority(req.URL.Host) ||
+		(req.Host != "" && !exactGeminiAuthority(req.Host)) {
+		return false
+	}
+	version := strings.TrimSuffix(req.URL.EscapedPath(), "/interactions")
+	return isProviderRoot(upstream, geminiDeveloperHost, "") || isProviderRoot(upstream, geminiDeveloperHost, version)
+}
+
+func exactGeminiAuthority(authority string) bool {
+	return strings.EqualFold(authority, geminiDeveloperHost) || strings.EqualFold(authority, geminiDeveloperHost+":443")
+}
+
+func isIdentityJSON(resp *http.Response) bool {
+	ct, ce := resp.Header.Values("Content-Type"), resp.Header.Values("Content-Encoding")
+	if resp.Uncompressed || len(ct) != 1 || len(ce) > 1 || (len(ce) == 1 && !strings.EqualFold(strings.TrimSpace(ce[0]), "identity")) {
+		return false
+	}
+	media, _, err := mime.ParseMediaType(ct[0])
+	return err == nil && media == "application/json"
+}

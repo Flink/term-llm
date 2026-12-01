@@ -20,6 +20,8 @@ var protocolFields = map[string]map[string]bool{
 	"gemini": fieldSet(`model tools generationConfig generationConfig.thinkingConfig generationConfig.thinkingConfig.thinkingLevel
  generationConfig.thinkingConfig.thinkingBudget generationConfig.maxOutputTokens generationConfig.temperature generationConfig.topP
  toolConfig toolConfig.functionCallingConfig toolConfig.functionCallingConfig.mode`),
+	"gemini_interactions": fieldSet(`model stream background service_tier generation_config generation_config.thinking_level
+ generation_config.thinking_summaries generation_config.max_output_tokens`),
 	"ollama": fieldSet(`model stream tools think options options.num_predict options.temperature options.top_p`),
 }
 

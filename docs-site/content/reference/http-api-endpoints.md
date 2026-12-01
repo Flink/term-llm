@@ -127,6 +127,7 @@ certification. Existing provider tests continue to cover protocol features.
 | ElevenLabs TTS and voice-name lookup | `audio.elevenlabs.base_url`; `/v1/text-to-speech/...`, `/v2/voices` | Changed including voice metadata; configured-provider regression asserts both paths. |
 | Venice music / sound effects | `music.venice.base_url`; audio generation/polling routes | Changed configured factory; music configured-provider and existing polling tests. |
 | ElevenLabs music | `music.elevenlabs.base_url`; `/v1/music` | Changed configured factory; configured-provider request test. |
+| Gemini Lyria music | `providers.<name>.base_url`; `POST /interactions` (default root `https://generativelanguage.googleapis.com/v1beta`) | Uses the selected Gemini account; CLI and Interactions request tests. |
 | Venice video quote / queue / retrieve / complete | `image.venice.base_url` (shared media settings) | Offline lifecycle fixtures; retrieve never deletes. Opt-in complete follows durable local save. No live-provider certification. |
 | OpenAI embeddings | `embed.openai.base_url`; `/embeddings` | Shared endpoint existed; feature override and factory success/precedence tests added. |
 | ChatGPT OAuth embeddings | `embed.chatgpt.base_url`; `/embeddings` | Changed dedicated override, isolated from Platform environment settings and Codex root; OAuth embedding tests. |

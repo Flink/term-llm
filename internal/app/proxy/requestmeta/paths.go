@@ -68,6 +68,12 @@ func protocolFor(method, path, endpoint string) string {
 		return "messages"
 	case "/api/chat", "/api/generate":
 		return "ollama"
+	case "/interactions", "/v1/interactions", "/v1beta/interactions":
+		// The relative endpoint must be exact and agree with the rewritten path.
+		if strings.HasSuffix(path, endpoint) {
+			return "gemini_interactions"
+		}
+		return ""
 	}
 	if path == "/v1internal:generateContent" || path == "/v1internal:streamGenerateContent" {
 		return "gemini"

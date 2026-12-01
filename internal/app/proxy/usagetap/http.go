@@ -26,6 +26,12 @@ func ForHTTPResponse(upstream string, adapters bool, resp *http.Response) (Tap, 
 		return New(TypeSafeSystemOne, JSON), TypeSafeSystemOne
 	}
 	ct := resp.Header.Get("Content-Type")
+	if adapters && isInteractionsCreate(upstream, resp) {
+		if isIdentityJSON(resp) {
+			return &interactionsTap{trusted: isOfficialInteractionsCreate(upstream, resp)}, GeminiInteractions
+		}
+		return New(GeminiInteractions, ""), GeminiInteractions
+	}
 	if adapters && len(resp.Header.Values("Content-Type")) <= 1 && IsVeniceChatResponse(upstream, resp) {
 		return ForVeniceChatCompletions(ct), ChatCompletions
 	}

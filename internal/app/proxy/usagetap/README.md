@@ -108,3 +108,31 @@ records do not inherit a turn's finish diagnostics. HTTP terminal diagnostic
 uncertainty is monotonic, including usage-free terminals and both cancellation
 spellings; bounded in-memory response identities detect mixed responses without
 exposing IDs or changing established usage accounting.
+
+## Gemini Interactions create responses
+
+`ForHTTPResponse` recognizes `POST /interactions`, `/v1/interactions` and
+`/v1beta/interactions` relative to the configured upstream root. The dedicated
+`gemini_interactions` tap observes synchronous, identity-encoded JSON only. It
+retains a bounded 128 KiB JSON skeleton, eliding strings once they exceed the
+1 KiB string budget. The parser checks UTF-8, escapes, nesting, duplicate keys
+and trailing data, including skipped values. Nesting, elisions, output blocks,
+steps and errors have independent limits. Large media values do not increase
+retained memory. Incomplete or invalid responses publish no usage or status
+assertions; diagnostics are marked partial.
+
+The summary includes documented status, model, available aggregate token
+counters, counts of text and audio outputs, a recognized inline audio MIME type
+and an error count. Inline bytes measure encoded data after JSON unescaping;
+the tap neither decodes media nor retains media, text or error details in its
+snapshot. `audio_blocks` counts all audio blocks of `model_output` steps, including
+URI-only or empty blocks. `inline_audio_bytes` counts only inline data. Tokens are never inferred
+from encoded bytes or synthesized from separate reported counters.
+
+`Usage.LyriaCompleted` is typed completion evidence, not a charge. It requires
+an exact versioned create request on the canonical HTTPS Developer API authority,
+a complete 2xx `completed` response for a recognized Lyria model, absent or
+standard tier, and exactly one model-output audio block with inline data. A
+second audio block makes a single song ambiguous even when only one block has
+inline data. Compatible gateways can expose the summary but cannot attest
+first-party completion.

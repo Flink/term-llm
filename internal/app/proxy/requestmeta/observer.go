@@ -34,6 +34,7 @@ type Metadata struct {
 	Temperature        *float64 `json:"temperature,omitempty"`
 	TopP               *float64 `json:"top_p,omitempty"`
 	Stream             *bool    `json:"stream,omitempty"`
+	Background         *bool    `json:"background,omitempty"`
 	Verbosity          string   `json:"verbosity,omitempty"`
 	ToolChoice         string   `json:"tool_choice,omitempty"`
 	ParallelTools      *bool    `json:"parallel_tools,omitempty"`

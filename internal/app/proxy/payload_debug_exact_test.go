@@ -59,8 +59,18 @@ func TestPayloadDebugExactRequestLookup(t *testing.T) {
 	assertExact := func() {
 		t.Helper()
 		out := lookup(id)
-		if want := fmt.Sprintf(`{"files":["request.body","response.body","request.headers","upstream-request.headers","upstream-response.headers"],"finished":true,"id":%q}`, id); out.Code != 200 || strings.TrimSpace(out.Body.String()) != want {
-			t.Fatal(out.Code, out.Body.String())
+		var info struct {
+			ID       string
+			Finished bool
+			Files    []string
+			Streams  map[string]capturedStream
+		}
+		if err := json.Unmarshal(out.Body.Bytes(), &info); err != nil || out.Code != 200 || info.ID != id || !info.Finished ||
+			strings.Join(info.Files, ",") != "request.body,response.body,request.headers,upstream-request.headers,upstream-response.headers" {
+			t.Fatal(out.Code, out.Body.String(), err)
+		}
+		if body := info.Streams["response.body"]; body.BytesSeen != int64(len("PRIVATE-RESPONSE")) || body.BytesStored != body.BytesSeen || body.Truncated {
+			t.Fatalf("response capture stats = %+v", body)
 		}
 		if out.Header().Get("Cache-Control") != "no-store" {
 			t.Fatal("metadata cacheable", out.Header())

@@ -24,7 +24,7 @@ type modelListPage struct {
 	NextPageToken string `json:"nextPageToken"`
 }
 
-// ListModels returns models advertising generateContent from the configured Gemini endpoint.
+// ListModels returns chat models advertising generateContent from the configured Gemini endpoint.
 func (p *Provider) ListModels(ctx context.Context) ([]core.ModelInfo, error) {
 	var models []core.ModelInfo
 	seenIDs := make(map[string]bool)
@@ -36,7 +36,8 @@ func (p *Provider) ListModels(ctx context.Context) ([]core.ModelInfo, error) {
 		}
 		for _, m := range page.Models {
 			id := strings.TrimPrefix(strings.TrimSpace(m.Name), "models/")
-			if id == "" || seenIDs[id] || !slices.Contains(m.SupportedGenerationMethods, "generateContent") {
+			_, isLyria := lyriaModelID(id)
+			if id == "" || seenIDs[id] || isLyria || !slices.Contains(m.SupportedGenerationMethods, "generateContent") {
 				continue
 			}
 			seenIDs[id] = true

@@ -170,6 +170,9 @@ func serveJobsToolClientConfig(hasJobs, hasWeb, hasAPI bool, host string, port i
 }
 
 func validateServeRuntimeToolMap(runtime *serveRuntime, toolMap map[string]string) error {
+	if runtime.provider != nil && !runtime.provider.Capabilities().ToolCalls {
+		return nil
+	}
 	for clientName, serverName := range toolMap {
 		if _, ok := runtime.engine.Tools().Get(serverName); ok {
 			continue

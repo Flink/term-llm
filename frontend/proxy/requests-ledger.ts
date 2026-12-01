@@ -1,4 +1,4 @@
-import type { ProxyRequest } from '../src/api/proxy-client';
+import type { ProxyMoney, ProxyRequest } from '../src/api/proxy-client';
 
 export const connectionOutcomes: [string, string][] = [
   ['closed_by_client', 'Closed by client'],
@@ -88,6 +88,18 @@ export function durationValue(ms: unknown): LedgerValue {
     title: `Duration: ${ms.toLocaleString()} ms`,
   };
 }
+export function songUnitEstimate(money?: ProxyMoney) {
+  const rate = money?.unit_price;
+  return money?.billing === 'pay_as_you_go' &&
+    money.kind === 'estimated' &&
+    rate?.unit === 'song' &&
+    rate.quantity === 1 &&
+    knownCount(rate.amount_micros) &&
+    money.currency &&
+    /^[A-Z]{3}$/.test(money.currency)
+    ? { currency: money.currency, amount: rate.amount_micros }
+    : undefined;
+}
 export function priceValue(request: ProxyRequest): LedgerValue {
   if (request.money?.kind === 'no_charge_expected')
     return unknown('Blocked before upstream dispatch · no charge expected');
@@ -108,7 +120,8 @@ export function priceValue(request: ProxyRequest): LedgerValue {
         ? 'API-equivalent estimate unavailable · plan billing, not spend'
         : 'Price unknown; not zero',
     );
-  const floor = kind === 'estimated_floor' || (kind !== 'charged' && isPartial(request));
+  const song = songUnitEstimate(request.money);
+  const floor = kind === 'estimated_floor' || (kind !== 'charged' && !song && isPartial(request));
   if (floor && amount === 0) return unknown('Partial price unknown; no positive lower bound');
   const currency = money.currency === 'USD' ? '$' : `${money.currency} `;
   const decimals = amount > 0 && amount < 1e6 ? 4 : 2;
@@ -123,7 +136,7 @@ export function priceValue(request: ProxyRequest): LedgerValue {
   const prefix = floor ? '≥' : kind === 'charged' ? '' : '≈';
   return {
     text: `${prefix}${value}${plan ? ' API' : ''}`,
-    title: `${plan ? 'Plan API-equivalent estimate, not spend' : kind === 'charged' ? 'Actual charged' : 'Estimated API cost'}: ${money.currency} ${amount / 1e6}${floor ? ' · partial lower bound' : ''}`,
+    title: `${plan ? 'Plan API-equivalent estimate, not spend' : kind === 'charged' ? 'Actual charged' : song ? 'Estimated for 1 song, not a provider charge' : 'Estimated API cost'}: ${money.currency} ${amount / 1e6}${floor ? ' · partial lower bound' : ''}`,
   };
 }
 export function statusValue(

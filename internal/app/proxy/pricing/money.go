@@ -11,15 +11,16 @@ import (
 // Money uses integer millionths of an ISO currency. Amount is absent for unknown,
 // plan and local usage. Persist this snapshot, not a recalculation at read time.
 type Money struct {
-	APIEquivalent *APIEquivalent `json:"api_equivalent,omitempty"`
-	Rate          *MoneyRate     `json:"rate,omitempty"`
-	Billing       string         `json:"billing"`
-	Kind          string         `json:"kind"`
-	Amount        *int64         `json:"amount_micros,omitempty"`
-	Currency      string         `json:"currency,omitempty"`
-	Source        string         `json:"source,omitempty"`
-	AsOf          string         `json:"asof,omitempty"`
-	Reason        string         `json:"reason,omitempty"`
+	APIEquivalent *APIEquivalent  `json:"api_equivalent,omitempty"`
+	Rate          *MoneyRate      `json:"rate,omitempty"`
+	UnitPrice     *MoneyUnitPrice `json:"unit_price,omitempty"`
+	Billing       string          `json:"billing"`
+	Kind          string          `json:"kind"`
+	Amount        *int64          `json:"amount_micros,omitempty"`
+	Currency      string          `json:"currency,omitempty"`
+	Source        string          `json:"source,omitempty"`
+	AsOf          string          `json:"asof,omitempty"`
+	Reason        string          `json:"reason,omitempty"`
 }
 
 // MoneyInput is deliberately independent of the wire usage parser and Record.

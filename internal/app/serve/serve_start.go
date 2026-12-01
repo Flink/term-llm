@@ -18,7 +18,6 @@ import (
 	"github.com/term-llm/term-llm/internal/app/reload"
 	"github.com/term-llm/term-llm/internal/app/runtime"
 	bootstrap "github.com/term-llm/term-llm/internal/app/runtime/bootstrap"
-	guardian "github.com/term-llm/term-llm/internal/app/runtime/guardian"
 	"github.com/term-llm/term-llm/internal/app/serve/authorship"
 	"github.com/term-llm/term-llm/internal/app/serve/browserauth"
 	"github.com/term-llm/term-llm/internal/app/serve/hubhost"
@@ -214,7 +213,7 @@ func runServeWith(parentCtx context.Context, deps serveDeps, opts *Options, args
 		return err
 	}
 
-	webAgentSettings, err := webagents.Resolve(cfg, agentName, availableAgentNames, projectsEnabled, hasWeb, opts.Tools, deps.Flags.Tools, opts.MCP)
+	webAgentSettings, err := webagents.Resolve(cfg, agentName, availableAgentNames, projectsEnabled, hasWeb, opts.Tools, deps.Flags.Tools)
 	if err != nil {
 		return err
 	}
@@ -231,9 +230,8 @@ func runServeWith(parentCtx context.Context, deps serveDeps, opts *Options, args
 	}
 
 	modelName := bootstrap.ActiveModel(cfg)
-	if err := guardian.PreflightHeadlessApproval(cfg, resolvedApproval); err != nil {
-		return err
-	}
+	// Approval setup is session-specific: the selected model and agent may
+	// have no approval-managed tools even when the server defaults to Auto.
 	var approvalErrWriter io.Writer = io.Discard
 	if opts.Debug || opts.Verbose {
 		approvalErrWriter = deps.Stderr

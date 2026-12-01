@@ -17,13 +17,25 @@ type sessionApprovalModeRequest struct {
 
 func runtimeApprovalPolicy(rt *serveRuntime) map[string]any {
 	if rt == nil {
-		return webagents.ApprovalPolicy("", nil, nil, nil)
+		return webagents.ApprovalPolicy("", "", nil, nil, nil)
 	}
 	var mgr *tools.ApprovalManager
 	if rt.toolMgr != nil {
 		mgr = rt.toolMgr.ApprovalMgr
 	}
-	return webagents.ApprovalPolicy(rt.approvalDefault.String(), mgr, rt.engine, rt.mcpManagerSnapshot())
+	return webagents.ApprovalPolicy(rt.approvalDefault.String(), rt.requestedApprovalMode().String(), mgr, rt.provider, rt.engine)
+}
+
+// requestedApprovalMode preserves a policy that has no active manager/reviewer
+// so an input or tool change can rebuild the runtime with the same preference.
+func (rt *serveRuntime) requestedApprovalMode() tools.ApprovalMode {
+	if rt.approvalModeWithoutTools != nil {
+		return *rt.approvalModeWithoutTools
+	}
+	if rt.toolMgr != nil && rt.toolMgr.ApprovalMgr != nil {
+		return rt.toolMgr.ApprovalMgr.RequestedApprovalMode()
+	}
+	return rt.approvalDefault
 }
 
 func (s *serveServer) approvalRuntime(ctx context.Context, sessionID string) (*serveRuntime, error) {
@@ -110,7 +122,8 @@ func (s *serveServer) handleSessionApprovalMode(w http.ResponseWriter, r *http.R
 	if rt.toolMgr != nil {
 		mgr = rt.toolMgr.ApprovalMgr
 	}
-	if mgr == nil {
+	actions, known := webagents.RuntimeApprovalActions(rt.provider, rt.engine, mgr)
+	if mgr == nil || (known && !actions) {
 		writeOpenAIError(w, http.StatusConflict, "conflict_error", "this session has no approval-managed tools")
 		return
 	}

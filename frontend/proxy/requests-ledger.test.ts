@@ -169,6 +169,20 @@ describe('ledger price and durations', () => {
     delete row.money.api_equivalent;
     expect(priceValue(row).text).toBe('—');
   });
+  it('does not turn a fixed per-song estimate into a partial token price', () => {
+    const row = request({ protocol: 'gemini_interactions', usage: { source: 'partial' } });
+    row.money = {
+      billing: 'pay_as_you_go',
+      kind: 'estimated',
+      amount_micros: 80_000,
+      currency: 'USD',
+      unit_price: { unit: 'song', quantity: 1, amount_micros: 80_000 },
+    };
+    expect(priceValue(row)).toEqual({
+      text: '≈$0.0800',
+      title: 'Estimated for 1 song, not a provider charge: USD 0.08',
+    });
+  });
   it('preserves true zeros and never rounds a positive price to zero', () => {
     const row = request();
     row.money = { billing: 'pay_as_you_go', kind: 'estimated', amount_micros: 0, currency: 'USD' };

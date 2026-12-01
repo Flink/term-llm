@@ -1092,19 +1092,19 @@ Generate music or sound effects
 | `--debug, -d` | bool | Show debug information |
 | `--delete-media-on-completion` | bool | Venice: delete queued media from provider storage after retrieval |
 | `--detailed` | bool | ElevenLabs: use detailed endpoint and keep metadata when returned |
-| `--duration` | int | Requested duration in seconds (Venice model-specific; ElevenLabs prompt mode: 3 to 600) |
+| `--duration` | int | Requested duration in seconds (Venice model-specific; ElevenLabs prompt mode: 3 to 600; Lyria Clip: fixed at 30, full songs: approximate) |
 | `--force-instrumental` | bool | Force instrumental generation where supported |
-| `--format` | string | Output format (Venice: mp3, wav, flac by model; ElevenLabs: mp3_44100_128, pcm_24000, wav_44100, etc.) |
+| `--format` | string | Output format (Venice: mp3, wav, flac by model; ElevenLabs: mp3_44100_128, pcm_24000, wav_44100, etc.; Lyria: mp3, or wav with lyria-3.5) |
 | `--json` | bool | Emit machine-readable JSON to stdout |
 | `--language` | string | Language code for Venice models that support language_code |
 | `--lyrics-file` | string | Read lyrics prompt/text from a file |
 | `--lyrics-optimizer` | bool | Venice: auto-generate lyrics from prompt where supported |
-| `--lyrics` | string | Lyrics prompt/text for lyric-capable Venice models |
+| `--lyrics` | string | Lyrics prompt/text for Lyria or lyric-capable Venice models |
 | `--model` | string | Music model to use |
 | `--output, -o` | string | Custom output path, or - for stdout |
 | `--poll-interval` | duration | Venice poll interval |
 | `--poll-timeout` | duration | Venice poll timeout |
-| `--provider, -p` | string | Music provider override (venice, elevenlabs) |
+| `--provider, -p` | string | Music provider or provider:model (venice, elevenlabs, gemini, or a configured Gemini alias) |
 | `--quote` | bool | Venice: return price quote instead of queueing generation |
 | `--respect-sections-durations` | bool | ElevenLabs composition-plan mode: strictly respect section durations |
 | `--seed` | string | ElevenLabs: deterministic seed (0 to 2147483647); cannot be used with prompt per API docs |

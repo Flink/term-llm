@@ -1,7 +1,7 @@
 ---
 title: "Music generation"
 weight: 6
-description: "Generate music and sound effects with Venice AI and ElevenLabs."
+description: "Generate music and sound effects with Venice AI, ElevenLabs, and Gemini Lyria."
 kicker: "Media"
 ---
 
@@ -29,17 +29,18 @@ echo "cinematic whoosh" | term-llm music -o - > whoosh.mp3
 
 - `venice`: Venice async audio queue for music, songs, sound effects, and Venice-hosted TTS audio models
 - `elevenlabs`: ElevenLabs `/v1/music`, `/v1/music/stream`, and `/v1/music/detailed`
+- `gemini` or a configured alias of type `gemini`: Gemini Developer API music generation with Lyria
 
 ### Music flags
 
 | Flag | Short | Description |
 |------|-------|-------------|
-| `--provider` | `-p` | Music provider override: `venice`, `elevenlabs` |
+| `--provider` | `-p` | Music provider or `provider:model`: `venice`, `elevenlabs`, `gemini`, or a configured Gemini alias |
 | `--output` | `-o` | Custom output path, or `-` for stdout |
-| `--model` | | Music model override |
-| `--format` | | Output format. Venice: model-default `mp3`, `wav`, or `flac`; ElevenLabs: `mp3_44100_128`, `pcm_24000`, `wav_44100`, etc. |
-| `--duration` | | Requested duration in seconds. Venice is model-specific; ElevenLabs prompt mode supports 3 to 600 seconds |
-| `--lyrics` / `--lyrics-file` | | Venice lyrics prompt/text for lyric-capable models |
+| `--model` | | Music model override; takes precedence over the model in `provider:model` |
+| `--format` | | Output format. Venice: model-default `mp3`, `wav`, or `flac`; ElevenLabs: `mp3_44100_128`, `pcm_24000`, `wav_44100`, etc.; Lyria: `mp3`, or `wav` with `lyria-3.5` |
+| `--duration` | | Requested duration in seconds. Venice is model-specific; ElevenLabs prompt mode supports 3 to 600 seconds; Lyria Clip is always 30 seconds, and full-song Lyria models treat duration as a prompt instruction |
+| `--lyrics` / `--lyrics-file` | | Custom lyrics for Lyria or lyric-capable Venice models |
 | `--lyrics-optimizer` | | Venice: auto-generate lyrics from the prompt where supported |
 | `--voice` | | Venice voice for voice-enabled models |
 | `--language` | | Venice language code for models that support `language_code` |
@@ -127,6 +128,21 @@ ElevenLabs output formats:
 
 `alaw_8000`, `mp3_22050_32`, `mp3_24000_48`, `mp3_44100_32`, `mp3_44100_64`, `mp3_44100_96`, `mp3_44100_128`, `mp3_44100_192`, `opus_48000_32`, `opus_48000_64`, `opus_48000_96`, `opus_48000_128`, `opus_48000_192`, `pcm_8000`, `pcm_16000`, `pcm_22050`, `pcm_24000`, `pcm_32000`, `pcm_44100`, `pcm_48000`, `ulaw_8000`, `wav_8000`, `wav_16000`, `wav_22050`, `wav_24000`, `wav_32000`, `wav_44100`, `wav_48000`.
 
+### Gemini Lyria models
+
+| Model | Duration | Output |
+|-------|----------|--------|
+| `lyria-3-clip-preview` (default) | 30 seconds | MP3 |
+| `lyria-3.5` | Full song; approximate duration via prompt or `--duration` | MP3 or WAV |
+| `lyria-3-pro-preview` | Full song (older preview) | MP3 |
+
+```bash
+term-llm music "A bright acoustic riff" -p gemini:lyria-3-clip-preview --force-instrumental
+term-llm music "A dreamy pop song with piano and strings" -p gemini-paid:lyria-3.5 --duration 90
+```
+
+Lyria makes one song per request. It does not support direct chat, multi-turn editing, or the `music --streaming` flag. Lyria RealTime uses a separate WebSocket API, and `lyria-002` is a Vertex AI model; neither is supported by this command. To see returned lyrics and song structure, use `--json` when saving to a file; text parts appear in `metadata.text`. If Google returns MP3 after a WAV request, the command reports the mismatch rather than writing a mislabeled file.
+
 ### JSON output
 
 `--json` prints a single structured object to stdout after saving the file.
@@ -150,6 +166,17 @@ ElevenLabs output formats:
 `term-llm music` reads Venice credentials from `VENICE_API_KEY`, `music.venice.api_key`, `audio.venice.api_key`, or the existing `image.venice.api_key` fallback.
 
 ElevenLabs credentials are read from `ELEVENLABS_API_KEY`, `XI_API_KEY`, `music.elevenlabs.api_key`, `audio.elevenlabs.api_key`, or the configured `providers.elevenlabs` API key.
+
+The default Gemini endpoint accepts `providers.gemini.api_key` or `GEMINI_API_KEY`. A custom `base_url` requires an explicit key for that endpoint (or a bound credential-proxy token). To use a separate Gemini billing project, select an alias with `-p` and give that alias its own key. The alias does not fall back to `GEMINI_API_KEY`. You can also set `music.provider: gemini-paid` as the music default. Gemini Lyria generation requires a paid Gemini API project.
+
+```yaml
+providers:
+  gemini-paid:
+    type: gemini
+    api_key: $GEMINI_PAID_API_KEY
+```
+
+Venice and ElevenLabs settings:
 
 ```yaml
 music:

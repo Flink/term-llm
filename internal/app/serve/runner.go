@@ -484,7 +484,14 @@ func (r *cmdRunner) prepare(ctx context.Context, req runpkg.Request, sink runpkg
 		}
 	}
 
-	if !borrowedEngine && preparedMCP.Active != "" {
+	// Preserve the requested policy even when there is no manager or Auto had
+	// nothing to review. An inactive policy must not be written into the manager.
+	if toolMgr == nil || (approvalMode == tools.ModeAuto && !toolMgr.ApprovalMgr.GuardianReviewerAvailable()) {
+		runtime.approvalModeWithoutTools = &approvalMode
+	}
+
+	caps := provider.Capabilities()
+	if !borrowedEngine && caps.ToolCalls && preparedMCP.Active != "" {
 		mgr, err := preparedMCP.Enable(ctx, engine, r.errWriter(), &mcpstart.MCPOptions{
 			PolicyIdentity: agents.PolicyIdentity(agent), ImplicitSelection: !req.MCPExplicit,
 			Provider: provider, Model: modelName, YoloMode: yoloMode, ToolDiscovery: cfg.ToolDiscovery,
@@ -496,21 +503,19 @@ func (r *cmdRunner) prepare(ctx context.Context, req runpkg.Request, sink runpkg
 		settings.MCP, runtime.mcpSetting = preparedMCP.Durable, preparedMCP.Durable
 	}
 
-	configuredTools := includeConfiguredRunnerTools(req)
 	var toolSpecs []core.ToolSpec
-	if configuredTools {
-		toolSpecs = runtime.selectTools(nil)
-	}
-	if len(req.ExtraTools) > 0 {
+	if caps.ToolCalls {
+		if includeConfiguredRunnerTools(req) {
+			toolSpecs = runtime.selectTools(nil)
+		}
 		toolSpecs = append(toolSpecs, req.ExtraTools...)
+		toolSpecs = appendHostOutputToolSpec(toolSpecs, req.HostOutputTool)
+		toolSpecs = filterEngineAllowedToolSpecs(toolSpecs, engine)
 	}
-	toolSpecs = appendHostOutputToolSpec(toolSpecs, req.HostOutputTool)
-	toolSpecs = filterEngineAllowedToolSpecs(toolSpecs, engine)
 	toolChoice := core.ToolChoice{}
 	if len(toolSpecs) > 0 {
 		toolChoice = core.ToolChoice{Mode: core.ToolChoiceAuto}
 	}
-	caps := provider.Capabilities()
 	if req.ForceToolName != "" && caps.SupportsToolChoice {
 		toolChoice = core.ToolChoice{Mode: core.ToolChoiceName, Name: req.ForceToolName}
 	}
@@ -529,7 +534,7 @@ func (r *cmdRunner) prepare(ctx context.Context, req runpkg.Request, sink runpkg
 		Tools:                    toolSpecs,
 		ToolChoice:               toolChoice,
 		LastTurnToolChoice:       lastTurnToolChoice,
-		EnableToolDiscovery:      req.EnableToolDiscovery || mcpDiscovery,
+		EnableToolDiscovery:      caps.ToolCalls && (req.EnableToolDiscovery || mcpDiscovery),
 		ParallelToolCalls:        true,
 		Search:                   settings.Search,
 		ForceExternalSearch:      forceExternalSearch,

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/term-llm/term-llm/internal/llm/engine"
 	"github.com/term-llm/term-llm/internal/session"
 	"github.com/term-llm/term-llm/internal/tools"
 )
@@ -116,13 +117,28 @@ func TestHandleSessionApprovalModeRejectsColdDelegatedOverride(t *testing.T) {
 func TestHandleSessionApprovalModeReportsUnavailableWithoutManagedTools(t *testing.T) {
 	manager := newServeSessionManager(time.Minute, 10, nil)
 	defer manager.Close()
-	putTestSession(manager, "tool-less-session", &serveRuntime{})
+	eng := engine.NewEngine(nil, engine.NewToolRegistry())
+	eng.Tools().Register(webCapabilityTestTool{name: tools.AskUserToolName})
+	approval := tools.NewApprovalManager(tools.NewToolPermissions())
+	putTestSession(manager, "tool-less-session", &serveRuntime{
+		engine: eng, toolMgr: &tools.ToolManager{ApprovalMgr: approval}, approvalDefault: tools.ModeAuto,
+	})
 	server := &serveServer{sessionMgr: manager}
 
+	path := "/v1/sessions/tool-less-session/runtime/approvals"
 	response := httptest.NewRecorder()
-	server.handleSessionByID(response, httptest.NewRequest(http.MethodGet, "/v1/sessions/tool-less-session/runtime/approvals", nil))
-	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"controls_available":false`) {
+	server.handleSessionByID(response, httptest.NewRequest(http.MethodGet, path, nil))
+	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"controls_available":false`) ||
+		!strings.Contains(response.Body.String(), `"approval_actions":false`) {
 		t.Fatalf("GET status/body = %d %s", response.Code, response.Body.String())
+	}
+
+	response = httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"mode":"auto"}`))
+	request.Header.Set("Content-Type", "application/json")
+	server.handleSessionByID(response, request)
+	if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "no approval-managed tools") {
+		t.Fatalf("POST status/body = %d %s", response.Code, response.Body.String())
 	}
 }
 

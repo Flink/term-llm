@@ -30,16 +30,6 @@ var newGuardianClassifyBackend backends.Factory = backends.New
 
 const guardianReviewerPoolSize = 3
 
-// PreflightHeadlessApproval validates auto approval before headless work begins.
-func PreflightHeadlessApproval(cfg *config.Config, resolved runapproval.ResolvedMode) error {
-	if resolved.Mode != tools.ModeAuto {
-		return nil
-	}
-	mgr := tools.NewApprovalManager(tools.NewToolPermissions())
-	defer mgr.Close()
-	return ApplyResolvedMode(cfg, mgr, resolved, runapproval.RuntimeOptions{Headless: true})
-}
-
 // ApplyResolvedMode applies requested policy to the actual runtime
 // manager. Interactive auto setup degrades to prompt with one warning; headless
 // setup fails before work begins. The resolved value remains unchanged so

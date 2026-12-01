@@ -24,18 +24,19 @@ type settings struct {
 
 var groups = map[string]bool{
 	"reasoning": true, "text": true, "thinking": true, "output_config": true,
-	"generationConfig": true, "generationConfig.thinkingConfig": true,
+	"generationConfig": true, "generationConfig.thinkingConfig": true, "generation_config": true,
 	"options": true, "chat_template_kwargs": true, "multi_agent": true,
 	"prompt_cache_options": true, "tool_choice": true, "toolConfig": true,
 	"toolConfig.functionCallingConfig": true,
 }
 var scalars = map[string]bool{
 	"anthropic_version": true, "model": true, "reasoning_effort": true, "max_output_tokens": true, "max_completion_tokens": true, "max_tokens": true,
-	"service_tier": true, "temperature": true, "top_p": true, "stream": true, "think": true,
+	"service_tier": true, "temperature": true, "top_p": true, "stream": true, "background": true, "think": true,
 	"reasoning.effort": true, "reasoning.mode": true, "reasoning.context": true, "reasoning.summary": true, "text.verbosity": true,
 	"thinking.type": true, "thinking.budget_tokens": true, "output_config.effort": true,
 	"generationConfig.thinkingConfig.thinkingLevel": true, "generationConfig.thinkingConfig.thinkingBudget": true,
 	"generationConfig.maxOutputTokens": true, "generationConfig.temperature": true, "generationConfig.topP": true,
+	"generation_config.thinking_level": true, "generation_config.thinking_summaries": true, "generation_config.max_output_tokens": true,
 	"options.num_predict": true, "options.temperature": true, "options.top_p": true,
 	"tool_choice": true, "tool_choice.type": true, "tool_choice.disable_parallel_tool_use": true, "parallel_tool_calls": true,
 	"toolConfig.functionCallingConfig.mode": true,

@@ -6,6 +6,7 @@ import {
 } from '../src/api/proxy-client';
 import { byteValue } from './bytes';
 import { actions, button, el, field, select, titledValue, type UIContext } from './dom';
+import { knownCount } from './requests-ledger';
 
 // Don't render an old result or surface its error (including 401) in another view.
 export function runWhileLive(
@@ -37,6 +38,21 @@ const fileLabels: Record<ProxyDebugFile, string> = {
 const files = Object.keys(fileLabels) as ProxyDebugFile[];
 
 const decodedHistoryLimit = 100;
+
+function captureStreamNotice(
+  stream?: NonNullable<ProxyDebugCaptureFiles['streams']>[ProxyDebugFile],
+) {
+  if (!stream) return '';
+  const { bytes_seen: seen, bytes_stored: stored, truncated } = stream;
+  const counts =
+    knownCount(seen) && knownCount(stored) && stored <= seen
+      ? ` · Stored ${stored.toLocaleString()} of ${seen.toLocaleString()} bytes seen`
+      : '';
+  if (truncated) {
+    return `${counts} · Capture truncated: tail not stored. For a one-off larger capture, start the proxy with --debug-payload-max-bytes 8388608 (8 MiB per stream). This does not restore the missing tail; the archive quota still applies.`;
+  }
+  return `${counts}${counts && stored < seen ? ' · Some observed bytes were not stored.' : ''}`;
+}
 
 // The same bounded, text-only viewer is used in Debug and Requests. Nothing is
 // cached, accumulated between pages, put into the browser URL, or downloaded.
@@ -104,6 +120,7 @@ export function capturePreview(api: ProxyClient, context: UIContext) {
     const name = file.value as ProxyDebugFile;
     if (!id || !item?.files.includes(name) || !files.includes(name)) return;
     const view = decoded ? 'decoded' : undefined;
+    const stream = item.streams?.[name];
     const live = () => element.isConnected && current === revision;
     info.textContent = 'Loading preview…';
     void runWhileLive(context, live, async () => {
@@ -125,10 +142,22 @@ export function capturePreview(api: ProxyClient, context: UIContext) {
         info.textContent = 'Preview unavailable.';
         return;
       }
+      const pageLabel = stream
+        ? 'Showing part of stored capture (paged)'
+        : decoded
+          ? 'Showing part of capture'
+          : 'Truncated preview';
       info.replaceChildren(
         `${decoded ? 'Decoded WebSocket' : result.encoding === 'base64' ? 'Binary · base64' : 'UTF-8'} · `,
-        titledValue(byteValue(result.total_bytes, decoded ? 'Total wire' : 'Total')),
-        ` · Offset ${result.offset}${result.truncated ? ` · ${decoded ? 'Showing part of capture' : 'Truncated preview'}` : ''}${decoded ? ' · Compressed WebSocket payloads are not decoded.' : ''}`,
+        titledValue(
+          byteValue(
+            result.total_bytes,
+            decoded ? 'Total wire' : stream ? 'Stored capture' : 'Total',
+          ),
+        ),
+        ` · Offset ${result.offset}${result.truncated ? ` · ${pageLabel}` : ''}`,
+        captureStreamNotice(stream),
+        decoded ? ' · Compressed WebSocket payloads are not decoded.' : '',
       );
       preview.textContent = result.content;
       offset = result.offset;

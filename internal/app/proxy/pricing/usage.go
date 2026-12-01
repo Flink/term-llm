@@ -18,6 +18,11 @@ func InputFromUsage(in MoneyInput, observed usagetap.ObservedUsage) MoneyInput {
 	// Missing cache/output counts can be significant. Only a known zero may be
 	// used as zero; partially observed fresh input is a Messages lower bound.
 	switch observed.Protocol {
+	case usagetap.GeminiInteractions:
+		// Interactions counters describe usage, not a supported billable token
+		// split. A completed Lyria song is priced separately from this path.
+		in.UsageState = "unknown"
+		in.InputTokens, in.OutputTokens, in.CacheReadTokens, in.CacheWriteTokens = -1, -1, -1, -1
 	case usagetap.Messages, usagetap.Bedrock:
 		if u.Source == usagetap.Partial {
 			if in.InputTokens < 0 {

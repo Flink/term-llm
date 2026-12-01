@@ -1,6 +1,10 @@
 package tools
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/term-llm/term-llm/internal/llm/core"
+)
 
 func TestApprovalGovernedClassifiesBuiltins(t *testing.T) {
 	tests := []struct {
@@ -18,7 +22,12 @@ func TestApprovalGovernedClassifiesBuiltins(t *testing.T) {
 		{ShowMediaToolName, true},
 		{ShowImageToolName, true},
 		{ImageGenerateToolName, true},
-		{RunAgentScriptToolName, true},
+		{RunAgentScriptToolName, false},
+		{CodeModeToolName, false},
+		{CodeExecToolName, false},
+		{CodeWaitToolName, false},
+		{CodeCancelToolName, false},
+		{UIGetSourceToolName, true},
 		{SpawnAgentToolName, true},
 		{QueueAgentToolName, true},
 		{ManageWorkspaceToolName, true},
@@ -32,6 +41,8 @@ func TestApprovalGovernedClassifiesBuiltins(t *testing.T) {
 		{SearchSkillsToolName, false},
 		{SessionDirectoryToolName, false},
 		{GetGoalToolName, false},
+		{core.WebSearchToolName, false},
+		{core.ReadURLToolName, false},
 	}
 	for _, test := range tests {
 		if got := ApprovalGoverned(test.name); got != test.governed {
@@ -41,7 +52,7 @@ func TestApprovalGovernedClassifiesBuiltins(t *testing.T) {
 }
 
 func TestApprovalGovernedTreatsUnknownToolsAsGoverned(t *testing.T) {
-	// Custom agent tools and MCP tools execute outside the built-in checks.
+	// A name alone cannot establish that a custom tool bypasses local approvals.
 	for _, name := range []string{"my_custom_tool", "mcp__github__search", "skill_script"} {
 		if !ApprovalGoverned(name) {
 			t.Errorf("ApprovalGoverned(%q) = false, want true for an unknown tool", name)

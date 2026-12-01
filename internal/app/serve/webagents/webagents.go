@@ -3,14 +3,14 @@ package webagents
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"strings"
 
 	"github.com/term-llm/term-llm/internal/agents"
-	"github.com/term-llm/term-llm/internal/app/runtime/mcpstart"
 	"github.com/term-llm/term-llm/internal/config"
+	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/llm/engine"
 	"github.com/term-llm/term-llm/internal/mcp"
+	"github.com/term-llm/term-llm/internal/skills"
 	"github.com/term-llm/term-llm/internal/tools"
 )
 
@@ -28,7 +28,7 @@ type Settings struct {
 // capabilities. A pinned server agent owns every new conversation, so the
 // project default is not applicable and is not validated against the
 // unavailable catalog.
-func Resolve(cfg *config.Config, pinnedAgent string, available []string, projectsEnabled, hasWeb bool, toolsFlag string, toolsSet bool, mcpFlag string) (Settings, error) {
+func Resolve(cfg *config.Config, pinnedAgent string, available []string, projectsEnabled, hasWeb bool, toolsFlag string, toolsSet bool) (Settings, error) {
 	settings := Settings{}
 	if cfg == nil || !hasWeb {
 		return settings, nil
@@ -47,7 +47,7 @@ func Resolve(cfg *config.Config, pinnedAgent string, available []string, project
 		}
 	}
 	settings.ProjectDefaultAgent = projectDefault
-	settings.ApprovalActions = DraftApprovalActions(cfg, toolsFlag, toolsSet, mcpFlag)
+	settings.ApprovalActions = DraftApprovalActions(cfg, toolsFlag, toolsSet)
 	return settings, nil
 }
 
@@ -70,7 +70,7 @@ func AppendGlobals(headSnippet, agentName string, agentNames []string, projectDe
 
 // ApprovalPolicy is the session approval payload. ApprovalActions is omitted
 // when the runtime cannot be inspected so the UI keeps its warnings.
-func ApprovalPolicy(defaultMode string, mgr *tools.ApprovalManager, eng *engine.Engine, mcpManager *mcp.Manager) map[string]any {
+func ApprovalPolicy(defaultMode, requestedMode string, mgr *tools.ApprovalManager, provider core.Provider, eng *engine.Engine) map[string]any {
 	policy := map[string]any{
 		"default_mode":            tools.ModePrompt.String(),
 		"requested_mode":          tools.ModePrompt.String(),
@@ -83,42 +83,59 @@ func ApprovalPolicy(defaultMode string, mgr *tools.ApprovalManager, eng *engine.
 		return policy
 	}
 	policy["default_mode"] = defaultMode
-	policy["requested_mode"] = defaultMode
-	policy["effective_mode"] = defaultMode
-	actions, actionsKnown := RuntimeApprovalActions(eng, mcpManager)
+	policy["requested_mode"] = requestedMode
+	actions, actionsKnown := RuntimeApprovalActions(provider, eng, mgr)
 	if actionsKnown {
 		policy["approval_actions"] = actions
 	}
 	if mgr == nil {
+		if requestedMode == tools.ModeYolo.String() {
+			policy["effective_mode"] = requestedMode
+		}
 		return policy
 	}
-	policy["controls_available"] = !mgr.HasParent() && (!actionsKnown || actions)
-	policy["requested_mode"] = mgr.RequestedApprovalMode().String()
 	policy["effective_mode"] = mgr.ApprovalMode().String()
+	if actionsKnown && !actions {
+		return policy
+	}
+	policy["controls_available"] = !mgr.HasParent()
 	policy["guardian_available"] = mgr.GuardianReviewerAvailable()
 	policy["guardian_auto_suspended"] = mgr.GuardianAutoSuspended()
 	return policy
 }
 
-// RuntimeApprovalActions reports whether a prepared runtime owns any executable
-// tool that can ask for approval. The engine registry is authoritative because
-// MCP tools attach independently of a tool manager. Known=false means the
-// runtime could not be inspected; callers must not hide warnings then.
-func RuntimeApprovalActions(eng *engine.Engine, manager *mcp.Manager) (actions bool, known bool) {
+// RuntimeApprovalActions reports whether the runtime exposes any tool that can
+// use local approvals. MCP wrappers are governed separately by MCP server
+// access policy and credentials, even when their names are not namespaced.
+// Known=false means the runtime could not be inspected.
+func RuntimeApprovalActions(provider core.Provider, eng *engine.Engine, mgr *tools.ApprovalManager) (actions bool, known bool) {
+	if provider != nil && !provider.Capabilities().ToolCalls {
+		return false, true
+	}
 	if eng == nil || eng.Tools() == nil {
 		return false, false
 	}
-	for _, spec := range eng.FilterAllowedToolSpecs(eng.Tools().AllSpecsIncludingDeferred()) {
-		if tools.ApprovalGoverned(spec.Name) {
+	specs := eng.FilterAllowedToolSpecs(eng.Tools().AllSpecsIncludingDeferred())
+	for _, spec := range tools.FilterToolSpecsForApprovalMode(specs, mgr) {
+		if tool, ok := eng.Tools().Get(spec.Name); ok && usesRuntimeApprovals(tool) {
 			return true, true
 		}
 	}
-	if manager != nil && len(manager.EnabledServers()) > 0 {
-		// A running server has not necessarily published any tool yet. Treat the
-		// unresolved selection as unknown, not as an approval-governed action.
-		return false, false
-	}
 	return false, true
+}
+
+// Use the implementation, not its configurable name. Installed scripts run
+// under installation trust, project scripts keep their execution-time trust
+// gate, and structured output tools only capture arguments.
+func usesRuntimeApprovals(tool core.Tool) bool {
+	if inner, _, ok := skills.ProjectScriptToolBinding(tool); ok {
+		tool = inner
+	}
+	switch tool.(type) {
+	case *mcp.MCPTool, *tools.CustomScriptTool, *tools.SetOutputTool:
+		return false
+	}
+	return tools.ApprovalGoverned(tool.Spec().Name)
 }
 
 func contains(names []string, name string) bool {
@@ -131,9 +148,8 @@ func contains(names []string, name string) bool {
 }
 
 // DraftApprovalActions classifies every registered agent plus the no-agent Chat
-// mode under "". Registry or MCP metadata failures leave entries out rather
-// than guessing.
-func DraftApprovalActions(cfg *config.Config, toolsFlag string, toolsSet bool, mcpFlag string) map[string]bool {
+// mode under "". Registry failures leave entries out rather than guessing.
+func DraftApprovalActions(cfg *config.Config, toolsFlag string, toolsSet bool) map[string]bool {
 	actions := map[string]bool{}
 	registryCfg := agents.RegistryConfig{UseBuiltin: cfg.Agents.UseBuiltin, SearchPaths: cfg.Agents.SearchPaths}
 	registry, err := agents.NewRegistry(registryCfg)
@@ -145,76 +161,16 @@ func DraftApprovalActions(cfg *config.Config, toolsFlag string, toolsSet bool, m
 	if err != nil {
 		return nil
 	}
-	mcpConfig, mcpKnown := loadMCPConfig()
 	vision := visionRoutingConfigured(cfg)
 	for _, name := range names {
 		agent, err := registry.Get(name)
 		if err != nil {
 			continue
 		}
-		governed, known := draftAgentApprovalActions(cfg, agent, toolsFlag, toolsSet, mcpFlag, mcpConfig, mcpKnown)
-		if known {
-			actions[name] = governed || vision
-		}
+		actions[name] = vision || tools.AnyApprovalGoverned(effectiveDraftToolNames(cfg, agent, toolsFlag, toolsSet))
 	}
-	governed, known := draftAgentApprovalActions(cfg, nil, toolsFlag, toolsSet, mcpFlag, mcpConfig, mcpKnown)
-	if known {
-		actions[""] = governed || vision
-	}
+	actions[""] = vision || tools.AnyApprovalGoverned(effectiveDraftToolNames(cfg, nil, toolsFlag, toolsSet))
 	return actions
-}
-
-func draftAgentApprovalActions(cfg *config.Config, agent *agents.Agent, toolsFlag string, toolsSet bool, mcpFlag string, mcpConfig *mcp.Config, mcpKnown bool) (bool, bool) {
-	if tools.AnyApprovalGoverned(effectiveDraftToolNames(cfg, agent, toolsFlag, toolsSet)) {
-		return true, true
-	}
-	if agent != nil && len(agent.Tools.Custom) > 0 {
-		return true, true
-	}
-	selection := strings.TrimSpace(mcpFlag)
-	if selection == "" && agent != nil {
-		selection = strings.Join(agent.GetMCPServerNames(), ",")
-	}
-	if selection == "" {
-		return false, true
-	}
-	if !mcpKnown {
-		return false, false
-	}
-	active, known := draftMCPSelectionActive(mcpConfig, agent, selection)
-	return active, known
-}
-
-// draftMCPSelectionActive applies the configured access policy to an agent's
-// MCP selection. It never starts a server; a server that is configured but not
-// permitted for this agent does not count as an action source.
-func draftMCPSelectionActive(cfg *mcp.Config, agent *agents.Agent, selection string) (bool, bool) {
-	if cfg == nil {
-		return false, true
-	}
-	manager := mcp.NewManagerWithConfig(cfg, mcp.WithPolicyIdentity(agents.PolicyIdentity(agent)))
-	if err := manager.RefreshPolicy(); err != nil {
-		return false, false
-	}
-	cleaned, err := mcpstart.CleanSelection(manager, selection, false, io.Discard)
-	if err != nil {
-		return false, false
-	}
-	if strings.TrimSpace(cleaned) != "" {
-		// Selection alone cannot establish whether the server publishes any
-		// tools. Discovery may require launching a process; leave the draft
-		// unknown until the prepared runtime can inspect its effective tools.
-		return false, false
-	}
-	return false, true
-}
-
-func loadMCPConfig() (*mcp.Config, bool) {
-	cfg, err := mcp.LoadConfig()
-	if err != nil {
-		return nil, false
-	}
-	return cfg, true
 }
 
 // effectiveDraftToolNames mirrors the tool precedence used when a run starts:

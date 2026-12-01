@@ -39,19 +39,19 @@ func writeTestAgent(t *testing.T, cfg *config.Config, name, body string) {
 func TestResolveRequiresAvailableProjectDefault(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.Web.ProjectDefaultAgent = "missing-agent"
-	_, err := Resolve(cfg, "", []string{"developer", "sysadmin"}, true, true, "", false, "")
+	_, err := Resolve(cfg, "", []string{"developer", "sysadmin"}, true, true, "", false)
 	if err == nil || !strings.Contains(err.Error(), `web.project_default_agent "missing-agent"`) {
 		t.Fatalf("error = %v, want unavailable project default", err)
 	}
 
 	cfg.Web.ProjectDefaultAgent = ""
-	if _, err := Resolve(cfg, "", []string{"developer"}, true, true, "", false, ""); err == nil {
+	if _, err := Resolve(cfg, "", []string{"developer"}, true, true, "", false); err == nil {
 		t.Fatal("an empty project default must fail while projects are enabled")
 	}
-	if _, err := Resolve(cfg, "", []string{"developer"}, false, true, "", false, ""); err != nil {
+	if _, err := Resolve(cfg, "", []string{"developer"}, false, true, "", false); err != nil {
 		t.Fatalf("projects disabled should allow an empty default: %v", err)
 	}
-	if _, err := Resolve(cfg, "", nil, true, false, "", false, ""); err != nil {
+	if _, err := Resolve(cfg, "", nil, true, false, "", false); err != nil {
 		t.Fatalf("non-web serve must not validate web defaults: %v", err)
 	}
 }
@@ -60,7 +60,7 @@ func TestResolvePreservesExplicitEmptyCommonThroughGlobals(t *testing.T) {
 	cfg := testConfig(t)
 	empty := []string{}
 	cfg.Web.AgentPicker.Common = &empty
-	settings, err := Resolve(cfg, "", []string{"developer", "reviewer"}, false, true, "", false, "")
+	settings, err := Resolve(cfg, "", []string{"developer", "reviewer"}, false, true, "", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,7 +76,7 @@ func TestResolvePreservesExplicitEmptyCommonThroughGlobals(t *testing.T) {
 func TestResolveHonorsPinnedAgent(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.Web.ProjectDefaultAgent = "missing-agent"
-	settings, err := Resolve(cfg, "pinned", nil, true, true, "", false, "")
+	settings, err := Resolve(cfg, "pinned", nil, true, true, "", false)
 	if err != nil {
 		t.Fatalf("pinned serve must not validate a picker default: %v", err)
 	}
@@ -85,10 +85,10 @@ func TestResolveHonorsPinnedAgent(t *testing.T) {
 	}
 }
 
-func TestDraftApprovalActionsCoverChatToolfulAndCustom(t *testing.T) {
+func TestDraftApprovalActionsCoverGovernedToolsAndTrustedScripts(t *testing.T) {
 	cfg := testConfig(t)
 	writeTestAgent(t, cfg, "custom-gated", "tools:\n  custom:\n    - name: do_thing\n      description: \"Do a thing\"\n      script: do.sh\n")
-	actions := DraftApprovalActions(cfg, "", false, "")
+	actions := DraftApprovalActions(cfg, "", false)
 	if actions == nil {
 		t.Fatal("expected a capability map")
 	}
@@ -101,8 +101,8 @@ func TestDraftApprovalActionsCoverChatToolfulAndCustom(t *testing.T) {
 	if governed, ok := actions["web-researcher"]; !ok || !governed {
 		t.Fatalf("read-only agent capability = %v (known %v), want known governed", governed, ok)
 	}
-	if governed, ok := actions["custom-gated"]; !ok || !governed {
-		t.Fatalf("custom-tool agent capability = %v (known %v), want known governed", governed, ok)
+	if governed, ok := actions["custom-gated"]; !ok || governed {
+		t.Fatalf("custom-tool agent capability = %v (known %v), want no local approvals", governed, ok)
 	}
 	if governed, ok := actions["artist"]; !ok || !governed {
 		t.Fatalf("image agent capability = %v (known %v), want known governed", governed, ok)
@@ -112,16 +112,16 @@ func TestDraftApprovalActionsCoverChatToolfulAndCustom(t *testing.T) {
 func TestDraftApprovalActionsCountConfiguredToolsForChat(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.Tools.Enabled = []string{tools.AskUserToolName, tools.ActivateSkillToolName}
-	if governed := DraftApprovalActions(cfg, "", false, "")[""]; governed {
+	if governed := DraftApprovalActions(cfg, "", false)[""]; governed {
 		t.Fatal("approval-free chat tools must not be governed")
 	}
 	cfg.Tools.Enabled = []string{tools.ShellToolName}
-	if governed := DraftApprovalActions(cfg, "", false, "")[""]; !governed {
+	if governed := DraftApprovalActions(cfg, "", false)[""]; !governed {
 		t.Fatal("a configured shell tool makes Chat approval-governed")
 	}
 }
 
-func TestDraftApprovalActionsLeaveUndiscoveredMCPUnknown(t *testing.T) {
+func TestDraftApprovalActionsExcludeMCPTools(t *testing.T) {
 	cfg := testConfig(t)
 	writeTestAgent(t, cfg, "mcp-agent", "mcp:\n  - name: github\n")
 	mcpDir := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "term-llm")
@@ -131,9 +131,9 @@ func TestDraftApprovalActionsLeaveUndiscoveredMCPUnknown(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(mcpDir, "mcp.json"), []byte(`{"servers":{"github":{"command":"true"}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	actions := DraftApprovalActions(cfg, "", false, "")
-	if governed, ok := actions["mcp-agent"]; ok {
-		t.Fatalf("undiscovered MCP capability = %v, want unknown without launching a server", governed)
+	actions := DraftApprovalActions(cfg, "", false)
+	if governed, ok := actions["mcp-agent"]; !ok || governed {
+		t.Fatalf("MCP-only agent capability = %v (known %v), want no local approvals", governed, ok)
 	}
 	if governed, ok := actions[""]; !ok || governed {
 		t.Fatalf("Chat must not inherit an agent's MCP selection: %v (known %v)", governed, ok)

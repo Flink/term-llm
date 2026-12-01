@@ -119,6 +119,8 @@ type serveRuntime struct {
 	liveContext            func() (string, bool) // call-scoped context; accessed under mu
 	sideQuestion           sideQuestionRuntime
 	sideProviderFactory    func(providerKey, model string) (core.Provider, error)
+
+	approvalModeWithoutTools *tools.ApprovalMode // Immutable preference when setup could not activate the policy.
 }
 
 func (rt *serveRuntime) timeGroundingEnabled() bool {

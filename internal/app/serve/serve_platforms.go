@@ -10,6 +10,7 @@ import (
 	appruntime "github.com/term-llm/term-llm/internal/app/runtime"
 	runapproval "github.com/term-llm/term-llm/internal/app/runtime/approval"
 	guardian "github.com/term-llm/term-llm/internal/app/runtime/guardian"
+	"github.com/term-llm/term-llm/internal/app/serve/webagents"
 	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/llm/engine"
@@ -111,13 +112,28 @@ func newServeEngineWithToolsMode(cfg *config.Config, settings SessionSettings, p
 	settings.Provider = providerName
 	settings.Model = modelName
 
+	// Serve runtimes need the same context tracking/auto-compaction setup as ask/TUI
+	// so long-lived sessions can warn or compact before hitting provider limits.
+	engine.ConfigureContextManagement(provider, providerName, modelName, cfg.AutoCompact)
+	if provider != nil && !provider.Capabilities().ToolCalls {
+		return engine, nil, nil
+	}
+
 	toolMgr, err := settings.SetupToolManager(cfg, engine)
 	if err != nil {
 		return nil, nil, err
 	}
 	if toolMgr != nil {
-		if err := guardian.ApplyResolvedMode(cfg, toolMgr.ApprovalMgr, resolved, runtimeOpts); err != nil {
-			return nil, nil, err
+		// Late skill registrations add installation-trusted scripts or modules
+		// that call existing tools. MCP is governed by its own access policy.
+		if managed, _ := webagents.RuntimeApprovalActions(provider, engine, toolMgr.ApprovalMgr); managed {
+			if err := guardian.ApplyResolvedMode(cfg, toolMgr.ApprovalMgr, resolved, runtimeOpts); err != nil {
+				toolMgr.ApprovalMgr.Close()
+				return nil, nil, err
+			}
+		} else if resolved.Mode == tools.ModeYolo {
+			// Keep the explicit yolo policy for skill trust and MCP sampling.
+			toolMgr.ApprovalMgr.SetApprovalMode(tools.ModeYolo)
 		}
 		if wireSpawn != nil {
 			if err := wireSpawn(cfg, toolMgr, resolved.Mode == tools.ModeYolo); err != nil {
@@ -126,10 +142,6 @@ func newServeEngineWithToolsMode(cfg *config.Config, settings SessionSettings, p
 			}
 		}
 	}
-
-	// Serve runtimes need the same context tracking/auto-compaction setup as ask/TUI
-	// so long-lived sessions can warn or compact before hitting provider limits.
-	engine.ConfigureContextManagement(provider, providerName, modelName, cfg.AutoCompact)
 
 	// Register the activate_skill tool on the engine. Metadata injection into the
 	// system prompt is handled by the caller to avoid the by-value settings copy trap.

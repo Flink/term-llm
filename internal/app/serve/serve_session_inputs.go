@@ -135,10 +135,7 @@ func (s *serveServer) prepareUIRuntime(ctx context.Context, request serveRuntime
 			request.settings = &prior
 			request.agentSkills = &old.agentSkills
 		}
-		mode := old.approvalDefault
-		if old.toolMgr != nil {
-			mode = old.toolMgr.ApprovalMgr.RequestedApprovalMode()
-		}
+		mode := old.requestedApprovalMode()
 		request.approvalMode = &mode
 	} else if persisted, getErr := s.store.Get(ctx, request.SessionID); getErr != nil {
 		return nil, getErr
@@ -176,10 +173,6 @@ func (s *serveServer) prepareUIRuntime(ctx context.Context, request serveRuntime
 		candidate.forceExternalSearch = old.forceExternalSearch
 		candidate.autoCompact = old.autoCompact
 		candidate.approvalDefault = old.approvalDefault
-		candidate.yoloMode = old.yoloMode
-		if candidate.toolMgr != nil && old.toolMgr != nil {
-			candidate.toolMgr.ApprovalMgr.SetApprovalMode(old.toolMgr.ApprovalMgr.RequestedApprovalMode())
-		}
 	}
 	if err = s.ensurePersistedSessionForProjectBinding(ctx, request.SessionID, candidate, request.Model); err != nil {
 		return nil, err
