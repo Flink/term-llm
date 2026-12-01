@@ -116,7 +116,6 @@ func (o *Observer) Read(p []byte) (int, error) {
 
 func (o *Observer) Close() error {
 	o.once.Do(func() {
-		o.closeErr = o.body.Close()
 		o.mu.Lock()
 		o.closed = true
 		// HTTP/1.1 closes the body before flushing its tail and trailers. Never
@@ -125,6 +124,9 @@ func (o *Observer) Close() error {
 			o.buf = nil
 		}
 		o.mu.Unlock()
+		// Close can unblock an in-flight Read. Freeze observation first so
+		// bytes released by teardown cannot change the terminal metadata.
+		o.closeErr = o.body.Close()
 	})
 	return o.closeErr
 }

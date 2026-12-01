@@ -524,7 +524,6 @@ func (rt *serveRuntime) startSideQuestion(input sideQuestionStart) (<-chan sideQ
 	sq.mu.Unlock()
 
 	_ = restart.Default.Go(ctx, func(ctx context.Context) {
-		defer close(done)
 		defer close(events)
 		// The lane owns its provider across turns and releases it itself: after a
 		// replay turn, after a failed lane turn, and on teardown.
@@ -577,6 +576,9 @@ func (rt *serveRuntime) startSideQuestion(input sideQuestionStart) (<-chan sideQ
 				}
 			}
 		}
+		// Mark teardown complete before publishing the terminal event, so an
+		// immediate follow-up cannot see a completed turn as still stopping.
+		close(done)
 		sq.mu.Unlock()
 		if current {
 			select {

@@ -369,12 +369,24 @@ func TestServeSideQuestionKeepsProviderIdentityWhileARunIsInFlight(t *testing.T)
 		t.Fatal("test setup: expected a bound project directory")
 	}
 
-	// Establish a lane from a settled boundary.
+	// Establish a lane from a settled boundary. The terminal event (not just
+	// stream closure) must leave the lane ready for an immediate follow-up.
 	events, _, err := rt.startSideQuestion(sideQuestionStart{Question: "clarify"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for range events {
+	var terminal bool
+	for event := range events {
+		if event.Err != nil {
+			t.Fatal(event.Err)
+		}
+		if event.Result != nil {
+			terminal = true
+			break
+		}
+	}
+	if !terminal {
+		t.Fatal("first side question did not send a terminal event")
 	}
 	if live.forks != 1 {
 		t.Fatalf("forks = %d, want the lane branched once", live.forks)

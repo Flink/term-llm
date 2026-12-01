@@ -28,20 +28,27 @@ func TestAgentCompletionCollectionSuppressesWakeAndPreservesMedia(t *testing.T) 
 	spawned := lifecycleResult(t, lifecycleCall(t, tool, ctx, `{"agent_name":"developer","prompt":"draw","notify_when_done":true,"wait":0}`))
 	<-child.entered
 	close(child.release)
-	if err := tool.Drain(context.Background()); err != nil {
+	waitCtx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	if err := tool.Drain(waitCtx); err != nil {
 		t.Fatal(err)
 	}
+	// Drain waits for the child to finish, not for the wake callback that
+	// runs after completion. Wait for that callback's own signal.
 	select {
 	case parent := <-wake:
 		if parent != "parent" {
 			t.Fatalf("wrong wake target %q", parent)
 		}
-	default:
-		t.Fatal("completion did not wake parent")
+	case <-waitCtx.Done():
+		t.Fatalf("completion did not wake parent: %v", waitCtx.Err())
 	}
 	// Simulate process restart: in-memory media is lost, but the uncollected
 	// persisted artifact remains available through wait_agent.
-	stored, _ := store.GetAgentRun(ctx, spawned.AgentID)
+	stored, err := store.GetAgentRun(ctx, spawned.AgentID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(stored.Media) != 1 || !stored.CollectedAt.IsZero() {
 		t.Fatalf("media not persisted before restart: %+v", stored)
 	}

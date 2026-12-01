@@ -94,12 +94,29 @@ type countingSocket struct {
 	io.ReadWriteCloser
 	sent, received atomic.Int64
 	ended          atomic.Int32
+	ioMu           sync.Mutex
+	closed         bool // protected by ioMu
+	inFlight       sync.WaitGroup
 	stop           func() bool
 	closeOnce      sync.Once
 	closeErr       error
 }
 
+func (b *countingSocket) beginIO() bool {
+	b.ioMu.Lock()
+	defer b.ioMu.Unlock()
+	if b.closed {
+		return false
+	}
+	b.inFlight.Add(1)
+	return true
+}
+
 func (b *countingSocket) Read(p []byte) (int, error) {
+	if !b.beginIO() {
+		return 0, net.ErrClosed
+	}
+	defer b.inFlight.Done()
 	n, e := b.ReadWriteCloser.Read(p)
 	b.received.Add(int64(n))
 	if e != nil {
@@ -108,6 +125,10 @@ func (b *countingSocket) Read(p []byte) (int, error) {
 	return n, e
 }
 func (b *countingSocket) Write(p []byte) (int, error) {
+	if !b.beginIO() {
+		return 0, net.ErrClosed
+	}
+	defer b.inFlight.Done()
 	n, e := b.ReadWriteCloser.Write(p)
 	b.sent.Add(int64(n))
 	return n, e
@@ -120,7 +141,16 @@ func (b *countingSocket) Close() error {
 	return b.closeBody()
 }
 func (b *countingSocket) closeBody() error {
-	b.closeOnce.Do(func() { b.closeErr = b.ReadWriteCloser.Close() })
+	b.closeOnce.Do(func() {
+		// Reject new I/O before waiting so nothing can add to inFlight after
+		// Wait starts. Closing the backend interrupts any blocked reads/writes.
+		b.ioMu.Lock()
+		b.closed = true
+		b.ioMu.Unlock()
+		b.closeErr = b.ReadWriteCloser.Close()
+		// Let the copy pumps count their results before the ledger samples them.
+		b.inFlight.Wait()
+	})
 	return b.closeErr
 }
 

@@ -1,7 +1,6 @@
 package moneytimeline
 
 import (
-	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -56,7 +55,9 @@ func stageTestSlot(t *testing.T, db *sql.DB) *StagedSlot {
 }
 func persistTestSlot(t *testing.T, db *sql.DB, stage *StagedSlot) {
 	t.Helper()
-	if _, err := stage.Persist(t.Context(), db); err != nil {
+	// This is correctness coverage, not a CPU/disk performance test. Use
+	// the same chunked writer, with test cancellation but no per-chunk clock.
+	if _, err := stage.persist(t.Context(), db, 0); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -184,15 +185,7 @@ func TestTimelineRollupInvalidationAndWarmerRace(t *testing.T) {
 	if reflect.DeepEqual(a.Buckets, b.Buckets) {
 		t.Fatal("update/insert invisible before warmer")
 	}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_, err := stale.Persist(context.Background(), db)
-		if err != nil {
-			t.Error(err)
-		}
-	}()
-	<-done
+	persistTestSlot(t, db, stale)
 	if got := cv(); !reflect.DeepEqual(got, b) {
 		t.Fatal("stale warmer overwrote repaired evidence")
 	}

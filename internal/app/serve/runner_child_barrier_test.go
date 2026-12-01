@@ -391,7 +391,11 @@ func TestChildBarrierRetriesFailedLifecycleTurn(t *testing.T) {
 		AddTextResponse("child: spawned, moving on").
 		AddError(errors.New("provider unavailable")).
 		AddTextResponse("final report: delivered after retry")
-	grandchild := &barrierGrandchildRunner{output: "grandchild output"}
+	// Keep the grandchild from finishing inside spawn_agent's wait=0 call,
+	// which would collect its result before the lifecycle barrier can see it.
+	grandchild := &barrierGrandchildRunner{
+		output: "grandchild output", spawnDelivered: make(chan struct{}, 1),
+	}
 	f := newChildBarrierFixture(t, mock, grandchild)
 
 	result, err := f.runChild(t, 8)

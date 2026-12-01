@@ -968,6 +968,13 @@ func TestHandleResponses_UIFollowUpRunFailureReleasesClaim(t *testing.T) {
 	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "event: response.failed") {
 		t.Fatalf("run failure response status=%d body=%s", rr.Code, rr.Body.String())
 	}
+	// The terminal SSE event closes the subscriber, but the detached run
+	// releases its follow-up claim during teardown.
+	run, ok := srv.responseRuns.get(rr.Header().Get("x-response-id"))
+	if !ok {
+		t.Fatal("failed response run missing")
+	}
+	waitActiveRunSettled(t, run)
 	if status := eng.ClaimSteeringEntry(messageID); status != engine.SteeringClaimNotFound {
 		t.Fatalf("claim was not released after run failure: %q", status)
 	}

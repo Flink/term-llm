@@ -135,8 +135,8 @@ func TestRequestObservationSentinelAndUnreadCustody(t *testing.T) {
 }
 
 type insightBlockedBody struct {
-	entered, release chan struct{}
-	once             sync.Once
+	entered, release, readFinished chan struct{}
+	once                           sync.Once
 }
 
 func (b *insightBlockedBody) Read(p []byte) (int, error) {
@@ -144,22 +144,27 @@ func (b *insightBlockedBody) Read(p []byte) (int, error) {
 	<-b.release
 	return copy(p, `{"model":"late-model"}`), io.EOF
 }
-func (b *insightBlockedBody) Close() error { b.once.Do(func() { close(b.release) }); return nil }
+func (b *insightBlockedBody) Close() error {
+	b.once.Do(func() { close(b.release) })
+	// Force the in-flight transport read to finish during Close, before
+	// ReverseProxy returns and dispatch finalizes the terminal metadata.
+	<-b.readFinished
+	return nil
+}
 
 func TestRequestInsightsEarlyResponseWithLateRead(t *testing.T) {
 	s := testService(t)
 	r := route("test", "/test/", "http://fixture.invalid/v1", "X-Caller-Key", "key")
 	r.Usage = "auto"
 	configure(t, s, Config{Routes: []Route{r}}, map[string]material{"key": {Value: "test-key"}})
-	body := &insightBlockedBody{entered: make(chan struct{}), release: make(chan struct{})}
+	body := &insightBlockedBody{entered: make(chan struct{}), release: make(chan struct{}), readFinished: make(chan struct{})}
 	readDone := make(chan string, 1)
-	var outgoing *http.Request
 	s.transport.RegisterProtocol("http", nativeUsageTestTransport(func(req *http.Request) (*http.Response, error) {
-		outgoing = req
 		if req.GetBody != nil || req.Body == nil {
 			t.Error("non-replayable body changed")
 		}
 		go func() {
+			defer close(body.readFinished)
 			buf := make([]byte, 100)
 			n, err := req.Body.Read(buf)
 			if err != io.EOF {
@@ -168,6 +173,7 @@ func TestRequestInsightsEarlyResponseWithLateRead(t *testing.T) {
 			readDone <- string(buf[:n])
 		}()
 		<-body.entered
+		t.Cleanup(func() { _ = body.Close() })
 		return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"status":"completed","usage":{"input_tokens":1,"output_tokens":2}}`)), Request: req}, nil
 	}))
 	req := httptest.NewRequest("POST", "/test/responses", nil)
@@ -177,17 +183,20 @@ func TestRequestInsightsEarlyResponseWithLateRead(t *testing.T) {
 	req.Header.Set("X-Caller-Key", "Local "+caller(t, s, r.Name))
 	w := httptest.NewRecorder()
 	s.ServeHTTP(w, req)
+	select {
+	case got := <-readDone:
+		if got != `{"model":"late-model"}` {
+			t.Fatal("late bytes changed", got)
+		}
+	default:
+		t.Fatal("proxy returned before closing the request body")
+	}
 	rows, _, err := s.store.records(nil, 10)
-	if err != nil || len(rows) != 1 || rows[0].RequestMeta == nil || rows[0].RequestMeta.State != "not_observed" || rows[0].Usage == nil || rows[0].Usage.Usage.Output != 2 {
-		t.Fatalf("early response %+v %v", rows, err)
+	if err != nil || len(rows) != 1 {
+		t.Fatal(rows, err)
 	}
-	_ = outgoing.Body.Close()
-	if got := <-readDone; got != `{"model":"late-model"}` {
-		t.Fatal("late bytes changed", got)
-	}
-	rows, _, err = s.store.records(nil, 10)
-	if err != nil || rows[0].RequestMeta.State != "not_observed" {
-		t.Fatal("late read changed terminal record", rows, err)
+	if rec := rows[0]; rec.RequestMeta == nil || rec.RequestMeta.State != "not_observed" || rec.Usage == nil || rec.Usage.Usage.Output != 2 {
+		t.Fatalf("early response: request metadata %+v, usage %+v", rec.RequestMeta, rec.Usage)
 	}
 }
 

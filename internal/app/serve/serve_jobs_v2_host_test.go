@@ -434,10 +434,20 @@ func TestJobsV2RunEventsEndpoint(t *testing.T) {
 		t.Fatalf("decode run: %v", err)
 	}
 
+	// The run row becomes terminal before the worker appends the timeline
+	// event. Wait for the event the endpoint is about to read.
 	waitForServeCondition(t, 5*time.Second, func() bool {
-		current, err := mgr.GetRun(run.ID)
-		return err == nil && current.Status == jobsV2RunSucceeded
-	}, "run success")
+		events, _, err := mgr.ListRunEvents(run.ID, 0, 100, 0)
+		if err != nil {
+			return false
+		}
+		for _, event := range events {
+			if event.EventType == string(jobsV2RunSucceeded) {
+				return true
+			}
+		}
+		return false
+	}, "succeeded run event")
 
 	eventsReq := httptest.NewRequest(http.MethodGet, "/v2/runs/"+run.ID+"/events", nil)
 	eventsRR := httptest.NewRecorder()

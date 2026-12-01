@@ -211,6 +211,10 @@ const warmerTxBudget = 50 * time.Millisecond
 // longest end-to-end write transaction, including COMMIT, for Backfill backoff
 // and the performance harness.
 func (w *StagedSlot) Persist(ctx context.Context, db *sql.DB) (time.Duration, error) {
+	return w.persist(ctx, db, warmerTxBudget)
+}
+
+func (w *StagedSlot) persist(ctx context.Context, db *sql.DB, txBudget time.Duration) (time.Duration, error) {
 	var longest time.Duration
 	cleanup := true
 	for offset := 0; ; {
@@ -221,7 +225,10 @@ func (w *StagedSlot) Persist(ctx context.Context, db *sql.DB) (time.Duration, er
 			args = unit.args(args, w.slot)
 		}
 		query := "INSERT OR REPLACE INTO money_rollup VALUES " + strings.TrimSuffix(strings.Repeat(placeUnit+",", end-offset), ",")
-		txnCtx, cancel := context.WithTimeout(ctx, warmerTxBudget)
+		txnCtx, cancel := ctx, func() {}
+		if txBudget > 0 {
+			txnCtx, cancel = context.WithTimeout(ctx, txBudget)
+		}
 		start := time.Now()
 		var done, stale bool
 		err := sqliteutil.WithImmediateMigrationTx(txnCtx, db, func(tx sqliteutil.Executor) error {

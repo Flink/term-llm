@@ -58,25 +58,32 @@ func startDiscoveryTestManager(t *testing.T) *internalmcp.Manager {
 	manager := internalmcp.NewManagerWithConfig(&internalmcp.Config{Servers: map[string]internalmcp.ServerConfig{
 		"federation": {Command: os.Args[0], Env: map[string]string{discoveryTestServerEnv: "1"}},
 	}})
-	if err := manager.Enable(context.Background(), "federation"); err != nil {
+	t.Cleanup(manager.StopAll)
+	updates := make(chan internalmcp.StatusUpdate, 2) // Starting and then Ready or a failure.
+	manager.SetStatusChannel(updates)
+	defer manager.SetStatusChannel(nil)
+	// Let the manager report its own 30-second startup timeout instead of
+	// failing early when process startup is slow on a busy runner.
+	ctx, cancel := context.WithTimeout(t.Context(), 35*time.Second)
+	defer cancel()
+	if err := manager.Enable(ctx, "federation"); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		status, err := manager.ServerStatus("federation")
-		if status == internalmcp.StatusReady {
-			if err != nil {
-				t.Fatalf("ready with error: %v", err)
+	for {
+		select {
+		case update := <-updates:
+			switch update.Status {
+			case internalmcp.StatusStarting:
+				continue
+			case internalmcp.StatusReady:
+				return manager
+			default:
+				t.Fatalf("test MCP server startup: %s: %v", update.Status, update.Error)
 			}
-			return manager
+		case <-ctx.Done():
+			t.Fatalf("waiting for test MCP server startup: %v", ctx.Err())
 		}
-		if status == internalmcp.StatusFailed {
-			t.Fatalf("server failed: %v", err)
-		}
-		time.Sleep(time.Millisecond)
 	}
-	t.Fatal("timed out waiting for test MCP server")
-	return nil
 }
 
 func drainStream(t *testing.T, stream core.Stream) {
@@ -205,7 +212,6 @@ func TestAmbiguousOriginalNameDoesNotActivate(t *testing.T) {
 func TestDefaultDynamicWorkingSetHandlesLargeCatalogue(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 	provider := mockprovider.NewMockProvider("working-set")
 	first, second := make([]string, 8), make([]string, 8)
 	for i := 0; i < 8; i++ {
@@ -238,7 +244,6 @@ func TestDefaultDynamicWorkingSetHandlesLargeCatalogue(t *testing.T) {
 func TestExactNameActivationLoadsValidToolsWhenOneNameIsUnavailable(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 	provider := mockprovider.NewMockProvider("partial-exact")
 	eng := engine.NewEngine(provider, nil)
 	planner, err := NewPlanner(config.ToolDiscoveryConfig{Mode: "deferred"}, manager, eng)
@@ -278,7 +283,6 @@ func TestExactNameActivationLoadsValidToolsWhenOneNameIsUnavailable(t *testing.T
 func TestDynamicWorkingSetEvictsNeverExecutedBeforeLRU(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 	provider := mockprovider.NewMockProvider("eviction")
 	eng := engine.NewEngine(provider, nil)
 	planner, err := NewPlanner(config.ToolDiscoveryConfig{Mode: "deferred", MaxActiveTools: 2}, manager, eng)
@@ -341,7 +345,6 @@ func TestDynamicWorkingSetEvictsNeverExecutedBeforeLRU(t *testing.T) {
 func TestSessionlessRunTracksExecutionForEviction(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 	provider := mockprovider.NewMockProvider("sessionless-eviction")
 	provider.AddToolCall("search-1", ToolSearchName, map[string]any{"tool_names": []string{"realistic_operation_00", "realistic_operation_01"}})
 	provider.AddToolCall("execute-0", "federation__realistic_operation_00", map[string]any{})
@@ -369,7 +372,6 @@ func TestSessionlessRunTracksExecutionForEviction(t *testing.T) {
 func TestDynamicWorkingSetPrefersUnsentEvictionVictim(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 	provider := mockprovider.NewMockProvider("unsent-eviction")
 	eng := engine.NewEngine(provider, nil)
 	planner, err := NewPlanner(config.ToolDiscoveryConfig{Mode: "deferred", MaxActiveTools: 3}, manager, eng)
@@ -404,7 +406,6 @@ func TestDynamicWorkingSetPrefersUnsentEvictionVictim(t *testing.T) {
 func TestDynamicWorkingSetNeverEvictsPinnedTools(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 	provider := mockprovider.NewMockProvider("pinned-eviction")
 	eng := engine.NewEngine(provider, nil)
 	planner, err := NewPlanner(config.ToolDiscoveryConfig{Mode: "deferred", MaxActiveTools: 1}, manager, eng)
@@ -450,7 +451,6 @@ func TestSampleDeferredToolNamesUsesBoundedDeterministicSpread(t *testing.T) {
 func TestDeferredSurfaceAddsDeveloperToolSearchInstructionOnce(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 	provider := mockprovider.NewMockProvider("deferred-instruction")
 	eng := engine.NewEngine(provider, nil)
 	planner, err := NewPlanner(config.ToolDiscoveryConfig{Mode: "deferred", Strategy: "portable"}, manager, eng)
@@ -525,7 +525,6 @@ func TestDeferredSurfaceAddsDeveloperToolSearchInstructionOnce(t *testing.T) {
 func TestGenericProviderDeferredDiscoveryAndSessionActivation(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 	if got := len(manager.CatalogueSnapshot().Tools); got != 25 {
 		t.Fatalf("paginated catalogue count = %d, want 25", got)
 	}
@@ -614,7 +613,6 @@ func (p *resetCountingProvider) ResetConversation() { p.resets++ }
 func TestPolicyTighteningResetsProviderConversation(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 	provider := &resetCountingProvider{MockProvider: mockprovider.NewMockProvider("stateful")}
 	provider.AddTextResponse("first")
 	eng := engine.NewEngine(provider, nil)
@@ -654,7 +652,6 @@ func (p *bridgeMockProvider) Credential() string { return "cursor-bin" }
 func TestFixedCLIBridgeResolvesEager(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 	provider := &bridgeMockProvider{MockProvider: mockprovider.NewMockProvider("Cursor CLI test")}
 	provider.AddTextResponse("done")
 	eng := engine.NewEngine(provider, nil)
@@ -745,7 +742,6 @@ func TestAutoModeDefersFormerlyEagerToolsAfterCatalogueGrowth(t *testing.T) {
 func TestAutoEagerAtThresholdAndForcedChoicePinning(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 	provider := mockprovider.NewMockProvider("generic").AddTextResponse("done")
 	eng := engine.NewEngine(provider, nil)
 	if _, err := NewPlanner(config.ToolDiscoveryConfig{Mode: "auto", Threshold: 25}, manager, eng); err != nil {
@@ -790,7 +786,6 @@ func TestAutoEagerAtThresholdAndForcedChoicePinning(t *testing.T) {
 func TestForcedToolChoicePlannerBypassIsLimitedToAuthorisedDeferredMCP(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 
 	tests := []struct {
 		name        string
@@ -855,7 +850,6 @@ func (p *tighteningProvider) Stream(ctx context.Context, req core.Request) (core
 func TestPlannerOwnedSearchDoesNotWeakenToolAllowlist(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 	provider := &tighteningProvider{MockProvider: mockprovider.NewMockProvider("planner-boundary")}
 	provider.AddToolCall("search", ToolSearchName, map[string]any{"tool_names": []string{"special_action"}})
 	provider.AddTextResponse("done")
@@ -893,7 +887,6 @@ func TestPlannerOwnedSearchDoesNotWeakenToolAllowlist(t *testing.T) {
 func TestDiscoveryFinalTurnCutoff(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 	for _, tt := range []struct {
 		maxTurns   int
 		wantSearch bool
@@ -933,7 +926,6 @@ func TestDiscoveryFinalTurnCutoff(t *testing.T) {
 func TestForcedSearchRejectedAtAndAfterCutoff(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 	provider := mockprovider.NewMockProvider("forced-cutoff")
 	eng := engine.NewEngine(provider, nil)
 	planner, err := NewPlanner(config.ToolDiscoveryConfig{Mode: "deferred"}, manager, eng)
@@ -1019,7 +1011,6 @@ func TestForcedSearchRejectedAtAndAfterCutoff(t *testing.T) {
 func TestPlannerRequestOptInAndToolChoicePayloadBoundary(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 	provider := mockprovider.NewMockProvider("opt-in").AddTextResponse("plain").AddTextResponse("discovery")
 	eng := engine.NewEngine(provider, nil)
 	if _, err := NewPlanner(config.ToolDiscoveryConfig{Mode: "deferred"}, manager, eng); err != nil {
@@ -1086,7 +1077,6 @@ func (t *testLocalTool) Execute(context.Context, json.RawMessage) (core.ToolOutp
 func TestAttachEngineCleansOldPlannerOwnership(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 	oldEngine := engine.NewEngine(mockprovider.NewMockProvider("old"), nil)
 	planner, err := NewPlanner(config.ToolDiscoveryConfig{Mode: "deferred"}, manager, oldEngine)
 	if err != nil {

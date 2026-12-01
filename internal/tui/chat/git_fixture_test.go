@@ -28,7 +28,10 @@ func copyChatGitFixture(t *testing.T, name, filename, content string) string {
 			return err
 		}
 		run := func(args ...string) error {
-			cmd := exec.Command("git", args...)
+			// Keep background maintenance from modifying the template after the
+			// command exits, while its files may already be getting copied. Older
+			// Git versions use auto-gc directly.
+			cmd := exec.Command("git", append([]string{"-c", "maintenance.auto=false", "-c", "gc.auto=0"}, args...)...)
 			cmd.Dir = fixture
 			cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
 			if out, err := cmd.CombinedOutput(); err != nil {

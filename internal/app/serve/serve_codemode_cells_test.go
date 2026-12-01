@@ -55,6 +55,28 @@ func waitScriptPrompt(t *testing.T, rt *serveRuntime) serveApprovalPrompt {
 		}
 	}
 }
+
+// A wait may return as soon as the cell produces output, even while it is
+// still finishing or responding to Stop. Observe through the terminal receipt.
+func waitScriptTerminal(ctx context.Context, rt *serveRuntime, sessionID, cellID string) (core.CodeModeCallResult, error) {
+	ctx, cancel := context.WithTimeout(core.ContextWithSessionID(ctx, sessionID), 5*time.Second)
+	defer cancel()
+	for {
+		result, err := rt.engine.WaitCodeMode(ctx, cellID, time.Second, 0)
+		if err != nil {
+			return result, err
+		}
+		switch result.Status {
+		case "running", "yielded", "cancelling":
+			if err := ctx.Err(); err != nil {
+				return result, err
+			}
+		default:
+			return result, nil
+		}
+	}
+}
+
 func TestCodeModeIdleApprovalsParkPermitsAndReconnect(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "file"), []byte("content"), 0600); err != nil {
@@ -117,7 +139,11 @@ func TestCodeModeIdleApprovalsParkPermitsAndReconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	free := cellTestRuntime(t, "free", dir, true)
-	r, err := free.engine.ExecCodeMode(core.ContextWithSessionID(context.Background(), "free"), `text(await tools.read_file({path:'file'}))`, 2*time.Second, 0)
+	r, err := free.engine.ExecCodeMode(core.ContextWithSessionID(t.Context(), "free"), `text(await tools.read_file({path:'file'}))`, 0, 0)
+	if err != nil || r.IsError {
+		t.Fatalf("spawn unrelated work: %+v %v", r, err)
+	}
+	r, err = waitScriptTerminal(t.Context(), free, "free", r.CellID)
 	if err != nil || r.Status != "completed" {
 		t.Fatalf("unanswered approvals exhausted process permits: %+v %v", r, err)
 	}
@@ -149,7 +175,7 @@ func TestCodeModeIdleApprovalsParkPermitsAndReconnect(t *testing.T) {
 	if err := rt.submitApproval(p.ApprovalID, once, false, false); err != nil {
 		t.Fatal(err)
 	}
-	result, err := rt.engine.WaitCodeMode(core.ContextWithSessionID(context.Background(), ids[0]), p.CellID, 2*time.Second, 0)
+	result, err := waitScriptTerminal(t.Context(), rt, ids[0], p.CellID)
 	if err != nil || result.Status != "completed" {
 		t.Fatalf("approved idle cell: %+v %v", result, err)
 	}
@@ -165,7 +191,7 @@ func TestCodeModeIdleApprovalsParkPermitsAndReconnect(t *testing.T) {
 				return
 			}
 			rt.engine.InterruptCodeModeSession(id)
-			result, err := rt.engine.WaitCodeMode(core.ContextWithSessionID(context.Background(), id), p[0].CellID, time.Second, 0)
+			result, err := waitScriptTerminal(t.Context(), rt, id, p[0].CellID)
 			if err != nil || result.Status != "cancelled" {
 				cancelErrs <- fmt.Errorf("Stop left idle prompt: %+v %v", result, err)
 			}

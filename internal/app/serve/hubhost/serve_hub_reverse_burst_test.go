@@ -33,6 +33,28 @@ func waitForHubAdmission(t *testing.T, c *hubReverseConnection, active, waiting 
 	}
 }
 
+// A terminal frame can wake a caller and release its slot before the socket
+// reader removes the operation. Wait for both parts of teardown.
+func waitForHubIdle(t *testing.T, c *hubReverseConnection) {
+	t.Helper()
+	waitForHubAdmission(t, c, 0, 0)
+	watchdog := time.After(5 * time.Second)
+	for {
+		c.pendingMu.Lock()
+		pending := len(c.pending)
+		c.pendingMu.Unlock()
+		if pending == 0 {
+			return
+		}
+		select {
+		case <-watchdog:
+			t.Fatalf("retained %d pending operations", pending)
+		default:
+			runtime.Gosched()
+		}
+	}
+}
+
 func TestHubReverseAdmissionHTTPAssetBurst(t *testing.T) {
 	for _, count := range []int{8, 16, 17, 32, 64, 80} {
 		t.Run(fmt.Sprint(count), func(t *testing.T) {
@@ -119,12 +141,9 @@ func TestHubReverseAdmissionHTTPAssetBurst(t *testing.T) {
 					t.Errorf("asset status=%d body=%q err=%v", got.status, got.body, got.err)
 				}
 			}
-			waitForHubAdmission(t, c, 0, 0)
-			c.pendingMu.Lock()
-			pending := len(c.pending)
-			c.pendingMu.Unlock()
-			if pending != 0 || peak.Load() > hubReverseMaxActive {
-				t.Fatalf("pending=%d peak active backend=%d", pending, peak.Load())
+			waitForHubIdle(t, c)
+			if peak.Load() > hubReverseMaxActive {
+				t.Fatalf("peak active backend=%d", peak.Load())
 			}
 			t.Logf("%d/%d HTTP 200 assets, peak active backend=%d, final active=0 waiting=0 pending=0", count, count, peak.Load())
 		})
@@ -246,13 +265,7 @@ func TestHubReverseAdmissionLongStreams(t *testing.T) {
 			for _, resp := range streams {
 				_ = resp.Body.Close()
 			}
-			waitForHubAdmission(t, c, 0, 0)
-			c.pendingMu.Lock()
-			pending := len(c.pending)
-			c.pendingMu.Unlock()
-			if pending != 0 {
-				t.Fatalf("retained %d pending operations", pending)
-			}
+			waitForHubIdle(t, c)
 		})
 	}
 }

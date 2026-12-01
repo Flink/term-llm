@@ -244,7 +244,9 @@ func TestTypedClientForegroundScriptHTTPRoundTrip(t *testing.T) {
 	defer srv.responseRuns.Close()
 	ts := newServeHTTPTestServer(srv)
 	defer ts.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// This can be the process's first QuickJS compile. Allow for cold startup
+	// under the race detector; the actual tool exchange is driven by SSE.
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+"/v1/responses", strings.NewReader(`{"input":"compose my phone","client_message_id":"typed-script-1","stream":true,"tools":[{"type":"function","name":"webmcp__ping","parameters":{"type":"object"}}]}`))
 	if err != nil {

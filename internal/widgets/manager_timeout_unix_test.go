@@ -17,55 +17,48 @@ import (
 
 func TestWidgetStartupTimeoutKillsProcessGroup(t *testing.T) {
 	original := startupTimeout
-	startupTimeout = 100 * time.Millisecond
+	startupTimeout = time.Second
 	t.Cleanup(func() { startupTimeout = original })
 	dir := t.TempDir()
-	pidFile := filepath.Join(dir, "child.pid")
-	script := fmt.Sprintf("sleep 60 & echo $! > %s; sleep 60", pidFile)
-	var entry *widgetEntry
-	startedUnexpectedly := false
-	for attempt := 0; attempt < 3; attempt++ {
-		entry = &widgetEntry{manifest: &Manifest{
-			ID:      "timeout-widget",
-			Mount:   "timeout-widget",
-			Dir:     dir,
-			Command: []string{"sh", "-c", script, "$PORT"},
-		}}
-		if err := entry.startProcess(context.Background(), ""); err == nil {
-			// A concurrent test/process may have bound the ephemeral port
-			// between allocation and the readiness probe. Retry with a fresh
-			// port instead of making this lifecycle test depend on port luck.
-			startedUnexpectedly = true
-			_ = entry.stopProcess()
-			continue
-		}
-		startedUnexpectedly = false
-		break
-	}
-	if startedUnexpectedly {
-		t.Fatal("startProcess succeeded without a listening widget after retries")
+	entry := &widgetEntry{manifest: &Manifest{
+		ID:    fmt.Sprintf("timeout-widget-%d", os.Getpid()),
+		Mount: "timeout-widget",
+		Dir:   dir,
+		// Use an unbound Unix socket rather than racing to reserve a TCP port.
+		Command: []string{"sh", "-c", `sleep 60 & printf '%s %s\n' "$$" "$!" > pids; wait`, "$SOCKET"},
+	}}
+	t.Cleanup(func() { _ = entry.stopProcess() })
+	if err := entry.startProcess(context.Background(), ""); err == nil || !strings.Contains(err.Error(), "did not respond within") {
+		t.Fatalf("startProcess = %v, want startup timeout", err)
 	}
 
-	data, err := os.ReadFile(pidFile)
+	// Check the actual shell PID: the asynchronous waiter can clear the
+	// entry's process pointer at any time after the timeout.
+	data, err := os.ReadFile(filepath.Join(dir, "pids"))
 	if err != nil {
-		t.Fatalf("read child pid: %v", err)
+		t.Fatalf("read widget pids: %v", err)
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
-	if err != nil {
-		t.Fatalf("parse child pid %q: %v", data, err)
+	var leader, child int
+	if _, err := fmt.Sscan(string(data), &leader, &child); err != nil || leader <= 0 || child <= 0 {
+		t.Fatalf("invalid widget pids %q: %v", data, err)
 	}
 	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if !processAlive(pid) {
-			if entry.process() != nil && processAlive(entry.process().Pid) {
-				t.Fatalf("shell leader %d survived startup timeout", entry.process().Pid)
-			}
+	for {
+		leaderAlive, childAlive := processAlive(leader), processAlive(child)
+		if !leaderAlive && !childAlive {
 			return
+		}
+		if time.Now().After(deadline) {
+			if leaderAlive {
+				_ = syscall.Kill(leader, syscall.SIGKILL)
+			}
+			if childAlive {
+				_ = syscall.Kill(child, syscall.SIGKILL)
+			}
+			t.Fatalf("widget processes survived startup timeout: shell %d alive=%t, child %d alive=%t", leader, leaderAlive, child, childAlive)
 		}
 		time.Sleep(25 * time.Millisecond)
 	}
-	_ = syscall.Kill(pid, syscall.SIGKILL)
-	t.Fatalf("widget child %d survived startup timeout", pid)
 }
 
 func processAlive(pid int) bool {

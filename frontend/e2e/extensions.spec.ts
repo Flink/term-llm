@@ -8,6 +8,8 @@ test('creates a Dracula workspace, manages extensions, and repairs a broken them
   context,
 }, testInfo) => {
   test.skip(!process.env.TERM_LLM_EXTENSION_DIR, 'Run scripts/extensions_smoke.sh');
+  // Includes the activation poll, several document loads and a real debug run.
+  test.setTimeout(60_000);
   const root = process.env.TERM_LLM_EXTENSION_DIR!;
   const configPath = process.env.TERM_LLM_EXTENSION_CONFIG!;
   const mainConfigPath = process.env.TERM_LLM_EXTENSION_MAIN_CONFIG!;
@@ -76,15 +78,15 @@ test('creates a Dracula workspace, manages extensions, and repairs a broken them
   await expect(page.locator('#root')).toHaveCSS('background-color', 'rgb(40, 42, 54)');
   await expect(page.locator('#root')).toHaveCSS('color', 'rgb(248, 248, 242)');
   // soft-icons replaces send from its sprite and lightens every line icon.
-  const send = page.locator('svg[data-icon="send"]').first();
-  await expect(send.locator('use')).toHaveAttribute(
+  const send = page.getByRole('button', { name: 'Send message' }).locator('svg[data-icon="send"]');
+  await expect(send).toBeVisible();
+  const symbol = send.locator('use');
+  await expect(symbol).toHaveAttribute(
     'href',
     new RegExp(`/extensions/${active.generation}/soft-icons/icons\\.svg#send$`),
   );
   await expect
-    .poll(() =>
-      send.evaluate((svg) => (svg.querySelector('use') as SVGGraphicsElement).getBBox().width),
-    )
+    .poll(() => symbol.evaluate((use) => (use as SVGUseElement).getBBox().width))
     .toBeGreaterThan(0);
   await expect(page.locator('svg[data-icon="add"] use').first()).toHaveAttribute(
     'href',
@@ -142,11 +144,20 @@ test('creates a Dracula workspace, manages extensions, and repairs a broken them
   // Editing does not mutate a live snapshot; reload creates a new generation.
   const cssPath = path.join(root, 'dracula', 'style.css');
   const original = await readFile(cssPath, 'utf8');
-  await writeFile(cssPath, original + '\n#root { display: none !important; }\n');
-  const asset = await page.request.get(`extensions/${active.generation}/dracula/style.css`);
-  expect(await asset.text()).not.toContain('display: none !important');
-  const broken = await api('reload', {});
-  expect(broken.generation).not.toBe(active.generation);
+  try {
+    await writeFile(cssPath, original + '\n#root { display: none !important; }\n');
+    const asset = await page.request.get(`extensions/${active.generation}/dracula/style.css`, {
+      timeout: 10_000,
+    });
+    await expect(asset).toBeOK();
+    expect(await asset.text()).toBe(original);
+    const broken = await api('reload', {});
+    expect(broken.generation).not.toBe(active.generation);
+  } finally {
+    // The broken generation owns a snapshot; the next project must not inherit
+    // the edited file even if the request or snapshot assertion fails.
+    await writeFile(cssPath, original);
+  }
   await page.reload();
   await expect(page.locator('#root')).toBeHidden();
 
@@ -173,7 +184,6 @@ test('creates a Dracula workspace, manages extensions, and repairs a broken them
   await expect(recovery).not.toHaveURL(/safe-mode/);
   await expect(recovery.getByRole('textbox', { name: 'Message' })).toBeVisible();
   await expect(recovery.locator('.studio-clock')).toHaveCount(0);
-  await writeFile(cssPath, original);
   await api('reload', {});
   await recovery.close();
   expect(await readFile(mainConfigPath, 'utf8')).toBe(mainConfig);

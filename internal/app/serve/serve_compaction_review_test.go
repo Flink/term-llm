@@ -194,35 +194,58 @@ func TestServeCompactionStructuredCancellationIsNotFailure(t *testing.T) {
 	}
 }
 
+// gatedCompactionContinuation holds the normal reply until the stream consumer
+// has read the compaction revision. Without the gate the engine can persist
+// the reply concurrently with that read.
+type gatedCompactionContinuation struct {
+	core.Provider
+	resume <-chan struct{}
+}
+
+func (p gatedCompactionContinuation) Stream(ctx context.Context, _ core.Request) (core.Stream, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	events := make(chan core.Event, 3)
+	events <- core.Event{Type: core.EventCompactionStatus, CompactionActive: true}
+	events <- core.Event{Type: core.EventCompactionStatus}
+	go func() {
+		defer close(events)
+		select {
+		case <-p.resume:
+			events <- core.Event{Type: core.EventTextDelta, Text: "normal continuation"}
+		case <-ctx.Done():
+		}
+	}()
+	return &stagedStream{ctx: ctx, cancel: cancel, events: events}, nil
+}
+
 func TestServeCompactionAutomaticCompletionCapturesRevision(t *testing.T) {
 	s, rt, _, _ := newCompactionLifecycleFixture(t, nil)
-	provider := &statusOnlyCompactionProvider{
-		Provider: mockprovider.NewMockProvider("mock"),
-		events: []core.Event{
-			{Type: core.EventCompactionStatus, CompactionActive: true},
-			{Type: core.EventCompactionStatus},
-			{Type: core.EventTextDelta, Text: "normal continuation"},
-		},
-	}
+	resume := make(chan struct{})
+	provider := gatedCompactionContinuation{Provider: mockprovider.NewMockProvider("mock"), resume: resume}
 	rt.provider, rt.engine = provider, engine.NewEngine(provider, nil)
 	s.bindRuntimeActivity(rt, "lifecycle")
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
 	var atCompletion int64
-	_, err := rt.RunWithEvents(context.Background(), true, false, []core.Message{core.UserText("next turn")}, core.Request{SessionID: "lifecycle", Model: "mock-model"}, func(ev core.Event) error {
+	_, err := rt.RunWithEvents(ctx, true, false, []core.Message{core.UserText("next turn")}, core.Request{SessionID: "lifecycle", Model: "mock-model"}, func(ev core.Event) error {
 		if ev.Type == core.EventCompactionStatus && !ev.CompactionActive {
-			atCompletion, _ = s.transcriptRev(context.Background(), "lifecycle")
+			defer close(resume)
+			var err error
+			atCompletion, err = s.transcriptRev(ctx, "lifecycle")
+			return err
 		}
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The terminal activity is published by the completion path, which may run
-	// just after the event callback. Poll for the committed anchor instead of
-	// requiring the callback to observe it synchronously.
-	waitForServeCondition(t, 2*time.Second, func() bool {
-		got := rt.activitySnapshot()
-		return atCompletion > 0 && got.Status == "completed" && got.TranscriptRev == atCompletion
-	}, "timed out waiting for automatic terminal compaction anchor")
+	got := rt.activitySnapshot()
+	if atCompletion <= 0 || got == nil || got.Status != "completed" || got.TranscriptRev != atCompletion {
+		t.Fatalf("automatic terminal anchor=%+v; revision at completion=%d", got, atCompletion)
+	}
+	if final, err := s.transcriptRev(ctx, "lifecycle"); err != nil || final <= atCompletion {
+		t.Fatalf("continuation revision=%d, want newer than compaction revision %d (err=%v)", final, atCompletion, err)
+	}
 }
 
 func TestServeCompactionWorkerRecoversProviderPanic(t *testing.T) {

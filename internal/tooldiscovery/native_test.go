@@ -79,7 +79,6 @@ func (s *nativeScriptStream) Close() error { return nil }
 func TestNativeStrategyOrchestratesDiscoveryWithoutTopLevelSchemaMutation(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 	provider := &nativeScriptProvider{supported: true, turns: []nativeScriptTurn{
 		{events: []core.Event{
 			{Type: core.EventDiscoveryCall, DiscoveryCall: &core.ToolDiscoveryCall{ID: "search-1", Arguments: json.RawMessage(`{"tool_names":["special_action"]}`)}},
@@ -156,7 +155,6 @@ func TestNativeStrategyOrchestratesDiscoveryWithoutTopLevelSchemaMutation(t *tes
 func TestNativeHistoryDoesNotRestoreEvictedTools(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 	provider := &nativeScriptProvider{supported: true}
 	eng := engine.NewEngine(provider, nil)
 	planner, err := NewPlanner(config.ToolDiscoveryConfig{Mode: "deferred", Strategy: "native", MaxActiveTools: 1}, manager, eng)
@@ -220,7 +218,6 @@ func TestNativeHistoryDoesNotRestoreEvictedTools(t *testing.T) {
 func TestNativeNamespaceCallRejectsUnselectedSibling(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 	provider := &nativeScriptProvider{supported: true, turns: []nativeScriptTurn{
 		{events: []core.Event{{Type: core.EventDiscoveryCall, DiscoveryCall: &core.ToolDiscoveryCall{ID: "search-1", Arguments: json.RawMessage(`{"tool_names":["special_action"]}`)}}}},
 		{events: []core.Event{{Type: core.EventToolCall, Tool: &core.ToolCall{ID: "sibling-1", Namespace: "federation", ChildName: "realistic_operation_00", Arguments: json.RawMessage(`{}`)}}}},
@@ -265,7 +262,6 @@ func TestNativeNamespaceCallRejectsUnselectedSibling(t *testing.T) {
 func TestNativeAutoFallbackOccursOnceBeforeSideEffects(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 	provider := &nativeScriptProvider{supported: true, turns: []nativeScriptTurn{
 		{err: errors.New("native tool_search rejected")},
 		{events: []core.Event{{Type: core.EventToolCall, Tool: &core.ToolCall{ID: "portable-search", Name: ToolSearchName, Arguments: json.RawMessage(`{"tool_names":["special_action"]}`)}}}},
@@ -296,7 +292,6 @@ func TestNativeAutoFallbackOccursOnceBeforeSideEffects(t *testing.T) {
 func TestAutoStrategyUsesPortableWithoutProvenNativeCapability(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 	provider := &nativeScriptProvider{supported: false}
 	eng := engine.NewEngine(provider, nil)
 	planner, err := NewPlanner(config.ToolDiscoveryConfig{Mode: "deferred", Strategy: "auto"}, manager, eng)
@@ -320,7 +315,6 @@ func TestAutoStrategyUsesPortableWithoutProvenNativeCapability(t *testing.T) {
 func TestChatGPTLunaAutoStrategyResolvesNative(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 	provider := responsesproviders.NewChatGPTProviderWithCredsAndOptions(
 		&credentials.ChatGPTCredentials{AccessToken: "test", ExpiresAt: time.Now().Add(time.Hour).Unix()},
 		"gpt-5.6-luna-medium",
@@ -347,7 +341,6 @@ func TestChatGPTLunaAutoStrategyResolvesNative(t *testing.T) {
 func TestNativeReplayStaleSchemaIsInvalidatedAndReset(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 	provider := &nativeScriptProvider{supported: true}
 	eng := engine.NewEngine(provider, nil)
 	planner, err := NewPlanner(config.ToolDiscoveryConfig{Mode: "deferred", Strategy: "native"}, manager, eng)
@@ -386,7 +379,6 @@ func TestNativeReplayStaleSchemaIsInvalidatedAndReset(t *testing.T) {
 func TestNativeReplayOldGenerationReResolvesCurrentCatalogue(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 	provider := &nativeScriptProvider{supported: true}
 	eng := engine.NewEngine(provider, nil)
 	planner, err := NewPlanner(config.ToolDiscoveryConfig{Mode: "deferred", Strategy: "native"}, manager, eng)
@@ -426,7 +418,6 @@ func TestNativeReplayOldGenerationReResolvesCurrentCatalogue(t *testing.T) {
 func TestNativeSearchCannotLoadDeniedTool(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 	provider := &nativeScriptProvider{supported: true}
 	eng := engine.NewEngine(provider, nil)
 	eng.SetAllowedToolsFilter([]string{})
@@ -454,7 +445,6 @@ func TestNativeSearchCannotLoadDeniedTool(t *testing.T) {
 func TestNativeFallbackRejectedAfterCommit(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 	provider := &nativeScriptProvider{supported: true}
 	eng := engine.NewEngine(provider, nil)
 	planner, err := NewPlanner(config.ToolDiscoveryConfig{Mode: "deferred", Strategy: "auto"}, manager, eng)
@@ -474,7 +464,6 @@ func TestNativeFallbackRejectedAfterCommit(t *testing.T) {
 func TestForcedNativeUnsupportedProviderFailsClearly(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 	provider := &nativeScriptProvider{supported: false, turns: []nativeScriptTurn{{events: []core.Event{{Type: core.EventTextDelta, Text: "unexpected"}}}}}
 	eng := engine.NewEngine(provider, nil)
 	if _, err := NewPlanner(config.ToolDiscoveryConfig{Mode: "deferred", Strategy: "native"}, manager, eng); err != nil {
@@ -513,7 +502,6 @@ func TestForcedNativeUnsupportedProviderFailsClearly(t *testing.T) {
 func TestNativeForcedToolSearchKeepsDiscoveryAndDoesNotRepeat(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 	provider := &nativeScriptProvider{supported: true, turns: []nativeScriptTurn{
 		{events: []core.Event{{Type: core.EventDiscoveryCall, DiscoveryCall: &core.ToolDiscoveryCall{ID: "search-1", Arguments: json.RawMessage(`{"tool_names":["special_action"]}`)}}}},
 		{events: []core.Event{{Type: core.EventToolCall, Tool: &core.ToolCall{ID: "external-1", Namespace: "federation", ChildName: "special_action", Arguments: json.RawMessage(`{"project_id":"P-42"}`)}}}},
@@ -564,7 +552,6 @@ func TestNativeDiscoveryResolvesQualifiedToolNames(t *testing.T) {
 	for _, requested := range []string{"special_action", "federation__special_action", "federation.special_action", "federation/special_action", "Federation.Special_Action"} {
 		t.Run(requested, func(t *testing.T) {
 			manager := startDiscoveryTestManager(t)
-			defer manager.StopAll()
 			args, _ := json.Marshal(map[string]any{"tool_names": []string{requested}})
 			provider := &nativeScriptProvider{supported: true, turns: []nativeScriptTurn{
 				{events: []core.Event{{Type: core.EventDiscoveryCall, DiscoveryCall: &core.ToolDiscoveryCall{ID: "search-1", Arguments: args}}}},
@@ -611,7 +598,6 @@ func TestNativeDiscoveryResolvesQualifiedToolNames(t *testing.T) {
 func TestNativeForcedToolSearchWithinSmallTurnBudget(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 	provider := &nativeScriptProvider{supported: true, turns: []nativeScriptTurn{
 		{events: []core.Event{{Type: core.EventDiscoveryCall, DiscoveryCall: &core.ToolDiscoveryCall{ID: "search-1", Arguments: json.RawMessage(`{"tool_names":["special_action"]}`)}}}},
 		{events: []core.Event{{Type: core.EventToolCall, Tool: &core.ToolCall{ID: "external-1", Namespace: "federation", ChildName: "special_action", Arguments: json.RawMessage(`{"project_id":"P-42"}`)}}}},
@@ -676,7 +662,6 @@ func nativeDiscoveryOutputs(messages []core.Message) []*core.ToolDiscoveryOutput
 func TestNativeDiscoveryWithCommentaryTextContinuesRun(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 	provider := &nativeScriptProvider{supported: true, turns: []nativeScriptTurn{
 		{events: []core.Event{
 			{Type: core.EventTextDelta, Text: "I will look up the special action tool."},
@@ -716,7 +701,6 @@ func TestNativeDiscoveryWithCommentaryTextContinuesRun(t *testing.T) {
 func TestNativeDiscoveryUnknownToolNameKeepsRunGoing(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 	provider := &nativeScriptProvider{supported: true, turns: []nativeScriptTurn{
 		{events: []core.Event{{Type: core.EventDiscoveryCall, DiscoveryCall: &core.ToolDiscoveryCall{ID: "search-1", Arguments: json.RawMessage(`{"tool_names":["mcp__github__pull_request_read"]}`)}}}},
 		{events: []core.Event{{Type: core.EventDiscoveryCall, DiscoveryCall: &core.ToolDiscoveryCall{ID: "search-2", Arguments: json.RawMessage(`{"tool_names":["special_action"]}`)}}}},
@@ -758,7 +742,6 @@ func TestNativeDiscoveryUnknownToolNameKeepsRunGoing(t *testing.T) {
 func TestNativeDiscoveryGuessedToolNameSearchesItsWords(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 	provider := &nativeScriptProvider{supported: true}
 	eng := engine.NewEngine(provider, nil)
 	planner, err := NewPlanner(config.ToolDiscoveryConfig{Mode: "deferred", Strategy: "native"}, manager, eng)

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/term-llm/term-llm/internal/app/proxy/usagetap"
@@ -269,6 +270,42 @@ func assertSocketTurns(t *testing.T, s *Service, connectionID string, want int) 
 		}
 	}
 }
+
+func TestCountingSocketCloseJoinsInFlightWrite(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		backend := &gatedSocketWrite{
+			entered: make(chan struct{}), release: make(chan struct{}), closed: make(chan struct{}),
+		}
+		socket := &countingSocket{ReadWriteCloser: backend}
+		go func() { _, _ = socket.Write([]byte("frame")) }()
+		<-backend.entered
+		sent := make(chan int64, 1)
+		go func() {
+			_ = socket.Close()
+			sent <- socket.sent.Load()
+		}()
+		<-backend.closed
+		synctest.Wait()
+		// The peer has already received the write, but the relay has not yet
+		// counted it. Closing in the meantime must not lose those bytes.
+		close(backend.release)
+		if got := <-sent; got != int64(len("frame")) {
+			t.Fatalf("terminal sent bytes = %d, want %d", got, len("frame"))
+		}
+	})
+}
+
+type gatedSocketWrite struct {
+	entered, release, closed chan struct{}
+}
+
+func (b *gatedSocketWrite) Read([]byte) (int, error) { return 0, io.EOF }
+func (b *gatedSocketWrite) Write(p []byte) (int, error) {
+	close(b.entered)
+	<-b.release
+	return len(p), nil
+}
+func (b *gatedSocketWrite) Close() error { close(b.closed); return nil }
 
 func TestWebsocketAdmissionPolicy(t *testing.T) {
 	s := testService(t)

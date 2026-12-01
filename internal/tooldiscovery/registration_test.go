@@ -33,7 +33,6 @@ func discoveryCollisionTarget(t *testing.T, manager *mcp.Manager) mcp.CatalogToo
 func TestRejectedCatalogueRegistrationIsNotDiscovered(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 	target := discoveryCollisionTarget(t, manager)
 	for _, mode := range []string{"eager", "deferred"} {
 		t.Run(mode, func(t *testing.T) {
@@ -85,7 +84,6 @@ func TestRejectedCatalogueRegistrationIsNotDiscovered(t *testing.T) {
 func TestDiscoveryCleanupRetainsReplacementOccupants(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 	target := discoveryCollisionTarget(t, manager)
 	for _, cleanup := range []string{"catalogue removal", "engine detach"} {
 		t.Run(cleanup, func(t *testing.T) {
@@ -125,7 +123,6 @@ func TestDiscoveryCleanupRetainsReplacementOccupants(t *testing.T) {
 func TestNativeDiscoveryRechecksInstalledOriginAndSchema(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 	target := discoveryCollisionTarget(t, manager)
 	for _, replacement := range []string{"local origin", "different manager", "different schema"} {
 		t.Run(replacement, func(t *testing.T) {
@@ -195,7 +192,6 @@ func TestNativeDiscoveryRechecksInstalledOriginAndSchema(t *testing.T) {
 func TestPortableSearchCollisionCannotAcquirePlannerAllowance(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 	for _, late := range []bool{false, true} {
 		t.Run(map[bool]string{false: "before admission", true: "after admission"}[late], func(t *testing.T) {
 			provider := mockprovider.NewMockProvider("portable-conflict")
@@ -246,7 +242,6 @@ func TestPortableSearchCollisionCannotAcquirePlannerAllowance(t *testing.T) {
 func TestIdenticalCatalogueRefreshKeepsDiscoveryBindingGeneration(t *testing.T) {
 	t.Parallel()
 	manager := startDiscoveryTestManager(t)
-	defer manager.StopAll()
 	eng := engine.NewEngine(mockprovider.NewMockProvider("refresh"), nil)
 	planner, err := NewPlanner(config.ToolDiscoveryConfig{Mode: "deferred"}, manager, eng)
 	if err != nil {
