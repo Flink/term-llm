@@ -192,6 +192,9 @@ export function requestDetail(
     copied: 'Request ID copied.',
     unavailable: 'Select and copy the request ID manually.',
   });
+  const thinkingIncluded = ['responses', 'chat_completions', 'messages', 'bedrock'].includes(
+    protocol || '',
+  );
   const tokenValues = [
     [
       'Input',
@@ -210,13 +213,13 @@ export function requestDetail(
     [
       protocol === 'gemini'
         ? 'Thinking · extra'
-        : ['responses', 'chat_completions'].includes(protocol || '')
+        : thinkingIncluded
           ? 'Thinking · included'
           : 'Thinking',
       tokenUsage?.reasoning,
       protocol === 'gemini'
         ? 'Additional to candidate output'
-        : ['responses', 'chat_completions'].includes(protocol || '')
+        : thinkingIncluded
           ? 'Already included in output'
           : 'Reported thinking tokens (when separately available)',
     ],

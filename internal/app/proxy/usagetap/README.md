@@ -23,10 +23,13 @@ unsupported encoding/compression or lost observability remains unknown.
 Absent counts are `UnknownTokens` (`-1`), not zero. `Source` distinguishes reported,
 partial, unknown and not-applicable evidence; reported does not guarantee every
 count exists. OpenAI/Gemini input includes cached tokens; Anthropic input excludes
-its separate cache reads/writes. OpenAI reasoning is included in output; Gemini
-thoughts are separate. Normalize downstream without double-counting. Models and
-tiers are exact upstream assertions, never price guesses. Chat Completions
-`service_tier: null` is an absent optional tier, not a conflicting model identity.
+its separate cache reads/writes. OpenAI reasoning and Anthropic thinking are
+included in output; Gemini thoughts are separate. Normalize downstream without
+double-counting. An absent or invalid Anthropic thinking breakdown does not
+invalidate billable output. A prior breakdown is not reused if output changes
+without an updated thinking count. Models and tiers are exact upstream
+assertions, never price guesses. In Chat Completions, `service_tier: null` is an
+absent optional tier, not a conflicting model identity.
 
 ## Responses WebSocket turn observer
 

@@ -366,6 +366,16 @@ func (p *Parser) message(o object) {
 			}
 		}
 	}
+	// Thinking tokens are an optional cumulative breakdown of output, not an
+	// additional billable counter. Keep a prior breakdown only if the total
+	// hasn't changed and the provider hasn't supplied an invalid replacement.
+	detailRaw, present := m["output_tokens_details"]
+	details := obj(detailRaw)
+	if _, ok := details["thinking_tokens"]; ok {
+		u.Reasoning = count(details, "thinking_tokens")
+	} else if u.Output != p.usage.Output || (present && details == nil && !isJSONNull(detailRaw)) {
+		u.Reasoning = UnknownTokens
+	}
 	if hasCounts(u) {
 		p.set(u)
 	}

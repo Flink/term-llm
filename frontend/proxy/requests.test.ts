@@ -1302,7 +1302,24 @@ describe('compact request ledger', () => {
 });
 
 describe('reviewed request metadata regressions', () => {
-  it.each(['messages', 'bedrock', 'ollama', undefined] as const)(
+  it.each(['messages', 'bedrock'] as const)(
+    'labels %s thinking as part of the reported output total',
+    (protocol) => {
+      const detail = requestDetail({
+        ...record(1),
+        usage: { protocol, usage: { output: 3724, reasoning: 1759, source: 'reported' } },
+      });
+      const tokens = detailGroup(detail, 'Tokens');
+      const values = detailValues(tokens);
+      expect(values.Output).toBe((3724).toLocaleString());
+      expect(values['Thinking · included']).toBe((1759).toLocaleString());
+      const thinking = [...tokens.querySelectorAll<HTMLElement>('dl > div')].find(
+        (tile) => tile.querySelector('dt')?.textContent === 'Thinking · included',
+      );
+      expect(thinking?.title).toBe('Already included in output');
+    },
+  );
+  it.each(['ollama', undefined] as const)(
     'keeps %s thinking detail semantics neutral',
     (protocol) => {
       const detail = requestDetail({

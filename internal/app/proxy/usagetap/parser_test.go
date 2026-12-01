@@ -60,20 +60,60 @@ func TestMessagesStartPlusDelta(t *testing.T) {
 	p := New(Messages, SSE)
 	for _, data := range []string{
 		`{"type":"message_start","message":{"model":"claude-test","usage":{"input_tokens":10,"cache_read_input_tokens":20,"cache_creation_input_tokens":30,"output_tokens":1}}}`,
-		`{"type":"message_delta","usage":{"output_tokens":4}}`,
-		`{"type":"message_delta","usage":{"output_tokens":9}}`,
+		`{"type":"message_delta","usage":{"output_tokens":4,"output_tokens_details":{"thinking_tokens":1}}}`,
+		`{"type":"message_delta","usage":{"output_tokens":3724,"output_tokens_details":{"thinking_tokens":1759}}}`,
+		`{"type":"message_delta","usage":{"output_tokens":3724}}`,
 	} {
 		p.Feed([]byte("data: " + data + "\n\n"))
 	}
 	u := p.Finish(true)
-	if u.Input != 10 || u.CachedInput != 20 || u.CacheWrite != 30 || u.Output != 9 || u.Total != -1 || u.Model != "claude-test" || u.Source != Reported {
+	if u.Input != 10 || u.CachedInput != 20 || u.CacheWrite != 30 || u.Output != 3724 || u.Reasoning != 1759 || u.Total != -1 || u.Model != "claude-test" || u.Source != Reported {
 		t.Fatal(u)
 	}
-	// Direct nonstreaming message has the same separate cache semantics.
-	p = New(Messages, JSON)
-	p.Feed([]byte(`{"type":"message","model":"claude","usage":{"input_tokens":0,"output_tokens":0}}`))
-	if u = p.Finish(true); u.Input != 0 || u.Output != 0 || u.CachedInput != -1 {
-		t.Fatal(u)
+}
+
+func TestMessagesThinkingDeltaWithoutUpdatedBreakdown(t *testing.T) {
+	for _, tc := range []struct {
+		name, usage      string
+		output, thinking int64
+	}{
+		{"output increased", `{"output_tokens":5}`, 5, UnknownTokens},
+		{"unchanged output", `{"output_tokens":4}`, 4, 0},
+		{"output omitted", `{"input_tokens":10}`, 4, 0},
+		{"malformed details", `{"output_tokens":4,"output_tokens_details":[]}`, 4, UnknownTokens},
+		{"malformed count", `{"output_tokens":4,"output_tokens_details":{"thinking_tokens":"0"}}`, 4, UnknownTokens},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := New(Messages, SSE)
+			p.Feed([]byte("data: " + `{"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":4,"output_tokens_details":{"thinking_tokens":0}}}}` + "\n\n"))
+			p.Feed([]byte("data: " + `{"type":"message_delta","usage":` + tc.usage + "}\n\n"))
+			if u := p.Finish(true); u.Source != Reported || u.Input != 10 || u.Output != tc.output || u.Reasoning != tc.thinking {
+				t.Fatal(u)
+			}
+		})
+	}
+}
+
+func TestMessagesThinkingJSON(t *testing.T) {
+	for _, tc := range []struct {
+		name, usage      string
+		output, thinking int64
+	}{
+		{"reported", `"output_tokens":5,"output_tokens_details":{"thinking_tokens":3}`, 5, 3},
+		{"zero", `"output_tokens":0,"output_tokens_details":{"thinking_tokens":0}`, 0, 0},
+		{"omitted", `"output_tokens":5`, 5, UnknownTokens},
+		{"null details", `"output_tokens":5,"output_tokens_details":null`, 5, UnknownTokens},
+		{"malformed details", `"output_tokens":5,"output_tokens_details":[]`, 5, UnknownTokens},
+		{"malformed count", `"output_tokens":5,"output_tokens_details":{"thinking_tokens":"3"}`, 5, UnknownTokens},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := New(Messages, JSON)
+			p.Feed([]byte(`{"type":"message","model":"claude","usage":{"input_tokens":0,` + tc.usage + `}}`))
+			u := p.Finish(true)
+			if u.Input != 0 || u.Output != tc.output || u.CachedInput != UnknownTokens || u.Reasoning != tc.thinking || u.Source != Reported {
+				t.Fatal(u)
+			}
+		})
 	}
 }
 func TestGeminiLastWins(t *testing.T) {

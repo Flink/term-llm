@@ -218,7 +218,7 @@ func TestMoneyOfflineAnthropicPresetRootAndRealNestedTier(t *testing.T) {
 				if tier != "" {
 					nested = `,"service_tier":"` + tier + `"`
 				}
-				message := `{"type":"message","model":"claude-opus-5","usage":{"input_tokens":1000,"cache_read_input_tokens":100,"cache_creation_input_tokens":0,"output_tokens":200` + nested + `}}`
+				message := `{"type":"message","model":"claude-opus-5","usage":{"input_tokens":1000,"cache_read_input_tokens":100,"cache_creation_input_tokens":0,"output_tokens":200,"output_tokens_details":{"thinking_tokens":80}` + nested + `}}`
 				parser := usagetap.New(usagetap.Messages, format)
 				if format == usagetap.SSE {
 					parser.Feed([]byte("data: " + `{"type":"message_start","message":` + message + "}\n\n"))
@@ -226,8 +226,12 @@ func TestMoneyOfflineAnthropicPresetRootAndRealNestedTier(t *testing.T) {
 					parser.Feed([]byte(message))
 				}
 				observed := ObservedUsage{Protocol: usagetap.Messages, Usage: parser.Finish(true)}
+				if observed.Usage.Reasoning != 80 || observed.Usage.Output != 200 {
+					t.Fatalf("expected thinking reported separately within output: %+v", observed.Usage)
+				}
 				route := Route{Name: "household-claude", Upstream: preset.Upstream, Billing: preset.Billing}
 				got := finishRequestMoney(offlineMoneyInput(route, observed), route, &observed, nil)
+				// The Anthropic rate applies to 200 output tokens, not 280.
 				if tier == "standard" {
 					if got.Kind != "estimated" || got.Amount == nil || *got.Amount != 10050 || got.Currency != "USD" || got.AsOf != "2026-09-14" || !strings.Contains(got.Source, "Anthropic") {
 						t.Fatalf("preset + parser + dated Opus price: %+v", got)
