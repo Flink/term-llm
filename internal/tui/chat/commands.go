@@ -9,6 +9,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/sahilm/fuzzy"
+	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/terminaltext"
 )
 
@@ -189,6 +190,11 @@ func AllCommands() []Command {
 			Name:        "fast",
 			Description: "Toggle fast mode (OpenAI/ChatGPT priority, Cursor -fast)",
 			Usage:       "/fast",
+		},
+		{
+			Name:        "ultrafast",
+			Description: "Toggle Ultrafast speed",
+			Usage:       "/ultrafast",
 		},
 		{
 			Name:        "new",
@@ -480,6 +486,7 @@ func isStreamingLocalSlashCommand(input string) bool {
 		"usage":     true,
 		"effort":    true,
 		"fast":      true,
+		"ultrafast": true,
 		"pro":       true,
 		"title":     true,
 		"autotitle": true,
@@ -554,7 +561,7 @@ func (m *Model) ExecuteCommand(input string) (tea.Model, tea.Cmd) {
 	// If no exact match, try built-in prefix matching.
 	if cmd == nil {
 		var prefixMatches []Command
-		for _, c := range AllCommands() {
+		for _, c := range m.availableBuiltInCommands() {
 			if strings.HasPrefix(c.Name, cmdName) {
 				prefixMatches = append(prefixMatches, c)
 			}
@@ -619,8 +626,8 @@ func (m *Model) ExecuteCommand(input string) (tea.Model, tea.Cmd) {
 		return m.cmdPro(args)
 	case "search":
 		return m.cmdSearch()
-	case "fast":
-		return m.cmdFast()
+	case "fast", "ultrafast":
+		return m.cmdServiceTier(core.NormalizeServiceTier(cmd.Name))
 	case "new":
 		return m.cmdNew()
 	case "save":

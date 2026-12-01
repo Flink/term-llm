@@ -6,12 +6,16 @@ import (
 	"io"
 
 	"github.com/term-llm/term-llm/internal/llm/core"
+	"github.com/term-llm/term-llm/internal/session"
 )
 
 func (rt *serveRuntime) consumeRunStream(runCtx, persistCtx context.Context, stateful, persisted bool, req core.Request, onEvent func(core.Event) error) (_ serveRunResult, streamErr error, _ bool) {
 	result := serveRunResult{}
 	rt.startStats(req.Model)
 	defer func() { rt.finishRuntimeStream(runCtx, streamErr) }()
+	if persisted {
+		runCtx = session.WithModelSelectionRecording(selectionFenceContext(runCtx), rt.store, req.SessionID)
+	}
 	stream, err := rt.engine.Stream(runCtx, req)
 	if err != nil {
 		rt.persistRunError(persistCtx, req.SessionID, persisted, err)
@@ -52,4 +56,15 @@ func (rt *serveRuntime) consumeRunStream(runCtx, persistCtx context.Context, sta
 			return result, err, suspensionHandled
 		}
 	}
+}
+
+// Hosted web runs carry lifecycle ownership separately from transcript writes.
+func selectionFenceContext(ctx context.Context) context.Context {
+	if run := responseRunFromContext(ctx); run != nil {
+		run.mu.Lock()
+		fence := session.ResponseRunFence{ResponseID: run.id, OwnerInstanceID: run.ownerInstanceID, FencingToken: run.fencingToken}
+		run.mu.Unlock()
+		return session.WithResponseRunFence(ctx, fence)
+	}
+	return ctx
 }

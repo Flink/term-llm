@@ -291,6 +291,8 @@ export function requestGroups(requests: ProxyRequest[]): ProxyRequest[][] {
             request.outcome,
             request.usage?.usage?.model,
             request.request_meta?.model || '',
+            request.speed_tier,
+            request.speed_tier_source,
           ])
         : '';
     if (key && key === previous) groups.at(-1)!.push(request);

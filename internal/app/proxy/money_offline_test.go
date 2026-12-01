@@ -79,7 +79,7 @@ func TestMoneyOfflineDoesNotGuessUpstreamModelTierOrCache(t *testing.T) {
 		{"prefixed model", "", func(o *ObservedUsage) { o.Usage.Model = "openai/gpt-5.5" }},
 		{"wrong provider model", "", func(o *ObservedUsage) { o.Usage.Model = "claude-opus-5" }},
 		{"omitted tier", "", func(o *ObservedUsage) { o.Usage.Tier = "" }},
-		{"priority", "", func(o *ObservedUsage) { o.Usage.Tier = "priority" }},
+		{"unsupported tier", "", func(o *ObservedUsage) { o.Usage.Tier = "scale" }},
 		{"auto", "", func(o *ObservedUsage) { o.Usage.Tier = "auto" }},
 		{"flex", "", func(o *ObservedUsage) { o.Usage.Tier = "flex" }},
 		{"ambiguous", "", func(o *ObservedUsage) { o.Usage.Ambiguous = true }},

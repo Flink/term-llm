@@ -107,7 +107,8 @@ type Session struct {
 
 	// CacheRoutingID is the persisted core.Request.CacheRoutingID: inherited by
 	// forks and replaced on each compaction. Empty uses ID.
-	CacheRoutingID string `json:"cache_routing_id,omitempty"`
+	CacheRoutingID     string               `json:"cache_routing_id,omitempty"`
+	LastModelSelection *core.ModelSelection `json:"-"`
 
 	// Session settings (restored on resume unless overridden)
 	Search bool   `json:"search,omitempty"` // Web search enabled

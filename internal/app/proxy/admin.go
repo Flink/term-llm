@@ -561,7 +561,7 @@ func (s *Service) requests(w http.ResponseWriter, r *http.Request, export bool) 
 	if export {
 		w.Header().Set("Content-Disposition", `attachment; filename="proxy-requests.json"`)
 	}
-	jsonReply(w, 200, map[string]any{"requests": records, "next": next})
+	jsonReply(w, 200, map[string]any{"requests": requestViews(records), "next": next})
 }
 
 func (s *Service) requestOutcomes(records []Record) {

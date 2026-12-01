@@ -46,23 +46,28 @@ func (s *Service) logWebSocketTurns(resp *http.Response, connection Record, rout
 
 func webSocketTurnRecord(connection Record, turn usagetap.WebSocketTurn) Record {
 	rec := connection
-	// HTTP handshake settings cannot be correlated with individual WS turns.
-	rec.RequestMeta = nil
+	// A turn's request metadata comes from a matched client frame, never
+	// from the HTTP upgrade handshake.
+	rec.RequestMeta = turn.RequestMeta
 	rec.ID = randomToken("px_")[:35]
 	rec.Seq = 0
 	rec.WebSocketConnectionID = connection.ID
 	rec.Status = http.StatusSwitchingProtocols
-	rec.Started, rec.Ended = turn.Started.UnixMilli(), turn.Ended.UnixMilli()
+	turnStart := turn.Started
+	if !turn.RequestedAt.IsZero() {
+		turnStart = turn.RequestedAt
+	}
+	rec.Started, rec.Ended = turnStart.UnixMilli(), turn.Ended.UnixMilli()
 	rec.Outcome = turn.Outcome
 	rec.Usage = &ObservedUsage{Usage: turn.Usage, Protocol: usagetap.Responses}
 	rec.ResponseMeta = turn.ResponseMeta
 	// The handshake and wire counters describe the connection, not this turn.
 	rec.UpstreamID, rec.HeaderMS, rec.FirstByteMS, rec.Sent, rec.Received = "", -1, -1, -1, -1
 	rec.TotalMS = -1
-	if turn.Started.IsZero() {
+	if turnStart.IsZero() {
 		rec.Started = rec.Ended
 	} else {
-		rec.TotalMS = turn.Ended.Sub(turn.Started).Milliseconds()
+		rec.TotalMS = turn.Ended.Sub(turnStart).Milliseconds()
 	}
 	return rec
 }

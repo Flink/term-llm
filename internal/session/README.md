@@ -155,3 +155,16 @@ user turn. Read-only opens of v75 report no timing; read-only opens of those
 pre-release v76 databases still show timing with an unknown anchor fence.
 Older binaries reject the newer markers for writes. Stop older writers before
 upgrading and restore a backup to downgrade.
+
+## Last observed model selection (schema 78)
+
+`sessions.last_model_selection` stores the observed model, effort (when available)
+and speed tier sent for the last completed main-model request. An empty value means
+no observation; an observation without a tier means no speed override was sent.
+A different provider or model clears the snapshot. Forks start without a
+snapshot, since the latest request need not be in the forked prefix.
+
+Migration 78 adds the column with an empty default and no historical backfill.
+Read-only opens of v77 leave the selection unknown. The previous binary rejects
+v78 for writes; stop older writers before upgrading and restore a backup to
+downgrade.

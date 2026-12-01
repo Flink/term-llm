@@ -27,6 +27,7 @@ type SQLiteStore struct {
 	hasPushClientKind        bool // true if push_subscriptions has client_kind
 	hasModelPolicy           bool
 	hasCacheRoutingID        bool
+	hasLastModelSelection    bool
 	hasPinOrder              bool // true if sessions table has pin_order column
 	hasTitleSkippedAt        bool // true if sessions table has title_skipped_at column
 	hasLastUserMessageAt     bool // true if sessions table has last_user_message_at column
@@ -125,7 +126,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     turn_started_at INTEGER,
     turn_active_base_ms INTEGER NOT NULL DEFAULT 0,
     turn_active_fence INTEGER NOT NULL DEFAULT 0,
-    has_active_time INTEGER NOT NULL DEFAULT 0
+    has_active_time INTEGER NOT NULL DEFAULT 0,
+    last_model_selection TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS messages (

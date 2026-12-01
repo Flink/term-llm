@@ -112,6 +112,9 @@ func (p *Parser) feedEvent(data []byte, turns *webSocketTurns) {
 	var o object
 	if err := json.Unmarshal(data, &o); err != nil || o == nil {
 		p.MarkUnknown()
+		if turns != nil {
+			turns.loseRequests()
+		}
 		return
 	}
 	p.observeDiagnostics(data, o)
@@ -182,7 +185,12 @@ func readOpenAIUsage(o object, responses bool) (u Usage, bad bool) {
 	u.Input = read(m, input)
 	u.Output = read(m, output)
 	u.Total = read(m, "total_tokens")
-	u.CachedInput = read(obj(m[inDetails]), "cached_tokens")
+	inputDetails := obj(m[inDetails])
+	u.CachedInput = read(inputDetails, "cached_tokens")
+	if responses {
+		// Cache writes, when reported, are included in the input total.
+		u.CacheWrite = read(inputDetails, "cache_write_tokens")
+	}
 	u.Reasoning = read(obj(m[outDetails]), "reasoning_tokens")
 	return u, bad
 }
@@ -230,6 +238,9 @@ func (p *Parser) response(o object, turns *webSocketTurns) {
 			}
 		case "error":
 			p.partial = true
+			if turns != nil {
+				turns.loseRequests() // An error may have rejected a pending create.
+			}
 		}
 		return
 	}

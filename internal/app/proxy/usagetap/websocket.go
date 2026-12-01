@@ -18,6 +18,9 @@ type WebSocket struct {
 	message                                    []byte
 	started, oversized                         bool
 	turns                                      *webSocketTurns
+	client                                     *WebSocket      // Separate client-direction frame state.
+	requestTurns                               *webSocketTurns // Non-nil only for the client decoder.
+	maskOffset                                 uint8
 }
 
 // NewWebSocket wraps a parser intended for FeedEvent (normally Responses).
@@ -27,7 +30,34 @@ func NewWebSocket(p *Parser) *WebSocket {
 	}
 	return &WebSocket{parser: p, need: 2}
 }
-func (w *WebSocket) fail() { w.parser.MarkUnknown(); w.disabled = true; w.message = nil }
+func (w *WebSocket) fail() {
+	if w.requestTurns != nil {
+		w.requestTurns.loseRequests()
+	} else {
+		w.parser.MarkUnknown()
+	}
+	w.disabled, w.message = true, nil
+}
+
+// FeedClient observes masked client frames for request metadata only. The same
+// owner must serialize it with Feed and Finish. It never mutates wire bytes.
+func (w *WebSocket) FeedClient(data []byte) {
+	if w.turns == nil || w.turns.lostRequests || w.disabled || w.parser.finished {
+		return
+	}
+	if w.client == nil {
+		w.client = &WebSocket{parser: w.parser, need: 2, requestTurns: w.turns}
+	}
+	w.client.Feed(data)
+}
+
+// LoseClientRequests drops pending request attribution on a forwarding error.
+func (w *WebSocket) LoseClientRequests() {
+	if w.turns != nil {
+		w.turns.loseRequests()
+		w.client = nil
+	}
+}
 
 // Feed observes arbitrary splits, including within the frame header.
 func (w *WebSocket) Feed(data []byte) {
@@ -72,7 +102,7 @@ func (w *WebSocket) Feed(data []byte) {
 			n = int(w.remaining)
 		}
 		if !w.discard && !w.oversized {
-			w.message = append(w.message, data[:n]...)
+			w.appendPayload(data[:n])
 		}
 		data = data[n:]
 		w.remaining -= uint64(n)
@@ -107,15 +137,20 @@ func (w *WebSocket) startFrame() {
 		w.fail()
 		return
 	}
+	if w.requestTurns != nil && !w.masked {
+		w.fail()
+		return
+	}
 	if w.opcode >= 8 {
 		if !w.fin || length > 125 || (w.opcode != 8 && w.opcode != 9 && w.opcode != 10) {
 			w.fail()
 		}
 		return
 	}
-	if w.masked {
-		return
-	} // A client-direction frame is not response evidence.
+	if w.masked && w.requestTurns == nil {
+		return // A client-direction frame is not response evidence.
+	}
+	w.maskOffset = 0
 	switch w.opcode {
 	case 1:
 		if w.fragmented {
@@ -140,20 +175,43 @@ func (w *WebSocket) startFrame() {
 	if !w.oversized && length > uint64(MaxEventBytes-len(w.message)) {
 		w.oversized = true
 		w.message = nil
-		w.parser.MarkUnknown()
-		if w.turns != nil && !w.turns.gap() {
-			// No known pending turn can record this gap. A later reported turn
-			// must not replace the connection's only evidence of unknown usage.
-			w.fail()
+		if w.requestTurns == nil && !w.skipOversizedResponse() {
 			return
 		}
 	}
 	w.discard = false
 }
+func (w *WebSocket) skipOversizedResponse() bool {
+	w.parser.MarkUnknown()
+	if w.turns == nil || w.turns.gap() {
+		return true
+	}
+	// A later reported turn cannot replace the only evidence of unknown usage.
+	w.fail()
+	return false
+}
+
+func (w *WebSocket) appendPayload(data []byte) {
+	start := len(w.message)
+	w.message = append(w.message, data...)
+	if w.requestTurns != nil {
+		key := w.header[w.need-4 : w.need]
+		for i := range w.message[start:] {
+			w.message[start+i] ^= key[w.maskOffset]
+			w.maskOffset = (w.maskOffset + 1) & 3
+		}
+	}
+}
+
 func (w *WebSocket) endFrame() {
 	if !w.discard {
 		if w.fin {
-			if !w.oversized {
+			switch {
+			case w.requestTurns != nil && w.oversized:
+				w.requestTurns.noteRequest(nil)
+			case w.requestTurns != nil:
+				w.requestTurns.request(w.message)
+			case !w.oversized:
 				w.parser.feedEvent(w.message, w.turns)
 			}
 			w.oversized = false
@@ -204,7 +262,7 @@ func (w *WebSocket) Finish(complete bool) Usage {
 	} else if len(w.parser.wsStarts) != 0 {
 		complete = w.observedTurnsFinished()
 	}
-	w.message = nil
+	w.message, w.client = nil, nil
 	u := w.parser.Finish(complete)
 	if turns := w.turns; turns != nil {
 		w.turns = nil

@@ -55,7 +55,8 @@ var (
 func (m chatGPTModelInfo) ToModelInfoForTest() ModelInfo { return m.toModelInfo() }
 
 func ChatGPTModelEffortTierForTest(p *ChatGPTProvider) (model, effort, tier string) {
-	return p.model, p.effort, p.serviceTier
+	model, effort, tier = directChatGPTSelection(p.cachedDirectModelFacts, p.model)
+	return model, effort, firstNonEmpty(tier, p.serviceTier)
 }
 
 func SetOpenAIEffortForTest(p *OpenAIProvider, effort string) { p.effort = effort }

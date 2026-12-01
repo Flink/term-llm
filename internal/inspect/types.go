@@ -40,6 +40,7 @@ type ModelInfo struct {
 	Provider      string `json:"provider,omitempty"`
 	Model         string `json:"model,omitempty"`
 	Effort        string `json:"effort,omitempty"`
+	ServiceTier   string `json:"service_tier,omitempty"`
 	ReasoningMode string `json:"reasoning_mode,omitempty"`
 	Agent         string `json:"agent,omitempty"`
 }

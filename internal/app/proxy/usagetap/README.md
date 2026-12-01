@@ -1,7 +1,8 @@
 # Response usage parser
 
-`usagetap` observes response bytes only. It has no networking, credentials,
-pricing, persistence or request-body access, and does not modify forwarded bytes.
+`usagetap` observes response usage and can correlate a Responses WebSocket
+turn with its client request tier. It has no networking, credentials, pricing
+or persistence, and does not modify forwarded bytes.
 
 ```go
 p := usagetap.ForResponse("/v1/responses", "text/event-stream")
@@ -22,8 +23,9 @@ unsupported encoding/compression or lost observability remains unknown.
 
 Absent counts are `UnknownTokens` (`-1`), not zero. `Source` distinguishes reported,
 partial, unknown and not-applicable evidence; reported does not guarantee every
-count exists. OpenAI/Gemini input includes cached tokens; Anthropic input excludes
-its separate cache reads/writes. OpenAI reasoning and Anthropic thinking are
+count exists. OpenAI/Gemini input includes cached tokens; Responses also reports
+some cache writes within the input total. Anthropic input excludes its separate
+cache reads/writes. OpenAI reasoning and Anthropic thinking are
 included in output; Gemini thoughts are separate. Normalize downstream without
 double-counting. An absent or invalid Anthropic thinking breakdown does not
 invalidate billable output. A prior breakdown is not reused if output changes
@@ -49,6 +51,15 @@ incomplete. An oversized text message leaves aggregate usage unknown and pending
 incomplete, without stopping forwarding. Only a fresh `response.created` can establish a
 subsequent measurable turn; a terminal or progress event alone cannot. Without a pending turn
 to record the gap, turn observation stops. Invalid framing still disables observation.
+
+`FeedClient` accepts masked client frames and shares the same serialized owner
+as `Feed` and `Finish`. It captures only the allowlisted `response.create`
+service tier and local request time. A single pending create is matched to a
+fresh `response.created` ID. Overlapping unacknowledged creates or an observation
+gap in the framing drop request attribution without changing previously matched
+turns or otherwise valid response usage. An oversized or over-depth client
+message loses metadata for the next creation but does not disable matching once
+that creation has been acknowledged.
 
 ## Venice provider-reported charges
 

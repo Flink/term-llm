@@ -155,7 +155,7 @@ providers:
   chatgpt:
     model: gpt-6.1-sol-medium
     fast_model: gpt-6-luna
-    # Request fast/priority service tier for supported ChatGPT models/accounts.
+    # Request fast (priority) or ultrafast for supported ChatGPT models/accounts.
     # Omit this field to send no service_tier.
     service_tier: fast
     # Enabled by default for ChatGPT text requests; set false to force HTTP/SSE.
@@ -164,7 +164,7 @@ providers:
 
 The ChatGPT default pins Sol to medium effort. Its live model catalog supplies current limits and supported efforts; the static fallback for GPT-6.1 Sol is 500K effective input and 128K output, while GPT-6 Luna uses 272K input and 128K output. These subscription limits are separate from the public API limits. Sol, Terra, and Luna support `low`, `medium`, `high`, `xhigh`, and `max`, with Luna keeping its upstream medium default.
 
-Codex's product-level **Ultra** option combines `max` effort with subagents; it is not an inference API effort and term-llm does not show it in the effort selector. The ChatGPT OAuth backend also does not receive the public API's Pro, hosted multi-agent, programmatic-tool-calling, or prompt-cache control fields. `service_tier: fast` is a user-facing alias for the upstream `priority` tier; omit it to send no tier.
+Codex's product-level **Ultra** option combines `max` effort with subagents; it is not an inference API effort and term-llm does not show it in the effort selector. It is also unrelated to the **Ultrafast** service tier. The ChatGPT OAuth backend does not receive the public API's Pro, hosted multi-agent, programmatic-tool-calling, or prompt-cache control fields. `service_tier: fast` is an alias for `priority`; set `service_tier: ultrafast` to request Ultrafast. ChatGPT uses the account's model catalog to step down to Fast or Standard if a model doesn't advertise Ultrafast.
 
 ### Grok subscription OAuth
 

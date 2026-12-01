@@ -48,6 +48,19 @@ At least one of `css`, `js` or `icons` is required. Entries, module imports, fon
 
 Example theme and clock directories are available in the repository under `examples/extensions/`.
 
+## Speed badge colors
+
+Fast and Ultrafast are black in the light theme and use light text on a near-black background in the dark theme. To give the tiers different colors, set these variables in your extension stylesheet:
+
+```css
+:root {
+  --speed-fast-color: var(--accent-blue);
+  --speed-ultrafast-color: var(--accent-amber);
+}
+```
+
+The variables set the text color in the header badges and the selected speed option, as well as the knob color on the Fast-only switch. You can also set `--speed-fast-bg` and `--speed-ultrafast-bg` to change the badge and selected backgrounds. Unset variables keep the default colors.
+
 ## Icons
 
 The web UI draws its line icons from an SVG sprite. An extension can replace any of them with `icons:`, an SVG file holding one `<symbol>` per icon it replaces, with the icon's name as its `id`:

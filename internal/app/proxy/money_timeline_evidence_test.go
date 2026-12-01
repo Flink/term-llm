@@ -25,7 +25,7 @@ func TestTimelineProtocolTokenPartsCountCacheAndReasoningOnce(t *testing.T) {
 		input, read, write, output, reasoning, want int64
 		parts                                       moneytimeline.TokenParts
 	}{
-		{"responses", usagetap.Responses, 100, 30, 40, 20, 7, 120, moneytimeline.TokenParts{Input: 70, Output: 20, CacheRead: 30}},
+		{"responses", usagetap.Responses, 100, 30, 40, 20, 7, 120, moneytimeline.TokenParts{Input: 30, Output: 20, CacheRead: 30, CacheWrite: 40}},
 		{"chat", usagetap.ChatCompletions, 100, 30, 40, 20, 7, 120, moneytimeline.TokenParts{Input: 70, Output: 20, CacheRead: 30}},
 		{"messages", usagetap.Messages, 100, 30, 40, 20, 7, 190, moneytimeline.TokenParts{Input: 100, Output: 20, CacheRead: 30, CacheWrite: 40}},
 		{"bedrock", usagetap.Bedrock, 100, 30, 40, 20, 7, 190, moneytimeline.TokenParts{Input: 100, Output: 20, CacheRead: 30, CacheWrite: 40}},

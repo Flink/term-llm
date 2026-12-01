@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   applyRuntimeToRequest,
   splitModelEffort,
-  supportsFastMode,
+  modelSpeedTiers,
+  resolveRuntimeModel,
+  type ModelOption,
   supportsReasoningMode,
 } from './runtime';
 
@@ -16,6 +18,11 @@ it.each([
   expect(splitModelEffort(input, explicit)).toEqual({ model, effort });
 });
 
+const catalog =
+  (...models: ModelOption[]) =>
+  (id: string) =>
+    models.find((model) => model.id === id);
+
 describe('runtime request selection', () => {
   it('omits reasoning.mode unless the selected model advertises support', () => {
     const body: Record<string, unknown> = {};
@@ -28,14 +35,14 @@ describe('runtime request selection', () => {
         model: 'gpt-5.6-sol',
         effort: 'high',
         reasoningMode: 'standard',
-        fast: false,
+        speedTier: '',
       },
-      {
+      catalog({
         id: 'gpt-5.6-sol',
         name: 'gpt-5.6-sol',
         provider: 'chatgpt',
         efforts: ['low', 'medium', 'high'],
-      },
+      }),
     );
 
     expect(body).not.toHaveProperty('reasoning');
@@ -59,9 +66,9 @@ describe('runtime request selection', () => {
         model: 'gpt-5.6-sol',
         effort: 'high',
         reasoningMode: 'standard',
-        fast: false,
+        speedTier: '',
       },
-      model,
+      catalog(model),
     );
 
     expect(body.reasoning).toEqual({ mode: 'standard' });
@@ -74,7 +81,7 @@ describe('runtime request selection', () => {
     };
     const body: Record<string, unknown> = {};
 
-    expect(supportsFastMode(model)).toBe(true);
+    expect(modelSpeedTiers(model).map(({ id }) => id)).toEqual(['priority']);
     applyRuntimeToRequest(
       body,
       {},
@@ -83,9 +90,9 @@ describe('runtime request selection', () => {
         model: model.id,
         effort: 'medium',
         reasoningMode: 'standard',
-        fast: true,
+        speedTier: 'priority',
       },
-      model,
+      catalog(model),
     );
 
     expect(body.service_tier).toBe('priority');
@@ -107,38 +114,135 @@ describe('runtime request selection', () => {
         model: model.id,
         effort: 'medium',
         reasoningMode: 'standard',
-        fast: false,
+        speedTier: '',
       },
-      model,
+      catalog(model),
     );
 
     expect(body.service_tier).toBe('');
   });
 
-  it('inherits provider-enforced fast mode without sending an override', () => {
-    const model = {
-      id: 'gpt-5.6-sol',
-      name: 'gpt-5.6-sol',
-      service_tiers: [{ id: 'priority' }],
-    };
+  it.each([
+    [['fast', 'ultrafast'], 'ultrafast', 'ultrafast'],
+    [['fast'], 'ultrafast', 'priority'],
+    [[], 'ultrafast', ''],
+    [['ultrafast'], 'priority', ''],
+  ])('resolves the wire speed for tiers %j and preference %s', (tiers, speedTier, expected) => {
     const body: Record<string, unknown> = {};
-
     applyRuntimeToRequest(
       body,
       {},
       {
         provider: 'chatgpt',
-        model: model.id,
-        effort: 'medium',
+        model: 'model',
+        effort: '',
         reasoningMode: 'standard',
-        fast: false,
+        speedTier,
       },
-      model,
-      { id: 'chatgpt', name: 'chatgpt', service_tier: 'fast' },
+      catalog({ id: 'model', name: 'Model', additional_speed_tiers: tiers }),
     );
-
-    expect(body).not.toHaveProperty('service_tier');
+    expect(body.service_tier).toBe(expected);
   });
+
+  it('keeps current tier names and descriptions and orders known tiers before other tiers', () => {
+    expect(
+      modelSpeedTiers({
+        id: 'chatgpt',
+        name: 'ChatGPT',
+        service_tiers: [
+          { id: 'extra' },
+          { id: ' ULTRAFAST ', description: 'Low latency' },
+          { id: 'priority', name: 'Fast Lane' },
+        ],
+        additional_speed_tiers: ['fast', 'other'],
+      }),
+    ).toEqual([
+      { id: 'priority', name: 'Fast Lane', description: '' },
+      { id: 'ultrafast', name: 'Ultrafast', description: 'Low latency' },
+      { id: 'extra', name: 'extra', description: '' },
+      { id: 'other', name: 'other', description: '' },
+    ]);
+  });
+
+  it.each(['fast', 'UltraFast', 'flex', 'scale', 'default'])(
+    'inherits the provider-enforced %s tier without sending an override',
+    (service_tier) => {
+      const model = {
+        id: 'gpt-5.6-sol',
+        name: 'gpt-5.6-sol',
+        service_tiers: [{ id: 'priority' }],
+      };
+      const body: Record<string, unknown> = {};
+
+      applyRuntimeToRequest(
+        body,
+        {},
+        {
+          provider: 'chatgpt',
+          model: model.id,
+          effort: 'medium',
+          reasoningMode: 'standard',
+          speedTier: '',
+        },
+        catalog(model),
+        { id: 'chatgpt', name: 'chatgpt', service_tier },
+      );
+
+      expect(body).not.toHaveProperty('service_tier');
+    },
+  );
+
+  it('uses literal catalog rows for both the wire model and its speed capabilities', () => {
+    const lookup = catalog(
+      { id: 'custom', name: 'Base', efforts: ['high'], additional_speed_tiers: ['fast'] },
+      { id: 'custom-high', name: 'Literal', additional_speed_tiers: ['ultrafast'] },
+    );
+    const selected = {
+      provider: 'chatgpt',
+      model: 'custom-high',
+      effort: '',
+      reasoningMode: '',
+      speedTier: 'ultrafast',
+    };
+    const body = {};
+    expect(resolveRuntimeModel(selected.model, '', lookup, true).info?.name).toBe('Literal');
+    applyRuntimeToRequest(body, { provider: 'chatgpt', model: 'custom' }, selected, lookup);
+    expect(body).toMatchObject({
+      model: 'custom-high',
+      service_tier: 'ultrafast',
+      model_swap: expect.anything(),
+    });
+    expect(body).not.toHaveProperty('reasoning_effort');
+  });
+
+  it.each([
+    ['fast', 'priority'],
+    ['ultrafast', 'ultrafast'],
+  ])(
+    'looks up the active or configured -%s suffix and respects an explicit Standard selection',
+    (suffix, tier) => {
+      const lookup = catalog({
+        id: 'sol',
+        name: 'Sol',
+        additional_speed_tiers: ['fast', 'ultrafast'],
+      });
+      const suffixed = `sol-${suffix}`;
+      const provider = { id: 'chatgpt', name: 'ChatGPT', default_model: suffixed };
+      const selected = { provider: '', model: '', effort: '', reasoningMode: '' };
+      const body = {};
+      applyRuntimeToRequest(body, {}, selected, lookup, provider);
+      expect(body).toHaveProperty('service_tier', tier);
+      applyRuntimeToRequest(
+        body,
+        { provider: 'chatgpt', model: suffixed },
+        { ...selected, speedTier: '' },
+        lookup,
+        provider,
+      );
+      expect(body).toHaveProperty('service_tier', '');
+      expect(body).not.toHaveProperty('model');
+    },
+  );
 
   it('drops unsupported reasoning_effort when model metadata advertises its supported efforts', () => {
     const model = {
@@ -157,9 +261,9 @@ describe('runtime request selection', () => {
         model: model.id,
         effort: 'xhigh',
         reasoningMode: 'standard',
-        fast: false,
+        speedTier: '',
       },
-      model,
+      catalog(model),
     );
 
     expect(body.model).toBe('claude-opus-5-5');
@@ -183,9 +287,9 @@ describe('runtime request selection', () => {
         model: model.id,
         effort: 'xhigh',
         reasoningMode: 'standard',
-        fast: false,
+        speedTier: '',
       },
-      model,
+      catalog(model),
     );
 
     expect(body.model).toBe('gemini-4-neon');

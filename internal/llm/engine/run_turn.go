@@ -648,6 +648,7 @@ func (e *Engine) runProviderTurn(state *engineRunTurnContext, attempt int) (retu
 		return err
 	}
 
+	observeMainModelSelection(ctx, &run.req, stream, compaction)
 	// Search is only performed once (either pre-emptively or in first turn)
 	run.req.Search = false
 

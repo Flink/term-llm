@@ -13,6 +13,7 @@ import (
 	"github.com/term-llm/term-llm/internal/modelpolicy"
 	planpkg "github.com/term-llm/term-llm/internal/plan"
 	"github.com/term-llm/term-llm/internal/runtimeoutput"
+	"github.com/term-llm/term-llm/internal/session/modelevidence"
 )
 
 func (s *SQLiteStore) Create(ctx context.Context, sess *Session) error {
@@ -229,12 +230,7 @@ func (s *SQLiteStore) update(ctx context.Context, sess *Session, withEstimate bo
 	if s.hasShare {
 		shareClause = ", share = ?"
 	}
-	contextClause := "last_context_window = CASE WHEN provider IS NOT ? OR COALESCE(provider_key, '') <> ? OR model IS NOT ? THEN 0 ELSE last_context_window END"
-	contextArgs := []any{sess.Provider, sess.ProviderKey, sess.Model}
-	if withEstimate {
-		contextClause = "last_total_tokens = ?, last_message_count = ?, last_context_window = ?"
-		contextArgs = []any{max(0, sess.LastTotalTokens), max(0, sess.LastMessageCount), max(0, sess.LastContextWindow)}
-	}
+	contextClause, contextArgs := modelevidence.MetadataAssignments(sess.Provider, sess.ProviderKey, sess.Model, sess.LastTotalTokens, sess.LastMessageCount, sess.LastContextWindow, withEstimate, s.hasLastModelSelection)
 	query := `
 		UPDATE sessions SET name = ?, summary = ?, generated_short_title = ?, generated_long_title = ?, title_source = ?, title_generated_at = ?, title_basis_msg_seq = ?` +
 		titleSkippedAtClause + `,

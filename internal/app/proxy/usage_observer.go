@@ -141,4 +141,32 @@ type usageObserverDuplex struct {
 	writer io.Writer
 }
 
-func (b *usageObserverDuplex) Write(p []byte) (int, error) { return b.writer.Write(p) }
+func (b *usageObserverDuplex) Write(p []byte) (int, error) {
+	// Feed before forwarding, so a fast provider cannot reply before the
+	// request's metadata is visible to the concurrent reader. No I/O under mu.
+	b.observeClientWrite(p, false)
+	n, err := b.writer.Write(p)
+	if err != nil || n != len(p) {
+		b.observeClientWrite(nil, true)
+	}
+	return n, err
+}
+
+func (b *usageObserverDuplex) observeClientWrite(p []byte, failed bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	tap, ok := b.tap.(*usagetap.WebSocket)
+	if !ok || b.closed || b.disabled {
+		return
+	}
+	defer func() {
+		if recover() != nil {
+			tap.LoseClientRequests()
+		}
+	}()
+	if failed {
+		tap.LoseClientRequests()
+	} else {
+		tap.FeedClient(p)
+	}
+}

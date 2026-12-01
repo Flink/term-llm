@@ -476,45 +476,46 @@ func printModelList(providerName string, providerType config.ProviderType, model
 	providerHasPricing := providerType == config.ProviderTypeOpenRouter || providerType == config.ProviderTypeZen || providerType == config.ProviderTypeNearAI || providerType == config.ProviderTypeSambaNova || providerType == providerspec.TypeObscurify
 
 	for _, m := range models {
-		if m.DisplayName != "" {
-			fmt.Printf("  %s (%s)", m.ID, m.DisplayName)
-		} else {
-			fmt.Printf("  %s", m.ID)
-		}
-
-		// Show input limit if known
-		if providerType == config.ProviderTypeChatGPT {
-			fmt.Print(" " + chatGPTContextSummary(m))
-		} else if ctxStr := llm.FormatTokenCount(m.InputLimit); ctxStr != "" {
-			fmt.Printf(" [%s input]", ctxStr)
-		}
-		if len(m.ReasoningEfforts) > 0 {
-			fmt.Printf(" (effort: %s)", strings.Join(m.ReasoningEfforts, ", "))
-		}
-
-		// Show pricing info only if provider returns it
-		if providerHasPricing {
-			if m.InputPrice < 0 || m.OutputPrice < 0 {
-				fmt.Printf(" [pricing unknown]")
-			} else if m.InputPrice == 0 && m.OutputPrice == 0 {
-				fmt.Printf(" [FREE]")
-			} else {
-				fmt.Printf(" [$%.2f/$%.2f per 1M tokens]", m.InputPrice, m.OutputPrice)
-			}
-		}
-		fmt.Println()
-		if providerType == config.ProviderTypeChatGPT {
-			if detail := chatGPTContextReserveSummary(m); detail != "" {
-				fmt.Printf("    %s\n", detail)
-			}
-		}
+		printModelRow(providerType, m, providerHasPricing)
 	}
-
 	fmt.Printf("\nTo use a model, add to your config:\n")
 	fmt.Printf("  providers:\n    %s:\n", providerName)
-	fmt.Printf("    model: <model-name>\n")
-
+	fmt.Printf("      model: <model-name>\n")
+	if providerType == config.ProviderTypeChatGPT {
+		printChatGPTSpeedExamples(providerName, models)
+	}
 	return nil
+}
+
+func printModelRow(providerType config.ProviderType, m core.ModelInfo, providerHasPricing bool) {
+	if m.DisplayName != "" {
+		fmt.Printf("  %s (%s)", m.ID, m.DisplayName)
+	} else {
+		fmt.Printf("  %s", m.ID)
+	}
+	if providerType == config.ProviderTypeChatGPT {
+		fmt.Print(" " + chatGPTContextSummary(m))
+	} else if ctxStr := llm.FormatTokenCount(m.InputLimit); ctxStr != "" {
+		fmt.Printf(" [%s input]", ctxStr)
+	}
+	if len(m.ReasoningEfforts) > 0 {
+		fmt.Printf(" (effort: %s)", strings.Join(m.ReasoningEfforts, ", "))
+	}
+	if providerType == config.ProviderTypeChatGPT {
+		printChatGPTSpeed(m)
+		return
+	}
+	if providerHasPricing {
+		switch {
+		case m.InputPrice < 0 || m.OutputPrice < 0:
+			fmt.Print(" [pricing unknown]")
+		case m.InputPrice == 0 && m.OutputPrice == 0:
+			fmt.Print(" [FREE]")
+		default:
+			fmt.Printf(" [$%.2f/$%.2f per 1M tokens]", m.InputPrice, m.OutputPrice)
+		}
+	}
+	fmt.Println()
 }
 
 // printStaticModels prints a static list of models for providers without a ListModels API

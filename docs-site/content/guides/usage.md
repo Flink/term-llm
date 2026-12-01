@@ -179,7 +179,8 @@ Set `TERM_LLM_AT_MENTIONS=0` to disable `@` autocomplete and submit-time textual
 | `/clear` | Clear conversation |
 | `/model` | Show current model |
 | `/search` | Toggle web search |
-| `/fast` | Toggle fast/priority service tier for supported OpenAI/ChatGPT models |
+| `/fast` | Toggle the Fast (`priority`) service tier for supported OpenAI/ChatGPT models |
+| `/ultrafast` | Toggle the Ultrafast service tier when the current ChatGPT model advertises it |
 | `/mcp` | Manage MCP servers |
 | `/goal` | Set, edit, pause, resume, clear, or show the persistent session goal |
 | `/side <question>` | Ask a private, tool-less one-turn question without interrupting or changing the main conversation |

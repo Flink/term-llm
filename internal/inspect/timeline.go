@@ -1,7 +1,10 @@
 package inspect
 
 import (
+	"context"
 	"fmt"
+	"strings"
+	"time"
 
 	"github.com/term-llm/term-llm/internal/llm"
 	"github.com/term-llm/term-llm/internal/llm/core"
@@ -10,7 +13,12 @@ import (
 )
 
 func normalizeModelInfo(info ModelInfo) ModelInfo {
-	base, effort := llm.BaseModelAndEffortForProvider(info.Provider, info.Model)
+	info.Provider = inspectProvider(info.Provider)
+	base, effort, tier := llm.SplitStoredSpeedModel(info.Provider, info.Model)
+	if tier == "" {
+		base, effort = llm.BaseModelAndEffortForProvider(info.Provider, base)
+	}
+	info.ServiceTier = speedTier(tier)
 	info.Model = base
 	if info.Effort == "" {
 		info.Effort = effort
@@ -18,11 +26,45 @@ func normalizeModelInfo(info ModelInfo) ModelInfo {
 	return info
 }
 
+func inspectProvider(provider string) string {
+	// Old rows sometimes have only the UI label, which embeds the raw model.
+	if strings.HasPrefix(provider, "ChatGPT (") && strings.HasSuffix(provider, ")") {
+		return "chatgpt"
+	}
+	return provider
+}
+
+func speedTier(tier string) string {
+	switch tier = core.NormalizeServiceTier(tier); tier {
+	case core.ServiceTierFast, core.ServiceTierUltrafast:
+		return tier
+	default:
+		return ""
+	}
+}
+
+// SessionModel reports the last observed main-model request. In legacy rows,
+// use only the model selection and effort evidence already in the metadata.
+func SessionModel(meta *session.Session) ModelInfo {
+	if meta == nil {
+		return ModelInfo{}
+	}
+	provider := meta.ProviderKey
+	if provider == "" {
+		provider = inspectProvider(meta.Provider)
+	}
+	if selection := meta.LastModelSelection; selection != nil {
+		return ModelInfo{Provider: provider, Model: selection.Model, Effort: selection.Effort, ServiceTier: speedTier(selection.ServiceTier), ReasoningMode: meta.ReasoningMode, Agent: meta.Agent}
+	}
+	return modelInfo(provider, meta.Model, meta.ReasoningEffort, meta.ReasoningMode, meta.Agent)
+}
+
 func modelInfo(provider, model, effort, mode, agent string) ModelInfo {
 	return normalizeModelInfo(ModelInfo{Provider: provider, Model: model, Effort: effort, ReasoningMode: mode, Agent: agent})
 }
 
-func modelChange(marker core.ModelSwapMarker) *ModelChange {
+// ModelChangeForMarker projects both endpoints without borrowing current settings.
+func ModelChangeForMarker(marker core.ModelSwapMarker) *ModelChange {
 	return &ModelChange{
 		From:     modelInfo(marker.FromProvider, marker.FromModel, marker.FromEffort, "", marker.FromAgent),
 		To:       modelInfo(marker.ToProvider, marker.ToModel, marker.ToEffort, "", marker.ToAgent),
@@ -42,7 +84,7 @@ func messageParts(msg session.Message) []core.Part {
 func (d *Document) setInitialModel(messages []session.Message) {
 	for _, msg := range messages {
 		if marker, ok := core.ParseModelSwapMarker(core.Message{Role: msg.Role, Parts: messageParts(msg)}); ok {
-			d.Header.InitialModel = modelChange(marker).From
+			d.Header.InitialModel = ModelChangeForMarker(marker).From
 			return
 		}
 	}
@@ -51,7 +93,7 @@ func (d *Document) setInitialModel(messages []session.Message) {
 func projectTimelineText(msg session.Message, prefix string, index int, text string, block Block, body string) (Block, string) {
 	if marker, ok := core.ParseModelSwapMarker(core.Message{Role: msg.Role, Parts: []core.Part{{Type: core.PartText, Text: text}}}); ok {
 		block = blockForMessage(msg, prefix, index, "model_change")
-		block.ModelChange = modelChange(marker)
+		block.ModelChange = ModelChangeForMarker(marker)
 		block.Title = core.FormatModelSwapMarker(marker)
 		return block, block.Title
 	}
@@ -89,4 +131,22 @@ func (d *Document) markHandoverAcknowledgement(previous, current session.Message
 			block.Title = "Synthetic acknowledgement"
 		}
 	}
+}
+
+// LoadSessionModel refreshes the model evidence that streamed turns may have
+// recorded independently of the host's in-memory session metadata.
+func LoadSessionModel(store session.Store, active *session.Session, fallback session.Session, selectedTier string) ModelInfo {
+	if store == nil || active == nil {
+		info := SessionModel(&fallback)
+		if tier := speedTier(selectedTier); tier != "" {
+			info.ServiceTier = tier
+		}
+		return info
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if stored, err := store.Get(ctx, active.ID); err == nil && stored != nil {
+		return SessionModel(stored)
+	}
+	return SessionModel(active)
 }

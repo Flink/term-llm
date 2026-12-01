@@ -2101,6 +2101,25 @@ form > button + button {
   white-space: nowrap;
 }
 
+.request-speed-badge {
+  --speed-accent: var(--speed-fast);
+
+  flex: none;
+  padding: 0.06rem 0.34rem;
+  border: 1px solid color-mix(in oklab, var(--speed-accent) 26%, var(--surface));
+  border-radius: var(--radius-full);
+  background: color-mix(in oklab, var(--speed-accent) 8%, var(--surface));
+  color: var(--speed-accent);
+  font-size: 0.65rem;
+  font-weight: 650;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.request-speed-badge[data-speed='ultrafast'] {
+  --speed-accent: var(--speed-ultrafast);
+}
+
 .request-repeat {
   flex: none;
   padding: 0.1rem 0.4rem;
@@ -2752,6 +2771,10 @@ header .actions button {
   --accent: #20242c;
   --accent-contrast: #fff;
   --warn: #a86815;
+
+  /* Follow the proxy's active palette, even when the OS prefers dark. */
+  --speed-fast: light-dark(#b45309, #e5a210);
+  --speed-ultrafast: light-dark(#65558e, #c4b5fd);
 
   /* Same state tokens as the web UI: tinted fill plus an outline that follows
      the corner, never a side bar on a rounded box. */

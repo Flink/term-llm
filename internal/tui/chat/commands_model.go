@@ -549,7 +549,6 @@ func (m *Model) switchEffortStateOnly(resolved effortSwitchResolution, deferMark
 	m.modelName = resolved.targetModel
 	m.invalidateModelMentionCatalog()
 	_ = m.admitModelSelection(resolved.provider, resolved.targetModel, true)
-	m.refreshEffectiveFastMode()
 
 	if m.sess != nil {
 		m.updateSessionModel(m.sess.Provider, m.providerKey, resolved.targetModel)
@@ -862,52 +861,6 @@ func (m *Model) cmdSearch() (tea.Model, tea.Cmd) {
 		status = "enabled"
 	}
 	return m.showFooterMuted(fmt.Sprintf("Web search %s.", status))
-}
-
-func (m *Model) cmdFast() (tea.Model, tea.Cmd) {
-	m.setTextareaValue("")
-	return m.toggleFast()
-}
-
-// toggleFast also resolves deferred metadata loads without clearing a new draft.
-func (m *Model) toggleFast() (tea.Model, tea.Cmd) {
-	if !m.supportsServiceTierToggle() {
-		return m.showFooterError(fmt.Sprintf("Fast mode is not supported for %s:%s.", m.providerKey, m.modelName))
-	}
-
-	// If fast is currently effective (from provider config or a prior /fast), /fast
-	// explicitly clears the provider default for this chat.
-	m.refreshEffectiveFastMode()
-	if m.fastMode {
-		m.setFastOverride(serviceTierClear)
-		return m.showFooterMuted(m.fastToggleMessage(false))
-	}
-
-	// OpenAI and cursor-bin support fast mode at the request layer without live
-	// catalog metadata. OpenAI sends Responses service_tier; cursor-bin appends
-	// the Cursor model -fast suffix. Let users opt in and let the provider reject
-	// unsupported models, just as provider-level config does.
-	switch m.providerType() {
-	case config.ProviderTypeOpenAI, config.ProviderTypeCursorBin:
-		m.setFastOverride(serviceTierFast)
-		return m.showFooterSuccess(m.fastToggleMessage(true))
-	}
-
-	if !m.fastMetadataLoaded {
-		m.pendingFastToggle = true
-		if m.fastMetadataLoading {
-			return m.showFooterMuted("Loading model metadata…")
-		}
-		if cmd := m.loadModelMetadataCmd(); cmd != nil {
-			return m.showFooterMutedWithCmd("Loading model metadata…", cmd)
-		}
-		return m.showFooterError("Could not load model metadata; fast support unknown.")
-	}
-	if !m.currentModelSupportsFast() {
-		return m.showFooterError(fmt.Sprintf("Fast mode is not supported for %s:%s.", m.providerKey, m.modelName))
-	}
-	m.setFastOverride(serviceTierFast)
-	return m.showFooterSuccess(m.fastToggleMessage(true))
 }
 
 func (m *Model) updateSessionModel(provider, key, model string) {

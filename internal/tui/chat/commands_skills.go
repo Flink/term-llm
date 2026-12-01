@@ -40,8 +40,7 @@ func (m *Model) newInspectorConfig() *inspector.Config {
 	toolSpecs = tools.FilterToolSpecsForApprovalMode(toolSpecs, m.approvalMgr)
 
 	cfg := &inspector.Config{
-		ProviderName:            m.providerName,
-		ModelName:               m.modelName,
+		ModelInfo:               m.inspectedModel(),
 		ToolSpecs:               toolSpecs,
 		ReasoningConfig:         m.effectiveReasoningConfig(),
 		HasCompactionBoundary:   m.compactionIdx > 0 || session.HasCompactionBoundary(m.sess),
@@ -301,20 +300,16 @@ func (m *Model) switchModelWithOptions(providerModel string, opts switchModelOpt
 	if !strings.EqualFold(oldProvider, providerName) {
 		m.modelMetadata = nil
 		m.fastMetadataLoaded = false
+		m.fastMetadataLoading = false
 		m.fastMetadataStale = false
 	}
 
-	// Recompute fast/service-tier state for the new provider. /fast overrides are
-	// per-provider-session state, so switching models/providers returns to config.
+	// Speed overrides belong to the selected model/provider.
 	var fastMetadataCmd tea.Cmd
-	m.fastOverride = serviceTierInherit
-	m.fastProviderDefault = m.configuredFastDefault()
-	m.pendingFastToggle = false
-	m.refreshEffectiveFastMode()
+	m.speedOverride = serviceTierOverride{}
+	m.pendingSpeedToggle = ""
 	if m.canLoadModelMetadata() && (!m.fastMetadataLoaded || m.fastMetadataStale) {
 		fastMetadataCmd = m.loadModelMetadataCmd()
-	} else if !m.supportsServiceTierToggle() {
-		m.fastMode = false
 	}
 
 	// Keep session metadata aligned so future resume restores correct runtime.

@@ -9,7 +9,8 @@ export const STORAGE_BASE_KEYS = {
   selectedModel: 'term_llm_selected_model',
   selectedProvider: 'term_llm_selected_provider',
   selectedEffort: 'term_llm_selected_effort',
-  selectedFast: 'term_llm_selected_fast',
+  selectedSpeedTier: 'term_llm_selected_speed_tier',
+  legacySelectedFast: 'term_llm_selected_fast',
   selectedReasoningMode: 'term_llm_selected_reasoning_mode',
   selectedAgent: 'term_llm_selected_agent',
   /** '1' marks an explicit Chat (no agent) choice; absent means automatic. */

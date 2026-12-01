@@ -47,6 +47,26 @@ function rows(): ProxyRequest[] {
       },
     },
     { name: 'warning', value: { outcome: 'incomplete' } },
+    {
+      name: 'fast',
+      value: {
+        speed_tier: 'priority',
+        speed_tier_source: 'reported',
+        usage: { protocol: 'responses', usage: { model: 'case-fast', tier: 'priority' } },
+      },
+    },
+    {
+      name: 'ultrafast',
+      value: {
+        speed_tier: 'ultrafast',
+        speed_tier_source: 'requested',
+        request_meta: { state: 'observed', service_tier: 'ultrafast' },
+        usage: {
+          protocol: 'responses',
+          usage: { model: 'case-ultrafast-with-a-very-long-versioned-model-name', tier: 'default' },
+        },
+      },
+    },
     { name: 'unknown', value: { status: 0, outcome: 'unknown' } },
     {
       name: 'complete-turn',
@@ -248,6 +268,28 @@ for (const width of [1440, 1024, 833, 832, 641, 640, 390, 320]) {
       expect(violations).toEqual([]);
     }
     const normal = caseRow('normal');
+    const fast = caseRow('fast').locator('.request-open');
+    const ultrafast = ledger
+      .filter({ has: page.locator('.request-model-label', { hasText: /^case-ultrafast-/ }) })
+      .locator('.request-open');
+    await expect(normal.locator('.request-speed-badge')).toHaveCount(0);
+    for (const [open, label, title] of [
+      [fast, 'fast', 'Fast service tier (reported by provider)'],
+      [ultrafast, 'ultrafast', 'Ultrafast service tier (requested)'],
+    ] as const) {
+      const badge = open.locator('.request-model-label + .request-speed-badge');
+      await expect(badge).toHaveText(label);
+      await expect(badge).toBeVisible();
+      await expect(badge).toHaveAttribute('title', title);
+      await expect(open).toHaveAccessibleDescription(
+        new RegExp(`^case-.* ${title.replace(/[()]/g, '\\$&')}$`),
+      );
+      const bracket = await open.boundingBox();
+      const pill = await badge.boundingBox();
+      expect(pill!.x + pill!.width).toBeLessThanOrEqual(bracket!.x + bracket!.width + 0.5);
+      const model = await open.locator('.request-model-label').boundingBox();
+      expect(pill!.y).toBeLessThan(model!.y + model!.height);
+    }
     if (width > 640 && width <= 832) {
       const client = normal.locator(':scope > .request-client');
       const parts = await client.locator('span').evaluateAll((nodes) =>

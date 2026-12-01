@@ -141,7 +141,7 @@ func TestActiveTimeMigrationV77RecoversPreReleaseV76Run(t *testing.T) {
 	if err := initSchema(s.db); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.db.QueryRow(`SELECT version FROM schema_version`).Scan(&version); err != nil || version != 77 {
+	if err := s.db.QueryRow(`SELECT version FROM schema_version`).Scan(&version); err != nil || version != schemaVersion {
 		t.Fatalf("upgraded marker = %d: %v", version, err)
 	}
 	for _, want := range []int{1, 0} {

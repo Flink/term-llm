@@ -9,12 +9,14 @@ import {
   sameInspectModel,
   INSPECT_CATEGORIES,
   inspectBodyKey,
+  inspectSpeedLabel,
   inspectTailStarts,
   inspectTurnStarts,
   inspectWindow,
   type InspectBlock,
   type InspectBody,
   type InspectCategory,
+  type ModelInfo,
   type SessionInspect,
 } from '../domain/inspect';
 import { errorMessage } from '../domain/text';
@@ -128,14 +130,35 @@ function useInspectBodies(data: SessionInspect | undefined, expanded: ReadonlySe
   };
 }
 
+function InspectModelLabel({ info }: { info: ModelInfo }) {
+  const { service_tier, ...model } = info;
+  const speed = inspectSpeedLabel(service_tier);
+  return (
+    <>
+      {formatInspectModel(model)}
+      {speed && (
+        <span class="runtime-speed-badge inspect-speed-badge" data-speed={service_tier}>
+          {speed}
+        </span>
+      )}
+    </>
+  );
+}
+
 function InspectModelPanel({ data }: { data: SessionInspect }) {
   const initial = data.header.initial_model ?? {};
-  const current = data.header.current_model ?? {};
+  const current = data.header.current_model ?? initial;
   return (
     <section class="inspect-model-panel" aria-label="Model">
       <h3>Model</h3>
-      <p>Started with: {formatInspectModel(initial)}</p>
-      {!sameInspectModel(initial, current) && <p>Now: {formatInspectModel(current)}</p>}
+      <p>
+        Started with: <InspectModelLabel info={initial} />
+      </p>
+      {!sameInspectModel(initial, current) && (
+        <p>
+          Now: <InspectModelLabel info={current} />
+        </p>
+      )}
     </section>
   );
 }
@@ -147,15 +170,24 @@ function InspectModelChange({ block }: { block: InspectBlock }) {
     <div
       class={`inspect-model-change ${failed ? 'inspect-model-warning' : ''}`}
       role="separator"
-      aria-label={block.title || 'Model change'}
+      aria-label={
+        change && (change.from.service_tier || change.to.service_tier)
+          ? `Model change: ${formatInspectModel(change.from)} → ${formatInspectModel(change.to)}`
+          : block.title || 'Model change'
+      }
     >
       <strong>Model changed{change?.strategy ? ` (${change.strategy})` : ''}: </strong>
       {change ? (
         <span>
-          {formatInspectModel(change.from)} → {formatInspectModel(change.to)}
-          {failed
-            ? ` — failed; restored ${formatInspectModel(change.from)}`
-            : change.status && ` — ${change.status}`}
+          <InspectModelLabel info={change.from} /> → <InspectModelLabel info={change.to} />
+          {failed ? (
+            <>
+              {' '}
+              — failed; restored <InspectModelLabel info={change.from} />
+            </>
+          ) : (
+            change.status && ` — ${change.status}`
+          )}
         </span>
       ) : (
         <span>{block.title || 'unknown'}</span>
@@ -474,13 +506,13 @@ function InspectContent({
               {window.earlier > 0 && (
                 <p class="inspect-active-model">
                   Active model here:{' '}
-                  {formatInspectModel(
-                    activeInspectModel(
+                  <InspectModelLabel
+                    info={activeInspectModel(
                       data.header.initial_model ?? {},
                       data.blocks,
                       window.blocks[0]?.id,
-                    ),
-                  )}
+                    )}
+                  />
                 </p>
               )}
               {!filtered.length && <p class="inspect-note">No blocks match these filters.</p>}

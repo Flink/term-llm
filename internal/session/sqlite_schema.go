@@ -8,9 +8,8 @@ import (
 	"time"
 
 	"github.com/term-llm/term-llm/internal/runtimeoutput"
-	"github.com/term-llm/term-llm/internal/session/activetimedb"
 	"github.com/term-llm/term-llm/internal/session/branchtree"
-	"github.com/term-llm/term-llm/internal/session/cacherouting"
+	"github.com/term-llm/term-llm/internal/session/modelevidence"
 	"github.com/term-llm/term-llm/internal/session/notificationdb"
 	"github.com/term-llm/term-llm/internal/sqliteutil"
 )
@@ -150,7 +149,7 @@ func NewSQLiteStore(cfg Config) (*SQLiteStore, error) {
 // 1. Update the `schema` const with the new columns/tables
 // 2. Increment schemaVersion
 // 3. Add a migration that transforms old databases to match the new schema
-var migrations = []migration{
+var migrations = append([]migration{
 	{
 		// Migration 1: Add session settings columns
 		// Only runs on databases created before these columns existed
@@ -1354,15 +1353,11 @@ var migrations = []migration{
 	},
 	{version: 68, description: "durable notification turn ownership and fenced candidates", up: notificationdb.MigrateV68},
 	{version: 69, description: "display-only message authors and session starters", up: migrateAuthorsV69},
-	{version: 70, description: "persist last context window", up: migrateLastContextWindowV70},
+	{version: 70, description: "persist last context window", up: modelevidence.MigrateContextWindowV70},
 	{version: 71, description: "persist linked client tool handoff ownership", up: notificationdb.MigrateLinkedToolHandoffV71},
 	{version: 72, description: "persist linked tool handoff admission receipts", up: notificationdb.MigrateLinkedToolReceiptV72},
 	{version: 73, description: "index visible message metadata for session search", up: migrateSearchIndexV73},
-	{version: 74, description: "persist the cache routing ID that forks inherit", up: cacherouting.MigrateV74},
-	{version: 75, description: "rename pre-release sessions.prompt_cache_key to cache_routing_id", up: cacherouting.MigrateV75},
-	{version: 76, description: "persist response and session active time", up: activetimedb.MigrateV76},
-	{version: 77, description: "repair missing active turn fence on pre-release databases", up: activetimedb.MigrateV77},
-}
+}, recentSessionMigrations...)
 
 // backfillProjectOrderV61 freezes the order the sidebar last showed projects
 // in: active projects before archived ones, then most recent conversation

@@ -406,3 +406,12 @@ func TestTransportModelIgnoresModelWordsInCustomRoot(t *testing.T) {
 		}
 	}
 }
+
+func TestChatCompletionsObservesOpenAIServiceTiers(t *testing.T) {
+	for _, tier := range []string{"standard", "fast", "ultrafast"} {
+		m := observe(t, `{"service_tier":"`+tier+`"}`, "chat_completions", "/v1/chat/completions", "", "https://api.openai.com/v1")
+		if m.State != "observed" || m.ServiceTier != tier {
+			t.Errorf("tier %s: %+v", tier, m)
+		}
+	}
+}

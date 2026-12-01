@@ -142,4 +142,14 @@ describe('inspect model timeline', () => {
     expect(sameInspectModel(initial, { ...initial, effort: 'low' })).toBe(false);
     expect(sameInspectModel(initial, { ...initial, agent: 'dev' })).toBe(false);
   });
+  it('formats and compares speed without changing model or thinking effort', () => {
+    const model = { provider: 'chatgpt', model: 'gpt-6.2-sol', effort: 'high' };
+    const fast = { ...model, service_tier: 'priority' } as const;
+    const ultra = { ...model, service_tier: 'ultrafast' } as const;
+    expect(formatInspectModel(fast)).toBe('chatgpt:gpt-6.2-sol · Thinking: high · fast');
+    expect(formatInspectModel(ultra)).toBe('chatgpt:gpt-6.2-sol · Thinking: high · ultrafast');
+    expect(sameInspectModel(fast, ultra)).toBe(false);
+    expect(sameInspectModel(model, fast)).toBe(false);
+    expect(sameInspectModel(ultra, { ...ultra })).toBe(true);
+  });
 });

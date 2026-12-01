@@ -114,7 +114,7 @@ func builtInSlashNames() map[string]bool {
 }
 
 func (m *Model) slashEntries() []Command {
-	entries := append([]Command(nil), AllCommands()...)
+	entries := m.availableBuiltInCommands()
 	entries = append(entries, m.skillSlashEntries()...)
 	return entries
 }

@@ -85,10 +85,11 @@ const (
 	ToolChoiceName      = core.ToolChoiceName
 )
 
-// Service tier values mirror llm.ServiceTierFast and llm.ServiceTierFastAlias.
+// Service tier values mirror llm service tiers.
 const (
-	ServiceTierFast      = "priority"
-	ServiceTierFastAlias = "fast"
+	ServiceTierFast      = core.ServiceTierFast
+	ServiceTierFastAlias = core.ServiceTierFastAlias
+	ServiceTierUltrafast = core.ServiceTierUltrafast
 )
 
 // StaticModelEntry is the static catalog shape the providers need from the
@@ -153,32 +154,12 @@ func newStreamingHTTPClient() *http.Client {
 	return &http.Client{Transport: transport}
 }
 
-// NormalizeServiceTier maps user-facing aliases to API values. Unknown values
-// are returned trimmed so future service tiers can pass through.
-func NormalizeServiceTier(value string) string {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "":
-		return ""
-	case ServiceTierFastAlias, ServiceTierFast:
-		return ServiceTierFast
-	default:
-		return strings.TrimSpace(value)
-	}
-}
+// NormalizeServiceTier maps user-facing aliases to API values, preserving unknown values.
+func NormalizeServiceTier(value string) string { return core.NormalizeServiceTier(value) }
 
 // ModelSupportsFast reports whether model metadata advertises fast mode.
 func ModelSupportsFast(model ModelInfo) bool {
-	for _, tier := range model.ServiceTiers {
-		if NormalizeServiceTier(tier.ID) == ServiceTierFast {
-			return true
-		}
-	}
-	for _, speedTier := range model.AdditionalSpeedTiers {
-		if NormalizeServiceTier(speedTier) == ServiceTierFast {
-			return true
-		}
-	}
-	return false
+	return core.ModelSupportsSpeedTier(model, ServiceTierFast)
 }
 
 // knownEffortSuffixes mirrors the root parser/legacy-dedup suffix list.

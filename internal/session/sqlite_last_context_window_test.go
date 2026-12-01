@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/term-llm/term-llm/internal/session/modelevidence"
 	"github.com/term-llm/term-llm/internal/sqliteutil"
 )
 
@@ -44,7 +45,7 @@ func TestLastContextWindowMigrationV70(t *testing.T) {
 		t.Fatalf("window=%d err=%v", w, err)
 	}
 	// Idempotent.
-	if err := migrateLastContextWindowV70(db); err != nil {
+	if err := modelevidence.MigrateContextWindowV70(db); err != nil {
 		t.Fatal(err)
 	}
 	ok, err := sqliteutil.ColumnExists(db, "sessions", "last_context_window")
@@ -157,12 +158,12 @@ func TestLastContextWindowMigrationErrorPaths(t *testing.T) {
 	db.SetMaxOpenConns(1)
 	defer db.Close()
 	// No sessions table: ALTER must fail with wrapped context.
-	if err := migrateLastContextWindowV70(db); err == nil {
+	if err := modelevidence.MigrateContextWindowV70(db); err == nil {
 		t.Fatal("expected error without sessions table")
 	}
 	// Closed database surfaces the inspection error.
 	_ = db.Close()
-	if err := migrateLastContextWindowV70(db); err == nil {
+	if err := modelevidence.MigrateContextWindowV70(db); err == nil {
 		t.Fatal("expected error on closed db")
 	}
 }

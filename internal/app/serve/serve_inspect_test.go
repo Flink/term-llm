@@ -18,6 +18,7 @@ import (
 	"github.com/term-llm/term-llm/internal/inspect"
 	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/llm/engine"
+	"github.com/term-llm/term-llm/internal/llm/mockprovider"
 	"github.com/term-llm/term-llm/internal/session"
 	"github.com/term-llm/term-llm/internal/share"
 	"github.com/term-llm/term-llm/internal/tools"
@@ -434,5 +435,41 @@ func TestServeInspectModelTimeline(t *testing.T) {
 	}
 	if bodies.Bodies[0].Text != core.FormatModelSwapMarker(marker) || bodies.Bodies[1].Text != "outgoing briefing" {
 		t.Fatalf("model timeline bodies = %+v", bodies.Bodies)
+	}
+}
+
+// The selected stream mirrors what the provider's request builder reports,
+// which can differ from the caller's request after catalog fallback.
+type inspectSpeedProvider struct{ *mockprovider.MockProvider }
+
+func (p inspectSpeedProvider) Stream(ctx context.Context, req core.Request) (core.Stream, error) {
+	stream, err := p.MockProvider.Stream(ctx, req)
+	tier := req.ServiceTier
+	if tier == core.ServiceTierUltrafast {
+		tier = core.ServiceTierFast
+	}
+	return core.StreamWithModelSelection(stream, core.ModelSelection{Model: "gpt-6.2-sol", Effort: "high", ServiceTier: tier}, err)
+}
+
+func TestServeInspectPersistsResolvedSpeedTier(t *testing.T) {
+	srv, store, sess := newTranscriptHandlerServer(t)
+	sess.Provider, sess.ProviderKey, sess.Model = "ChatGPT", "chatgpt", "gpt-6.2-sol-high-ultrafast"
+	if err := store.Update(t.Context(), sess); err != nil {
+		t.Fatal(err)
+	}
+	p := inspectSpeedProvider{mockprovider.NewMockProvider("ChatGPT").AddTextResponse("fast").AddTextResponse("standard")}
+	rt := &serveRuntime{provider: p, providerKey: "chatgpt", engine: engine.NewEngine(p, nil), store: store, defaultModel: sess.Model}
+	path := "/v1/sessions/" + sess.ID + "/inspect"
+	for _, tt := range []struct{ requested, want string }{{core.ServiceTierUltrafast, core.ServiceTierFast}, {"", ""}} {
+		_, err := rt.Run(t.Context(), true, false, []core.Message{core.UserText("hello")}, core.Request{
+			SessionID: sess.ID, Model: sess.Model, ServiceTier: tt.requested, ServiceTierSet: true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		d := decodeInspect(t, inspectRequest(srv, http.MethodGet, path))
+		if got := d.Header.CurrentModel; got.Model != "gpt-6.2-sol" || got.Effort != "high" || got.ServiceTier != tt.want {
+			t.Fatalf("inspect current model = %+v, want tier %q", got, tt.want)
+		}
 	}
 }

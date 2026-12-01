@@ -367,22 +367,14 @@ func staticChatGPTModelInfo(id string) (ModelInfo, bool) {
 	return ModelInfo{}, false
 }
 
-// chatGPTModelServiceTier peels off -fast only when the resolved base model
-// advertises priority service. Exact catalog IDs and unsupported names stay literal.
+// chatGPTModelServiceTier uses the cached direct catalog for offline discovery.
 func chatGPTModelServiceTier(model string) (string, string) {
 	model = strings.TrimSpace(model)
-	if !strings.HasSuffix(model, "-fast") {
+	if _, tier := splitChatGPTTierSuffix(model); tier == "" {
 		return model, ""
 	}
-	if info, ok := chatGPTCachedModelInfo(model); ok && info.ID == model {
-		return model, ""
-	}
-	candidate := strings.TrimSuffix(model, "-fast")
-	base, _ := BaseModelAndEffortForProvider("chatgpt", candidate)
-	if info, ok := chatGPTCachedModelInfo(base); ok && info.ID == base && ModelSupportsFast(info) {
-		return candidate, ServiceTierFast
-	}
-	return model, ""
+	models, _, _ := cachedChatGPTModelFacts()
+	return ChatGPTCatalogModelServiceTier(models, model)
 }
 
 func chatGPTCachedModelInfo(model string) (ModelInfo, bool) {
@@ -433,7 +425,8 @@ func (p *ChatGPTProvider) effectiveInputLimitForProvider(ctx context.Context, pr
 		}
 		return resolveChatGPTContext(provider, ModelInfo{ID: id}).InputLimit, nil
 	}
-	model = chatGPTContextModelID(provider, model)
+	model, _ = ChatGPTCatalogModelServiceTier(models, model)
+	model = chatGPTConfiguredContextModelID(provider, model)
 	base, _ := trimKnownEffortSuffix(model)
 	for _, id := range []string{model, base} {
 		for _, info := range models {

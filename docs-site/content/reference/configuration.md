@@ -1321,7 +1321,7 @@ Completions), `chatgpt`, or `opencode-go`.
 
 ## Provider service tier
 
-Built-in `openai` and `chatgpt` text providers support the Responses API `service_tier` field. Omit `service_tier` to send no service tier. Set it to `fast` (or the API value `priority`) to request fast/priority service for supported models and accounts:
+Built-in `openai` and `chatgpt` text providers support the Responses API `service_tier` field. Set it to `fast` (API value `priority`) or, for ChatGPT, `ultrafast`. With ChatGPT catalog metadata, an unsupported request falls back from Ultrafast to Fast to Standard. Omit the setting to use Standard unless the model selection includes a speed suffix.
 
 ```yaml
 providers:
@@ -1331,10 +1331,10 @@ providers:
 
   chatgpt:
     model: gpt-6.1-sol-medium
-    service_tier: priority
+    service_tier: ultrafast
 ```
 
-In chat mode, `/fast` toggles this service tier for the current session. It does not rewrite your config file.
+In terminal chat, `/fast` and `/ultrafast` change the speed for the current chat without rewriting your config. Ultrafast is only available when the selected model advertises it. Toggling the active tier again returns to Standard.
 
 ## GPT-5.6 advanced Responses controls
 

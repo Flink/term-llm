@@ -173,6 +173,9 @@ func (e *Engine) runSimpleScratchpad(ctx context.Context, req core.Request, send
 		if textBuilder.Len() == 0 && reasoningBuilder.Len() == 0 && len(reasoningSummaryParts) == 0 && reasoningItemID == "" && reasoningEncryptedContent == "" && len(providerReplayParts) == 0 && !doneEvent.HasFinalAnswer && priorErr != nil {
 			return priorErr
 		}
+		if !req.Ephemeral {
+			core.ObserveStreamModelSelection(ctx, req.SessionID, stream)
+		}
 		if turnCallback != nil && (textBuilder.Len() > 0 || reasoningBuilder.Len() > 0 || len(reasoningSummaryParts) > 0 || reasoningItemID != "" || reasoningEncryptedContent != "" || len(providerReplayParts) > 0) {
 			reasoningText := reasoningBuilder.String()
 			if reasoningText == "" && len(reasoningSummaryParts) > 0 {

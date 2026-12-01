@@ -25,6 +25,8 @@ async function mockAPI(
     media?: boolean;
     extraMessages?: unknown[];
     model?: string;
+    catalogModel?: string;
+    speeds?: boolean;
     attention?: boolean;
     shell?: boolean;
     headerContext?: boolean;
@@ -32,6 +34,14 @@ async function mockAPI(
 ) {
   const requests: Array<{ method: string; url: string }> = [];
   const model = options.model || 'gpt-test';
+  const catalogModel = options.catalogModel || model;
+  const provider = options.speeds ? 'chatgpt' : 'openai';
+  const fast = { id: 'priority', name: 'Fast', description: '2x speed, increased usage' };
+  const ultrafast = {
+    id: 'ultrafast',
+    name: 'Ultrafast',
+    description: 'The fastest available responses for latency-sensitive work.',
+  };
   const fixtureSession = (id: string, title: string, number: number) => ({
     ...session(id, title, number),
     ...(options.headerContext
@@ -74,18 +84,28 @@ async function mockAPI(
         object: 'list',
         data: [
           {
-            name: 'openai',
+            name: provider,
             configured: true,
             is_default: true,
             default_model: model,
-            models: [model],
+            models: options.speeds ? [catalogModel, 'gpt-6.2-astra'] : [catalogModel],
           },
         ],
       });
     if (path.endsWith('/v1/models'))
       return json({
         object: 'list',
-        data: [{ id: model, owned_by: 'openai', reasoning_efforts: ['low', 'medium', 'high'] }],
+        data: [
+          {
+            id: catalogModel,
+            owned_by: provider,
+            reasoning_efforts: ['low', 'medium', 'high'],
+            ...(options.speeds ? { service_tiers: [fast, ultrafast] } : {}),
+          },
+          ...(options.speeds
+            ? [{ id: 'gpt-6.2-astra', owned_by: provider, service_tiers: [fast] }]
+            : []),
+        ],
       });
     if (path.endsWith('/v1/sidebar')) {
       let sessions = [
@@ -289,20 +309,7 @@ async function mockAPI(
   return requests;
 }
 
-async function open(
-  page: Page,
-  suffix = '',
-  options: {
-    authors?: boolean;
-    holdStream?: boolean;
-    media?: boolean;
-    extraMessages?: unknown[];
-    model?: string;
-    attention?: boolean;
-    shell?: boolean;
-    headerContext?: boolean;
-  } = {},
-) {
+async function open(page: Page, suffix = '', options: Parameters<typeof mockAPI>[1] = {}) {
   const requests = await mockAPI(page, options);
   await page.goto(`./${suffix}`);
   await expect(page.locator('#startupSplash')).toBeHidden({ timeout: 10_000 });
@@ -1135,11 +1142,105 @@ test('breadcrumb crumbs mark hover and open state without a box and release focu
   await expect(chevron).toHaveCSS('transform', 'none');
 });
 
+test('runtime speed supports keyboard selection and remembers Ultrafast across models', async ({
+  page,
+}, testInfo) => {
+  await open(page, '', { model: 'gpt-6.2-sol', speeds: true });
+  const trigger = page.getByRole('button', { name: /^Runtime settings: gpt-6.2-sol/ });
+  await trigger.click();
+  const picker = page.getByRole('dialog', { name: 'Runtime settings' });
+  const speed = picker.getByRole('radiogroup', { name: 'Speed' });
+  const rowPositions = await speed
+    .locator('label')
+    .evaluateAll((labels) => labels.map((label) => label.getBoundingClientRect().top));
+  expect(new Set(rowPositions).size).toBe(1);
+  const standard = speed.getByRole('radio', { name: 'Standard' });
+  await expect(standard).toBeChecked();
+  if (testInfo.project.name === 'desktop') {
+    await standard.focus();
+    await standard.press('ArrowLeft');
+  } else {
+    await speed.locator('label[data-speed="ultrafast"]').tap();
+  }
+  await expect(speed.getByRole('radio', { name: 'Ultrafast' })).toBeChecked();
+  await expect(
+    picker.getByText('The fastest available responses for latency-sensitive work.'),
+  ).toBeVisible();
+  await expect(trigger.locator('.runtime-speed-badge')).toHaveText('ultrafast');
+  if (testInfo.project.name === 'desktop') {
+    const label = trigger.locator('.chip-label');
+    expect(await label.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(false);
+  }
+
+  const model = picker.getByRole('combobox', { name: 'Runtime model' });
+  await model.selectOption('gpt-6.2-astra');
+  await expect(picker.getByRole('switch', { name: 'Fast mode' })).toBeChecked();
+  await expect(picker.getByRole('status')).toHaveText(
+    "Ultrafast isn't available for gpt-6.2-astra, so speed fell back to Fast.",
+  );
+  await model.selectOption('gpt-6.2-sol');
+  await expect(speed.getByRole('radio', { name: 'Ultrafast' })).toBeChecked();
+});
+
+test('runtime speed colors default to neutral and accept theme extension variables', async ({
+  page,
+}) => {
+  await page.emulateMedia({ colorScheme: 'light' });
+  await open(page, '', { model: 'gpt-6.2-sol', speeds: true });
+  const trigger = page.getByRole('button', { name: /^Runtime settings: gpt-6.2-sol/ });
+  await trigger.click();
+  const picker = page.getByRole('dialog', { name: 'Runtime settings' });
+  const badge = trigger.locator('.runtime-speed-badge');
+  const selected = picker.locator('.speed-option input:checked + span');
+  const option = (tier: string) => picker.locator(`.speed-option[data-speed="${tier}"]`);
+
+  for (const tier of ['priority', 'ultrafast']) {
+    await option(tier).click();
+    await expect(badge).toHaveCSS('color', 'rgb(13, 13, 13)');
+    await expect(selected).toHaveCSS('color', 'rgb(13, 13, 13)');
+  }
+
+  await page.emulateMedia({ colorScheme: 'dark' });
+  for (const tier of ['priority', 'ultrafast']) {
+    await option(tier).click();
+    for (const element of [badge, selected]) {
+      await expect(element).toHaveCSS('color', 'rgb(236, 236, 236)');
+      await expect(element).toHaveCSS('background-color', 'rgb(15, 15, 15)');
+    }
+  }
+
+  await page.addStyleTag({
+    content: `:root {
+      --speed-fast-color: #80aaff;
+      --speed-fast-bg: #221144;
+      --speed-ultrafast-color: #ffcf80;
+      --speed-ultrafast-bg: #221100;
+    }`,
+  });
+  for (const [tier, color, background] of [
+    ['ultrafast', 'rgb(255, 207, 128)', 'rgb(34, 17, 0)'],
+    ['priority', 'rgb(128, 170, 255)', 'rgb(34, 17, 68)'],
+  ]) {
+    await option(tier).click();
+    for (const element of [badge, selected]) {
+      await expect(element).toHaveCSS('color', color);
+      await expect(element).toHaveCSS('background-color', background);
+    }
+  }
+
+  await picker.getByRole('combobox', { name: 'Runtime model' }).selectOption('gpt-6.2-astra');
+  const fastSwitch = picker.getByRole('switch', { name: 'Fast mode' });
+  await expect(fastSwitch).toBeChecked();
+  await expect(fastSwitch).toHaveCSS('background-color', 'rgb(34, 17, 68)');
+  await expect(fastSwitch.locator('span')).toHaveCSS('background-color', 'rgb(128, 170, 255)');
+});
+
 test('mobile header keeps the active runtime legible without overflowing when controls compete', async ({
   page,
 }, testInfo) => {
   test.skip(testInfo.project.name !== 'mobile', 'mobile-only layout');
-  await open(page, '', { model: 'gpt-5.6-sol-high' });
+  // The configured effort suffix is not a literal catalog model ID.
+  await open(page, '', { model: 'gpt-5.6-sol-high', catalogModel: 'gpt-5.6-sol' });
 
   const runtime = page.getByRole('button', { name: /Runtime settings: gpt-5\.6-sol, high effort/ });
   const label = runtime.locator('.chip-label');

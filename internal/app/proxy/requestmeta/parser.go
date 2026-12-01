@@ -30,6 +30,7 @@ var groups = map[string]bool{
 	"toolConfig.functionCallingConfig": true,
 }
 var scalars = map[string]bool{
+	"type":              true,
 	"anthropic_version": true, "model": true, "reasoning_effort": true, "max_output_tokens": true, "max_completion_tokens": true, "max_tokens": true,
 	"service_tier": true, "temperature": true, "top_p": true, "stream": true, "background": true, "think": true,
 	"reasoning.effort": true, "reasoning.mode": true, "reasoning.context": true, "reasoning.summary": true, "text.verbosity": true,

@@ -1089,6 +1089,93 @@ describe('Responses WebSocket turns', () => {
 });
 
 describe('compact request ledger', () => {
+  it.each([
+    ['priority', 'reported', 'fast', 'Fast service tier (reported by provider)'],
+    ['ultrafast', 'requested', 'ultrafast', 'Ultrafast service tier (requested)'],
+  ] as const)(
+    'shows the %s tier on the shared desktop and compact model line',
+    async (tier, source, label, title) => {
+      const { root, requests } = setup(1);
+      requests.mockResolvedValueOnce({
+        requests: [
+          {
+            ...record(1),
+            speed_tier: tier,
+            speed_tier_source: source,
+            usage: {
+              protocol: 'responses',
+              usage: { model: 'gpt-6.2-sol', input: 100, output: 20 },
+            },
+          },
+        ],
+        total: 1,
+        next: 0,
+        page: 1,
+      });
+      await ready(root);
+      const row = root.querySelector<HTMLElement>('.request-row')!;
+      const open = getByRole(row, 'button', { name: 'POST /request-1' });
+      const badge = open.querySelector('.request-model-label + .request-speed-badge');
+      expect(badge).toHaveTextContent(new RegExp(`^${label}$`));
+      expect(badge).toHaveAttribute('title', title);
+      expect(badge).toHaveAttribute('aria-hidden', 'true');
+      expect(open).toHaveAccessibleDescription(`gpt-6.2-sol ${title}`);
+      expect(open.parentElement).toHaveClass('request-model');
+      expect(row.querySelector('.request-compact-facts')).not.toContainElement(
+        badge as HTMLElement,
+      );
+      expect(row.querySelectorAll('.request-speed-badge')).toHaveLength(1);
+    },
+  );
+  it.each(['standard', 'default', 'auto', 'flex', 'none', ''])(
+    'does not infer a badge from raw %s response or requested priority',
+    async (tier) => {
+      const { root, requests } = setup(1);
+      requests.mockResolvedValueOnce({
+        requests: [
+          {
+            ...record(1),
+            request_meta: { state: 'observed', service_tier: 'priority' },
+            usage: { protocol: 'responses', usage: { model: 'gpt-6.2-sol', tier } },
+          },
+        ],
+        total: 1,
+        next: 0,
+        page: 1,
+      });
+      await ready(root);
+      expect(root.querySelector('.request-speed-badge')).toBeNull();
+      expect(getByRole(root, 'button', { name: 'POST /request-1' })).toHaveAccessibleDescription(
+        'gpt-6.2-sol',
+      );
+    },
+  );
+  it('keeps tier evidence on each expanded repeated request', async () => {
+    const { root, requests } = setup(2);
+    requests.mockResolvedValueOnce({
+      requests: [2, 1].map((seq) => ({
+        ...record(seq),
+        path: '/responses',
+        status: 400,
+        outcome: 'http_error',
+        request_meta: { state: 'observed', model: 'gpt-6.2-sol' },
+        speed_tier: 'priority',
+        speed_tier_source: 'reported',
+      })),
+      total: 2,
+      next: 0,
+      page: 1,
+    });
+    await ready(root);
+    fireEvent.click(getByRole(root, 'button', { name: 'Expand 2 repeated requests' }));
+    const group = root.querySelector<HTMLElement>('.request-group-rows')!;
+    expect(group.querySelectorAll('.request-model-label + .request-speed-badge')).toHaveLength(2);
+    for (const child of group.querySelectorAll('.request-open')) {
+      expect(child).toHaveAccessibleDescription(
+        'gpt-6.2-sol Fast service tier (reported by provider)',
+      );
+    }
+  });
   it('renders the shared desktop cells and mobile usage without raw technical noise', async () => {
     const { root, requests } = setup(1);
     requests.mockResolvedValueOnce({

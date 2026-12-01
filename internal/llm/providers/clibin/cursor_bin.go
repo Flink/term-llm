@@ -263,7 +263,8 @@ func (p *CursorBinProvider) ImportProviderState(data []byte) error {
 }
 
 func (p *CursorBinProvider) Stream(ctx context.Context, req core.Request) (core.Stream, error) {
-	return newEventStream(ctx, func(ctx context.Context, send eventSender) error {
+	selection := p.cursorSelection(req)
+	stream := newEventStream(ctx, func(ctx context.Context, send eventSender) error {
 		p.activeRuns.Add(1)
 		defer p.finishStreamCleanup()
 		if !p.active.CompareAndSwap(false, true) {
@@ -315,7 +316,8 @@ func (p *CursorBinProvider) Stream(ctx context.Context, req core.Request) (core.
 			p.touchCursorHome()
 		}
 		return send.Send(core.Event{Type: core.EventDone})
-	}), nil
+	})
+	return core.StreamWithModelSelection(stream, selection, nil)
 }
 
 func (p *CursorBinProvider) messagesForRequest(req core.Request) ([]core.Message, error) {
@@ -378,7 +380,7 @@ func (p *CursorBinProvider) cursorImagePaths(messages []core.Message) []string {
 	return paths
 }
 
-func (p *CursorBinProvider) buildCursorArgs(req core.Request, resumeID string, imagePaths []string, home string) []string {
+func (p *CursorBinProvider) cursorSelection(req core.Request) core.ModelSelection {
 	model := core.ChooseModel(req.Model, p.model)
 	model, requestEffort, requestFast := parseCursorModel(model)
 	effort := p.effort
@@ -392,6 +394,15 @@ func (p *CursorBinProvider) buildCursorArgs(req core.Request, resumeID string, i
 	if req.ServiceTierSet {
 		fast = normalizeServiceTier(req.ServiceTier) == serviceTierFast
 	}
+	selection := core.ModelSelection{Model: cursorModelArgument(model, effort, fast)}
+	if req.ServiceTierSet && fast && strings.HasSuffix(selection.Model, "-fast") {
+		selection.ServiceTier = serviceTierFast
+	}
+	return selection
+}
+
+func (p *CursorBinProvider) buildCursorArgs(req core.Request, resumeID string, imagePaths []string, home string) []string {
+	selection := p.cursorSelection(req)
 	args := []string{
 		"--workspace", filepath.Join(home, "cwd"),
 		"--trust",
@@ -401,7 +412,7 @@ func (p *CursorBinProvider) buildCursorArgs(req core.Request, resumeID string, i
 		"--print",
 		"--output-format", "stream-json",
 		"--stream-partial-output",
-		"--model", cursorModelArgument(model, effort, fast),
+		"--model", selection.Model,
 	}
 	if resumeID != "" {
 		args = append(args, "--resume", resumeID)

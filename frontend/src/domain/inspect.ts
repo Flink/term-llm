@@ -22,6 +22,7 @@ export interface ModelInfo {
   provider?: string;
   model?: string;
   effort?: string;
+  service_tier?: 'priority' | 'ultrafast';
   reasoning_mode?: string;
   agent?: string;
 }
@@ -167,14 +168,21 @@ export function inspectTailStarts(blocks: InspectBlock[]): ReadonlySet<string> {
   );
 }
 
+export function inspectSpeedLabel(tier: ModelInfo['service_tier']): string {
+  if (tier === 'priority') return 'fast';
+  if (tier === 'ultrafast') return 'ultrafast';
+  return '';
+}
+
 export function formatInspectModel(info: ModelInfo): string {
-  return `${info.provider || 'unknown'}:${info.model || 'unknown'} · Thinking: ${info.effort || 'default'}${info.reasoning_mode ? ` · ${info.reasoning_mode}` : ''}${info.agent ? ` · @${info.agent}` : ''}`;
+  const speed = inspectSpeedLabel(info.service_tier);
+  return `${info.provider || 'unknown'}:${info.model || 'unknown'} · Thinking: ${info.effort || 'default'}${info.reasoning_mode ? ` · ${info.reasoning_mode}` : ''}${info.agent ? ` · @${info.agent}` : ''}${speed ? ` · ${speed}` : ''}`;
 }
 
 export function sameInspectModel(a: ModelInfo, b: ModelInfo): boolean {
-  return (['provider', 'model', 'effort', 'reasoning_mode', 'agent'] as const).every(
-    (key) => (a[key] || '') === (b[key] || ''),
-  );
+  return (
+    ['provider', 'model', 'effort', 'reasoning_mode', 'agent', 'service_tier'] as const
+  ).every((key) => (a[key] || '') === (b[key] || ''));
 }
 
 // Use the unfiltered timeline: a hidden category must never change provenance.

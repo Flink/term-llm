@@ -233,3 +233,22 @@
 .inspect-model-warning {
   border-color: var(--danger);
 }
+
+.inspect-speed-badge {
+  display: inline-block;
+  white-space: nowrap;
+}
+
+.inspect-speed-badge[data-speed='priority'] {
+  --speed-ink: var(--speed-fast-color, var(--accent-amber));
+}
+
+.inspect-speed-badge[data-speed='ultrafast'] {
+  --speed-ink: var(--speed-ultrafast-color, #c4b5fd);
+}
+
+@media (prefers-color-scheme: light) {
+  .inspect-speed-badge[data-speed='ultrafast'] {
+    --speed-ink: var(--speed-ultrafast-color, #6d28d9);
+  }
+}

@@ -1975,8 +1975,8 @@ func TestStreamingFastCommandTogglesLocally(t *testing.T) {
 			m.setTextareaValue("/fast")
 			updated, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 			m = updated.(*Model)
-			if m.fastMode != enabled || !m.streaming {
-				t.Fatalf("fast=%v streaming=%v, want %v/true", m.fastMode, m.streaming, enabled)
+			if (m.effectiveServiceTier() == "priority") != enabled || !m.streaming {
+				t.Fatalf("fast=%v streaming=%v, want %v/true", (m.effectiveServiceTier() == "priority"), m.streaming, enabled)
 			}
 			if len(m.pendingSteering) != 0 || m.pendingSteeringText != "" || m.textarea.Value() != "" {
 				t.Fatal("/fast must clear the composer without queuing conversation text")

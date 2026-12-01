@@ -13,6 +13,7 @@ import (
 
 	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/credentials"
+	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/oauth"
 	"github.com/term-llm/term-llm/internal/providerhttp"
 	"github.com/term-llm/term-llm/internal/runtimeoutput"
@@ -35,8 +36,8 @@ var chatGPTHTTPClient = defaultHTTPClient
 type ChatGPTProvider struct {
 	baseURL          string
 	creds            *credentials.ChatGPTCredentials
-	model            string
-	effort           string // reasoning effort: "low", "medium", "high", "xhigh", or ""
+	model            string // Raw selection; the catalog distinguishes IDs from suffixes.
+	displayName      string
 	useWebSocket     bool
 	responsesClient  *ResponsesClient
 	serviceTier      string
@@ -100,24 +101,24 @@ func NewChatGPTProviderWithCredsAndOptions(creds *credentials.ChatGPTCredentials
 	if model == "" {
 		model = chatGPTDefaultModel
 	}
-	baseURL := strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/")
-	actualModel, effort, tier := model, "", ""
-	// Keep the raw selection for delegation; only the route's own catalog can
-	// distinguish its exact IDs from effort and service-tier suffixes.
-	if baseURL == "" || !creds.Delegated() {
-		model, tier = chatGPTModelServiceTier(model)
-		actualModel, effort = parseModelEffortForProvider("chatgpt", model)
-	}
-	return &ChatGPTProvider{
-		baseURL:          baseURL,
+	p := &ChatGPTProvider{
+		baseURL:          strings.TrimRight(strings.TrimSpace(opts.BaseURL), "/"),
 		creds:            creds,
-		model:            actualModel,
-		effort:           effort,
+		model:            model,
 		useWebSocket:     opts.UseWebSocket,
-		serviceTier:      NormalizeServiceTier(firstNonEmpty(tier, opts.ServiceTier)),
+		serviceTier:      NormalizeServiceTier(opts.ServiceTier),
 		fileUploadPolicy: cloneFileUploadPolicy(opts.FileUploadPolicy),
 		responsesOptions: opts.Responses,
 	}
+	base, effort := model, ""
+	if !p.delegated() {
+		base, effort, _ = directChatGPTSelection(p.cachedDirectModelFacts, model)
+	}
+	p.displayName = fmt.Sprintf("ChatGPT (%s)", base)
+	if effort != "" {
+		p.displayName = fmt.Sprintf("ChatGPT (%s, effort=%s)", base, effort)
+	}
+	return p
 }
 
 // PromptForChatGPTAuth prompts the user to authenticate with ChatGPT.
@@ -205,12 +206,7 @@ func runChatGPTBrowserFlow(ctx context.Context) (*oauth.ChatGPTCredentials, erro
 	return oauth.AuthenticateChatGPT(ctx)
 }
 
-func (p *ChatGPTProvider) Name() string {
-	if p.effort != "" {
-		return fmt.Sprintf("ChatGPT (%s, effort=%s)", p.model, p.effort)
-	}
-	return fmt.Sprintf("ChatGPT (%s)", p.model)
-}
+func (p *ChatGPTProvider) Name() string { return p.displayName }
 
 func (p *ChatGPTProvider) Credential() string {
 	return "chatgpt"
@@ -251,11 +247,10 @@ func (p *ChatGPTProvider) NativeToolDiscoverySupport(model string) NativeToolDis
 		return NativeToolDiscoverySupport{Reason: "ChatGPT native tool discovery requires Responses WebSocket transport"}
 	}
 	actualModel := chooseModel(model, p.model)
-	if p.baseURL != "" && p.creds.Delegated() {
+	if p.delegated() {
 		actualModel, _, _ = delegatedChatGPTSelection(p.cachedDelegatedModelFacts, actualModel)
 	} else {
-		actualModel, _ = chatGPTModelServiceTier(actualModel)
-		actualModel, _ = parseModelEffortForProvider("chatgpt", actualModel)
+		actualModel, _, _ = directChatGPTSelection(p.cachedDirectModelFacts, actualModel)
 	}
 	return p.nativeToolDiscoverySupportForModel(actualModel)
 }
@@ -268,14 +263,6 @@ func (p *ChatGPTProvider) nativeToolDiscoverySupportForModel(actualModel string)
 		return NativeToolDiscoverySupport{Reason: fmt.Sprintf("ChatGPT native tool discovery is verified only for %s, not %s", strings.Join(chatGPTNativeToolDiscoveryModelList(), ", "), actualModel)}
 	}
 	return NativeToolDiscoverySupport{Supported: true, Name: "chatgpt-oauth-responses-websocket/tool_search", Reason: "exact verified " + actualModel + " WebSocket path"}
-}
-
-// A delegated request has already resolved its model against its route catalog.
-func (p *ChatGPTProvider) requestNativeToolDiscoverySupport(model string) NativeToolDiscoverySupport {
-	if p.baseURL != "" && p.creds.Delegated() {
-		return p.nativeToolDiscoverySupportForModel(model)
-	}
-	return p.NativeToolDiscoverySupport(model)
 }
 
 func (p *ChatGPTProvider) Stream(ctx context.Context, req Request) (Stream, error) {
@@ -304,7 +291,7 @@ func (p *ChatGPTProvider) Stream(ctx context.Context, req Request) (Stream, erro
 	}
 
 	// Effort precedence: req.ReasoningEffort wins over model suffix, which wins over provider-level effort.
-	model, effort, tier := p.requestModelSelection(ctx, chooseModel(req.Model, p.model), strings.TrimSpace(req.ReasoningEffort))
+	model, effort, tier := p.requestModelSelection(ctx, req)
 
 	responsesOptions := mergeResponsesOptions(p.responsesOptions, req.Responses, req.Ephemeral)
 	if _, err := validateResponsesOptions("chatgpt", model, &responsesOptions, req.Tools); err != nil {
@@ -316,7 +303,7 @@ func (p *ChatGPTProvider) Stream(ctx context.Context, req Request) (Stream, erro
 	tools, strictTools := buildChatGPTTools(req.Tools)
 	var toolSearch *ResponsesToolSearchTool
 	if req.NativeToolDiscovery != nil {
-		support := p.requestNativeToolDiscoverySupport(model)
+		support := p.nativeToolDiscoverySupportForModel(model)
 		if !support.Supported {
 			return nil, fmt.Errorf("native tool discovery unsupported: %s", support.Reason)
 		}
@@ -362,12 +349,8 @@ func (p *ChatGPTProvider) Stream(ctx context.Context, req Request) (Stream, erro
 		// carries CacheRoutingID. The body prompt_cache_key had no measurable
 		// effect in live tests, so it stays unset.
 		CacheRoutingID: req.CacheRoutingID,
+		ServiceTier:    tier,
 		ForceWebSocket: req.NativeToolDiscovery != nil || history.HasDiscoveryParts,
-	}
-
-	responsesReq.ServiceTier = tier
-	if req.ServiceTierSet || strings.TrimSpace(req.ServiceTier) != "" {
-		responsesReq.ServiceTier = NormalizeServiceTier(req.ServiceTier)
 	}
 
 	responsesReq.Tools, responsesReq.ToolChoice = chatGPTToolsAndChoice(tools, req.ToolChoice, toolSearch)
@@ -380,7 +363,8 @@ func (p *ChatGPTProvider) Stream(ctx context.Context, req Request) (Stream, erro
 		responsesReq.Reasoning.Effort = effort
 	}
 
-	return streamChatGPTWithStrictTools(ctx, p.responsesClient, responsesReq, req.DebugRaw, strictTools)
+	stream, err := streamChatGPTWithStrictTools(ctx, p.responsesClient, responsesReq, req.DebugRaw, strictTools)
+	return core.StreamWithModelSelection(stream, core.ModelSelection{Model: model, Effort: effort, ServiceTier: tier}, err)
 }
 
 // chatGPTToolsAndChoice returns the tools and tool_choice to send. Forcing the

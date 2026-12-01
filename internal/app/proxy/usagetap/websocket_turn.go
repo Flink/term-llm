@@ -1,6 +1,10 @@
 package usagetap
 
-import "time"
+import (
+	"time"
+
+	"github.com/term-llm/term-llm/internal/app/proxy/requestmeta"
+)
 
 // MaxWebSocketTurns bounds the total callbacks from one WebSocket, including
 // turns emitted by Finish. Once full, the observer ignores new response IDs
@@ -12,8 +16,12 @@ const MaxWebSocketTurns = maxResponseIDs
 // Started and Ended are local observation times. Started is zero if no start
 // was observed. Usage contains only the first terminal snapshot's
 // evidence (or unknown counts if no terminal was observed), with Turns set to 1.
+// RequestMeta and RequestedAt are present only for an unambiguously matched
+// client response.create. They never replace response usage or identity.
 type WebSocketTurn struct {
 	ResponseMeta   *ResponseMetadata
+	RequestMeta    *requestmeta.Metadata
+	RequestedAt    time.Time
 	Started, Ended time.Time
 	Usage          Usage
 	Outcome        string
@@ -29,38 +37,63 @@ func (w *WebSocket) SetTurnObserver(observe func(WebSocketTurn)) {
 	if w.started || w.parser.finished || w.parser.protocol != Responses {
 		return
 	}
-	w.turns = nil
+	w.turns, w.client = nil, nil
 	if observe != nil {
-		w.turns = &webSocketTurns{observe: observe, starts: make(map[string]time.Time)}
+		w.turns = &webSocketTurns{observe: observe, starts: make(map[string]webSocketStart)}
 	}
+}
+
+type webSocketStart struct {
+	at          time.Time // A zero time is a tombstone, not an open turn.
+	requestMeta *requestmeta.Metadata
+	requestedAt time.Time
 }
 
 type webSocketTurns struct {
-	observe  func(WebSocketTurn)
-	starts   map[string]time.Time // A zero time is a tombstone, not an open turn.
-	afterGap bool
+	observe      func(WebSocketTurn)
+	starts       map[string]webSocketStart
+	afterGap     bool
+	pendingMeta  *requestmeta.Metadata
+	pendingAt    time.Time
+	lostRequests bool
 }
 
-func (t *webSocketTurns) lookup(id string) (start time.Time, eligible bool) {
+func (t *webSocketTurns) lookup(id string) (start webSocketStart, eligible bool) {
 	if id == "" || len(id) > maxResponseIDBytes {
-		return time.Time{}, false
+		return webSocketStart{}, false
 	}
 	start, seen := t.starts[id]
 	if seen {
-		return start, !start.IsZero()
+		return start, !start.at.IsZero()
 	}
-	return time.Time{}, len(t.starts) < MaxWebSocketTurns
+	return webSocketStart{}, len(t.starts) < MaxWebSocketTurns
 }
 
 func (t *webSocketTurns) start(id string, created bool) {
-	if started, eligible := t.lookup(id); eligible && started.IsZero() {
-		if t.afterGap && !created {
-			// This ID may have started or even finished in the skipped message.
-			t.starts[id] = time.Time{}
-			return
+	start, eligible := t.lookup(id)
+	if !eligible || !start.at.IsZero() {
+		if created && !t.pendingAt.IsZero() {
+			t.loseRequests() // Cannot bind this create to a fresh response ID.
 		}
-		t.starts[id] = time.Now()
+		return
 	}
+	if t.afterGap && !created {
+		// This ID may have started or even finished in the skipped message.
+		t.starts[id] = webSocketStart{}
+		return
+	}
+	if !created && !t.pendingAt.IsZero() {
+		// A progress-first response does not attest which create was accepted.
+		t.loseRequests()
+	}
+	start.at = time.Now()
+	if created {
+		if t.pendingMeta != nil {
+			start.requestMeta, start.requestedAt = t.pendingMeta, t.pendingAt
+		}
+		t.pendingMeta, t.pendingAt = nil, time.Time{}
+	}
+	t.starts[id] = start
 }
 
 func (t *webSocketTurns) end(id, outcome string, u Usage, bad bool, metadata *ResponseMetadata) {
@@ -68,8 +101,11 @@ func (t *webSocketTurns) end(id, outcome string, u Usage, bad bool, metadata *Re
 	if !eligible {
 		return
 	}
-	t.starts[id] = time.Time{}
-	if t.afterGap && started.IsZero() {
+	t.starts[id] = webSocketStart{}
+	if started.at.IsZero() && !t.pendingAt.IsZero() {
+		t.loseRequests() // A terminal without a creation cannot bind the request.
+	}
+	if t.afterGap && started.at.IsZero() {
 		return // A terminal alone is no longer reliable first-terminal evidence.
 	}
 	ended := time.Now()
@@ -83,13 +119,42 @@ func (t *webSocketTurns) end(id, outcome string, u Usage, bad bool, metadata *Re
 		}
 	}
 	u.Turns = 1
-	t.observe(WebSocketTurn{Started: started, Ended: ended, Usage: u, Outcome: outcome, ResponseMeta: metadata})
+	t.observe(WebSocketTurn{Started: started.at, Ended: ended, Usage: u, Outcome: outcome, ResponseMeta: metadata, RequestMeta: started.requestMeta, RequestedAt: started.requestedAt})
+}
+
+func (t *webSocketTurns) request(data []byte) {
+	if t.lostRequests {
+		return
+	}
+	meta, skipped, valid := requestmeta.WebSocketCreate(data)
+	if !valid {
+		t.loseRequests()
+	} else if skipped || meta != nil {
+		t.noteRequest(meta)
+	}
+}
+
+// A skipped client message occupies the next create slot, but provides no
+// evidence for it. A server creation consumes that slot and restores matching.
+func (t *webSocketTurns) noteRequest(meta *requestmeta.Metadata) {
+	if t.lostRequests || !t.pendingAt.IsZero() {
+		// Without an echoed ID, overlapping creates cannot safely be paired.
+		t.loseRequests()
+		return
+	}
+	t.pendingMeta, t.pendingAt = meta, time.Now()
+}
+
+func (t *webSocketTurns) loseRequests() {
+	t.pendingMeta, t.pendingAt = nil, time.Time{}
+	t.lostRequests = true
 }
 
 // A skipped message could have ended any pending turn. Finalize each as
 // incomplete once; only a fresh, explicit creation can establish a new turn.
 func (t *webSocketTurns) gap() bool {
 	t.afterGap = true
+	t.loseRequests()
 	return t.finish()
 }
 
@@ -99,10 +164,10 @@ func (t *webSocketTurns) finish() bool {
 	u := emptyUsage()
 	u.Turns = 1
 	for id, started := range t.starts {
-		if !started.IsZero() {
+		if !started.at.IsZero() {
 			emitted = true
-			t.starts[id] = time.Time{}
-			t.observe(WebSocketTurn{Started: started, Ended: ended, Usage: u, Outcome: "incomplete"})
+			t.starts[id] = webSocketStart{}
+			t.observe(WebSocketTurn{Started: started.at, Ended: ended, Usage: u, Outcome: "incomplete", RequestMeta: started.requestMeta, RequestedAt: started.requestedAt})
 		}
 	}
 	return emitted

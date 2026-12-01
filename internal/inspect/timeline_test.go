@@ -120,3 +120,38 @@ func TestInspectLegacyModelMarker(t *testing.T) {
 		t.Fatalf("legacy projection = %+v", d)
 	}
 }
+
+func TestInspectSpeedTier(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		meta session.Session
+		want ModelInfo
+	}{
+		{"legacy suffixed model", session.Session{Provider: "ChatGPT (gpt-6.2-sol-high-ultrafast)", Model: "gpt-6.2-sol-high-ultrafast"}, ModelInfo{Provider: "chatgpt", Model: "gpt-6.2-sol", Effort: "high", ServiceTier: "ultrafast"}},
+		{"other provider literal", session.Session{ProviderKey: "cursor", Model: "grok-code-fast"}, ModelInfo{Provider: "cursor", Model: "grok-code-fast"}},
+		{"unknown ChatGPT model", session.Session{ProviderKey: "chatgpt", Model: "unknown-ultrafast"}, ModelInfo{Provider: "chatgpt", Model: "unknown-ultrafast"}},
+		{"old unknown tier", session.Session{ProviderKey: "chatgpt", Model: "gpt-6.2-sol"}, ModelInfo{Provider: "chatgpt", Model: "gpt-6.2-sol"}},
+		{"observed step-down", session.Session{ProviderKey: "chatgpt", Model: "gpt-6.2-sol", LastModelSelection: &core.ModelSelection{Model: "gpt-6.2-sol", Effort: "high", ServiceTier: "priority"}}, ModelInfo{Provider: "chatgpt", Model: "gpt-6.2-sol", Effort: "high", ServiceTier: "priority"}},
+		{"observed standard overrides suffix", session.Session{ProviderKey: "chatgpt", Model: "gpt-6.2-sol-high-ultrafast", LastModelSelection: &core.ModelSelection{Model: "gpt-6.2-sol", Effort: "high"}}, ModelInfo{Provider: "chatgpt", Model: "gpt-6.2-sol", Effort: "high"}},
+		{"observed literal ID overrides suffix", session.Session{ProviderKey: "chatgpt", Model: "gpt-6.2-sol-fast", LastModelSelection: &core.ModelSelection{Model: "gpt-6.2-sol-fast"}}, ModelInfo{Provider: "chatgpt", Model: "gpt-6.2-sol-fast"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := Project(nil, Options{Session: &tc.meta}).Header
+			if h.CurrentModel != tc.want {
+				t.Fatalf("current = %+v, want %+v", h.CurrentModel, tc.want)
+			}
+			if tc.meta.LastModelSelection != nil && h.InitialModel.ServiceTier != "" {
+				t.Fatalf("current observation leaked into history: %+v", h.InitialModel)
+			}
+		})
+	}
+}
+
+func TestInspectModelChangeSpeedTier(t *testing.T) {
+	msg := swapMessage(1, core.ModelSwapMarker{FromProvider: "chatgpt", FromModel: "gpt-6.2-sol-high-fast", ToProvider: "chatgpt", ToModel: "gpt-6.2-sol-high-ultrafast"})
+	doc := Project([]session.Message{msg}, Options{})
+	change := doc.Blocks[0].ModelChange
+	if change.From.ServiceTier != "priority" || change.To.ServiceTier != "ultrafast" || change.To.Effort != "high" || change.To.Model != "gpt-6.2-sol" || doc.Header.InitialModel != change.From {
+		t.Fatalf("model change = %+v, initial = %+v", change, doc.Header.InitialModel)
+	}
+}

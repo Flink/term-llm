@@ -4,12 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/term-llm/term-llm/internal/proxyclient"
 	"io"
 	"net/http"
 	"strings"
 
+	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/openaiapi"
+	"github.com/term-llm/term-llm/internal/proxyclient"
 	"github.com/term-llm/term-llm/internal/runtimeoutput"
 )
 
@@ -271,7 +272,8 @@ func (p *OpenAIProvider) Stream(ctx context.Context, req Request) (Stream, error
 		runtimeoutput.Printf("%s\n", "===================================")
 	}
 
-	return p.responsesClient.Stream(ctx, responsesReq, req.DebugRaw)
+	stream, err := p.responsesClient.Stream(ctx, responsesReq, req.DebugRaw)
+	return core.StreamWithModelSelection(stream, core.ModelSelection{Model: model, Effort: effort, ServiceTier: responsesReq.ServiceTier}, err)
 }
 
 // ResetConversation clears server state for the Responses API client.

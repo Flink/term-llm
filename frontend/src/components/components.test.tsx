@@ -26,7 +26,7 @@ import type { AppConfig } from '../app/config';
 import { initialProjection, reduceResponse } from '../domain/response';
 import { convertServerMessages } from '../domain/transcript';
 import { markdownDocumentBlocks } from '../domain/markdown-document';
-import { readJSON } from '../platform/storage';
+import { readJSON, STORAGE_BASE_KEYS } from '../platform/storage';
 import * as clipboard from '../platform/clipboard';
 import type { MentionSearchResponse } from '../domain/completions';
 
@@ -1224,7 +1224,7 @@ describe('Preact-owned chat surfaces', () => {
     expect(trigger).toHaveFocus();
   });
 
-  it('offers fast mode only for supported models and adds it to the runtime label', async () => {
+  it('offers fast mode only for supported models and adds a badge to the runtime chip', async () => {
     const store = createStore();
     store.selectedProvider.value = 'chatgpt';
     store.selectedModel.value = 'gpt-5.6-sol';
@@ -1233,7 +1233,7 @@ describe('Preact-owned chat surfaces', () => {
         id: 'gpt-5.6-sol',
         name: 'gpt-5.6-sol',
         provider: 'chatgpt',
-        service_tiers: [{ id: 'priority', name: 'fast' }],
+        service_tiers: [{ id: 'priority', name: 'Fast', description: '2x speed, increased usage' }],
       },
     ];
     render(
@@ -1248,13 +1248,23 @@ describe('Preact-owned chat surfaces', () => {
     const fast = screen.getByRole('switch', { name: 'Fast mode' });
     expect(screen.getByText('Fast')).toHaveClass('runtime-popover-label');
     expect(fast).toHaveAttribute('aria-checked', 'false');
+    expect(fast).toHaveAccessibleDescription('2x speed, increased usage');
 
     await userEvent.click(fast);
 
-    expect(store.selectedFast.value).toBe(true);
+    expect(store.runtime.preferredSpeedTier.value).toBe('priority');
     expect(fast).toHaveAttribute('aria-checked', 'true');
-    expect(trigger).toHaveTextContent('gpt-5.6-sol-fast');
-    expect(trigger).toHaveAccessibleName('Runtime settings: gpt-5.6-sol-fast');
+    expect(trigger.querySelector('.runtime-speed-badge')).toHaveTextContent('fast');
+    expect(trigger).toHaveAccessibleName('Runtime settings: gpt-5.6-sol, fast');
+  });
+
+  it('migrates a saved Fast preference without resurrecting it after selecting Standard', () => {
+    localStorage.setItem(STORAGE_BASE_KEYS.legacySelectedFast, '1');
+    const store = createStore();
+    expect(store.runtime.preferredSpeedTier.value).toBe('priority');
+    expect(localStorage.getItem(STORAGE_BASE_KEYS.selectedSpeedTier)).toBe('priority');
+    store.runtime.setSpeedTier('');
+    expect(createStore().runtime.preferredSpeedTier.value).toBe('');
   });
 
   it('inherits provider-enforced fast mode without showing a toggle', async () => {
@@ -1273,7 +1283,7 @@ describe('Preact-owned chat surfaces', () => {
         id: 'gpt-5.6-sol',
         name: 'gpt-5.6-sol',
         provider: 'chatgpt',
-        service_tiers: [{ id: 'priority', name: 'fast' }],
+        service_tiers: [{ id: 'priority', name: 'Fast', description: '2x speed, increased usage' }],
       },
     ];
     render(
@@ -1283,12 +1293,74 @@ describe('Preact-owned chat surfaces', () => {
     );
 
     const trigger = screen.getByRole('button', {
-      name: 'Runtime settings: gpt-5.6-sol-fast',
+      name: 'Runtime settings: gpt-5.6-sol, fast',
     });
-    expect(trigger).toHaveTextContent('gpt-5.6-sol-fast');
+    expect(trigger.querySelector('.runtime-speed-badge')).toHaveTextContent('fast');
     await userEvent.click(trigger);
 
     expect(screen.queryByRole('switch', { name: 'Fast mode' })).not.toBeInTheDocument();
+  });
+
+  it('falls back from Ultrafast when changing models and restores the preferred speed', async () => {
+    const store = createStore();
+    store.selectedProvider.value = 'chatgpt';
+    store.selectedModel.value = 'sol';
+    store.models.value = [
+      {
+        id: 'sol',
+        name: 'Sol',
+        provider: 'chatgpt',
+        service_tiers: [
+          { id: 'ultrafast', name: 'Ultrafast', description: 'Lowest latency' },
+          { id: 'priority', description: '2x speed' },
+        ],
+      },
+      { id: 'astra', name: 'Astra', provider: 'chatgpt', additional_speed_tiers: ['fast'] },
+      { id: 'plain', name: 'Plain', provider: 'chatgpt' },
+    ];
+    render(
+      <StoreContext.Provider value={store}>
+        <Header />
+      </StoreContext.Provider>,
+    );
+
+    const user = userEvent.setup();
+    const trigger = screen.getByRole('button', { name: /^Runtime settings:/ });
+    await user.click(trigger);
+    expect(screen.getByRole('radiogroup', { name: 'Speed' })).toHaveAccessibleDescription(
+      'Normal speed and usage.',
+    );
+    const standard = screen.getByRole('radio', { name: 'Standard' });
+    standard.focus();
+    await user.keyboard('{ArrowLeft}');
+    expect(screen.getByRole('radio', { name: 'Ultrafast' })).toBeChecked();
+    expect(screen.getByRole('radiogroup', { name: 'Speed' })).toHaveAccessibleDescription(
+      'Lowest latency uses more of your plan',
+    );
+    expect(trigger.querySelector('.runtime-speed-badge')).toHaveTextContent('ultrafast');
+
+    const model = screen.getByRole('combobox', { name: 'Runtime model' });
+    await user.selectOptions(model, 'astra');
+    const fallback = "Ultrafast isn't available for astra, so speed fell back to Fast.";
+    expect(await screen.findByText(fallback)).toHaveAttribute('role', 'status');
+    expect(screen.getByRole('switch', { name: 'Fast mode' })).toBeChecked();
+    expect(store.runtime.preferredSpeedTier.value).toBe('ultrafast');
+    expect(trigger.querySelector('.runtime-speed-badge')).toHaveTextContent('fast');
+
+    await user.click(screen.getByRole('button', { name: 'Close runtime settings' }));
+    await user.click(trigger);
+    expect(screen.queryByText(fallback)).not.toBeInTheDocument();
+    const reopenedModel = screen.getByRole('combobox', { name: 'Runtime model' });
+    await user.selectOptions(reopenedModel, 'plain');
+    expect(
+      await screen.findByText(
+        "Ultrafast isn't available for plain, so speed fell back to Standard.",
+      ),
+    ).toBeVisible();
+    expect(trigger.querySelector('.runtime-speed-badge')).toBeNull();
+    await user.selectOptions(reopenedModel, 'sol');
+    expect(screen.getByRole('radio', { name: 'Ultrafast' })).toBeChecked();
+    expect(screen.queryByText(/speed fell back/)).not.toBeInTheDocument();
   });
 
   it('hides fast mode for a model without fast-tier metadata', async () => {

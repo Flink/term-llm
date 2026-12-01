@@ -1313,8 +1313,8 @@ func (m *Model) appendStatusModeSegments(segments []statusSegment, styles status
 	if m.searchEnabled {
 		segments = append(segments, newStatusSegment(styles.success.Render("web"), 30, false))
 	}
-	if m.fastMode {
-		segments = append(segments, newStatusSegment(styles.success.Render("fast"), 30, false))
+	if speed := ui.SpeedTierLabel(m.effectiveServiceTier()); speed != "" {
+		segments = append(segments, newStatusSegment(speed, 30, false))
 	}
 	backgroundRuns := m.backgroundRunCount
 	if backgroundRuns > 0 && m.mainRunManager != nil && m.mainRunManager.HasActive(m.SessionID()) {

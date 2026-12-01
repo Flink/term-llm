@@ -439,7 +439,7 @@ func TestModelMentionCatalogInvalidatedByModelRefresh(t *testing.T) {
 	if calls != 1 {
 		t.Fatalf("catalog resolutions = %d", calls)
 	}
-	m.applyChatGPTModelsLoaded(chatGPTModelsLoadedMsg{})
+	m.applyChatGPTModelsLoaded(chatGPTModelsLoadedMsg{providerKey: m.providerKey})
 	m.updateMentionQuery()
 	if calls != 2 {
 		t.Fatalf("model catalog refresh did not invalidate the mention snapshot: %d", calls)

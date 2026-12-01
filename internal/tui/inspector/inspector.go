@@ -8,6 +8,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	appconfig "github.com/term-llm/term-llm/internal/config"
+	"github.com/term-llm/term-llm/internal/inspect"
 	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/session"
 	"github.com/term-llm/term-llm/internal/ui"
@@ -20,6 +21,7 @@ type CloseMsg struct{}
 type Config struct {
 	ProviderName  string
 	ModelName     string
+	ModelInfo     inspect.ModelInfo
 	ToolSpecs     []core.ToolSpec
 	ToolDiscovery *core.ToolDiscoveryDiagnostics
 
@@ -62,6 +64,7 @@ type Model struct {
 	// Optional configuration
 	providerName    string
 	modelName       string
+	modelInfo       inspect.ModelInfo
 	toolSpecs       []core.ToolSpec
 	toolDiscovery   *core.ToolDiscoveryDiagnostics
 	reasoningConfig appconfig.ReasoningConfig
@@ -105,6 +108,7 @@ func NewWithConfig(messages []session.Message, width, height int, styles *ui.Sty
 	if cfg != nil {
 		m.providerName = cfg.ProviderName
 		m.modelName = cfg.ModelName
+		m.modelInfo = cfg.ModelInfo
 		m.toolSpecs = cfg.ToolSpecs
 		if cfg.ToolDiscovery != nil {
 			diagnostics := *cfg.ToolDiscovery
@@ -132,6 +136,7 @@ func NewWithConfig(messages []session.Message, width, height int, styles *ui.Sty
 // renderContent renders all messages and splits into lines
 func (m *Model) renderContent() {
 	renderer := NewContentRenderer(m.width-2, m.styles, m.expandedItems, m.store, m.providerName, m.modelName, m.toolSpecs, m.reasoningConfig) // -2 for padding
+	renderer.applyModelInfo(m.modelInfo)
 	renderer.SetToolDiscovery(m.toolDiscovery)
 	renderer.SetCompactionBoundary(m.hasCompactionBoundary, m.compactionBoundaryIndex, m.compactionBoundarySeq, m.compactionCount)
 	content, items := renderer.RenderMessages(m.messages)

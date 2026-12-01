@@ -222,7 +222,7 @@ func (m *Model) pauseGoalForLocalAction(reason string) {
 func (m *Model) showHelpModal() (tea.Model, tea.Cmd) {
 	var b strings.Builder
 	b.WriteString("Slash commands\n")
-	for _, cmd := range AllCommands() {
+	for _, cmd := range m.availableBuiltInCommands() {
 		usage := cmd.Usage
 		if len(cmd.Aliases) > 0 {
 			usage += " (" + strings.Join(cmd.Aliases, ", ") + ")"

@@ -471,6 +471,8 @@ export interface ProxyRequest {
   response_meta?: ProxyResponseMetadata;
   usage?: ProxyObservedUsage;
   money?: ProxyMoney;
+  speed_tier?: 'priority' | 'ultrafast';
+  speed_tier_source?: 'requested' | 'reported';
   id: string;
   // Responses WebSocket turn rows link to the original connection request and capture.
   websocket_connection_id?: string;

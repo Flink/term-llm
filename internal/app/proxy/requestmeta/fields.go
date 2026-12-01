@@ -9,6 +9,7 @@ const messageFields = `tools max_tokens temperature top_p service_tier
  tool_choice tool_choice.type tool_choice.disable_parallel_tool_use`
 
 var protocolFields = map[string]map[string]bool{
+	"responses_ws": fieldSet(`type service_tier`),
 	"responses": fieldSet(`model stream tools max_output_tokens service_tier temperature top_p parallel_tool_calls
  reasoning reasoning.effort reasoning.mode reasoning.context reasoning.summary text text.verbosity
  multi_agent multi_agent.enabled multi_agent.max_concurrent_subagents prompt_cache_options prompt_cache_options.mode prompt_cache_options.ttl

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/term-llm/term-llm/internal/credentials"
+	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/proxyclient"
 )
 
@@ -142,7 +143,7 @@ func TestChatGPTProxyStreamResolvesEffortFromRouteCatalog(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/variants/models":
-			fmt.Fprint(w, `{"models":[{"slug":"gpt-6.2-sol","context_window":12345,"supported_reasoning_levels":["low","medium","high"],"service_tiers":[{"id":"priority"}]}]}`)
+			fmt.Fprint(w, `{"models":[{"slug":"gpt-6.2-sol","context_window":12345,"supported_reasoning_levels":["low","medium","high"],"service_tiers":[{"id":"priority"},{"id":"ultrafast"}]},{"slug":"fast-only","additional_speed_tiers":["fast"]},{"slug":"legacy","additional_speed_tiers":["ultrafast"]},{"slug":"gpt-6.2-sol-low-ultrafast"}]}`)
 		case "/literal/models":
 			fmt.Fprint(w, `{"models":[{"slug":"gpt-6.2-sol","supported_reasoning_levels":["medium"]},{"slug":"gpt-6.2-sol-medium"},{"slug":"gpt-6.2-sol-high-fast"}]}`)
 		case "/variants/responses", "/literal/responses":
@@ -170,6 +171,7 @@ func TestChatGPTProxyStreamResolvesEffortFromRouteCatalog(t *testing.T) {
 	for _, tc := range []struct {
 		name, route, configured, override, explicitEffort, wantModel, wantEffort, wantTier string
 		explicitTier                                                                       bool
+		defaultTier                                                                        string
 	}{
 		{name: "cold configured default", route: "variants", configured: "gpt-6.2-sol-medium", wantModel: "gpt-6.2-sol", wantEffort: "medium"},
 		{name: "request suffix", route: "variants", configured: "gpt-6.2-sol-medium", override: "gpt-6.2-sol-high", wantModel: "gpt-6.2-sol", wantEffort: "high"},
@@ -179,6 +181,13 @@ func TestChatGPTProxyStreamResolvesEffortFromRouteCatalog(t *testing.T) {
 		{name: "plain fast default", route: "variants", configured: "gpt-6.2-sol-fast", wantModel: "gpt-6.2-sol", wantTier: "priority"},
 		{name: "effort fast default", route: "variants", configured: "gpt-6.2-sol-high-fast", wantModel: "gpt-6.2-sol", wantEffort: "high", wantTier: "priority"},
 		{name: "effort fast override", route: "variants", configured: "gpt-6.2-sol", override: "gpt-6.2-sol-high-fast", wantModel: "gpt-6.2-sol", wantEffort: "high", wantTier: "priority"},
+		{name: "effort ultrafast override", route: "variants", configured: "gpt-6.2-sol", override: "gpt-6.2-sol-high-ultrafast", wantModel: "gpt-6.2-sol", wantEffort: "high", wantTier: "ultrafast"},
+		{name: "unadvertised ultrafast stays literal on another route", route: "literal", configured: "gpt-6.2-sol-ultrafast", wantModel: "gpt-6.2-sol-ultrafast"},
+		{name: "advertised exact ultrafast ID stays literal", route: "variants", configured: "gpt-6.2-sol-low-ultrafast", wantModel: "gpt-6.2-sol-low-ultrafast"},
+		{name: "legacy advertised ultrafast", route: "variants", configured: "legacy-ultrafast", wantModel: "legacy", wantTier: ServiceTierUltrafast},
+		{name: "ultrafast config falls back to fast", route: "variants", configured: "fast-only", defaultTier: "ULTRAFAST", wantModel: "fast-only", wantTier: ServiceTierFast},
+		{name: "ultrafast config falls back to standard", route: "literal", configured: "gpt-6.2-sol", defaultTier: ServiceTierUltrafast, wantModel: "gpt-6.2-sol"},
+		{name: "explicit standard clears ultrafast", route: "variants", configured: "gpt-6.2-sol-high-ultrafast", explicitTier: true, wantModel: "gpt-6.2-sol", wantEffort: "high"},
 		{name: "explicit tier clears fast", route: "variants", configured: "gpt-6.2-sol-high-fast", explicitTier: true, wantModel: "gpt-6.2-sol", wantEffort: "high"},
 		{name: "unsupported effort fast stays literal", route: "variants", configured: "gpt-6.2-sol-max-fast", wantModel: "gpt-6.2-sol-max-fast"},
 		{name: "unadvertised fast stays literal on another route", route: "literal", configured: "gpt-6.2-sol-fast", wantModel: "gpt-6.2-sol-fast"},
@@ -187,7 +196,7 @@ func TestChatGPTProxyStreamResolvesEffortFromRouteCatalog(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := srv.URL + "/" + tc.route
-			p, err := NewChatGPTProviderWithOptions(tc.configured, ChatGPTProviderOptions{BaseURL: root})
+			p, err := NewChatGPTProviderWithOptions(tc.configured, ChatGPTProviderOptions{BaseURL: root, ServiceTier: tc.defaultTier})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -199,7 +208,13 @@ func TestChatGPTProxyStreamResolvesEffortFromRouteCatalog(t *testing.T) {
 			}
 			defer stream.Close()
 			drainStreamToDone(t, stream)
-			if tc.wantTier == "priority" {
+			var selected core.ModelSelection
+			observeCtx := core.WithModelSelectionObserver(t.Context(), "", func(_ context.Context, selection core.ModelSelection) { selected = selection })
+			core.ObserveStreamModelSelection(observeCtx, "", stream)
+			if want := (core.ModelSelection{Model: tc.wantModel, Effort: tc.wantEffort, ServiceTier: tc.wantTier}); selected != want {
+				t.Fatalf("reported selection = %+v, want %+v", selected, want)
+			}
+			if tc.wantModel == "gpt-6.2-sol" && tc.wantTier == ServiceTierFast {
 				if limit, err := p.effectiveInputLimit(context.Background(), chooseModel(tc.override, tc.configured)); err != nil || limit != 12345 {
 					t.Fatalf("context limit = %d, %v; want 12345", limit, err)
 				}

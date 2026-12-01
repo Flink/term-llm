@@ -723,7 +723,7 @@ func (r *ContentRenderer) renderMessageWithItems(msg session.Message, msgID stri
 		}
 	case core.RoleEvent:
 		roleStyle = roleStyle.Foreground(theme.Muted)
-		content, item := r.renderBoxWithItem("Event", roleStyle, r.renderTextContent(msg), msgID, "message", startLine)
+		content, item := r.renderBoxWithItem("Event", roleStyle, r.renderEventContent(msg), msgID, "message", startLine)
 		b.WriteString(content)
 		if item != nil {
 			items = append(items, *item)

@@ -3,7 +3,12 @@ import type { Session } from '../domain/types';
 import type { RuntimeOption } from './store-types';
 import { listFrom } from './store-utils';
 import { agentChoiceValue, type AgentChoice } from '../domain/agent-choice';
-import { matchModelEffortSuffix } from '../domain/runtime';
+import {
+  defaultProvider,
+  matchModelEffortSuffix,
+  normalizeServiceTier,
+  FAST_TIER,
+} from '../domain/runtime';
 import type { AppStoreServices } from './app-store-services';
 import { MODEL_CATALOG_FRESH_MS, providerFingerprint } from './workspace-cache';
 
@@ -30,7 +35,7 @@ export class RuntimeStore {
   readonly selectedProvider: Signal<string>;
   readonly selectedModel: Signal<string>;
   readonly selectedEffort: Signal<string>;
-  readonly selectedFast: Signal<boolean>;
+  readonly preferredSpeedTier: Signal<string | undefined>;
   readonly selectedReasoningMode: Signal<string>;
   /** Explicit named agent preference ('' when none). Automatic choices never write it. */
   readonly selectedAgent: Signal<string>;
@@ -61,7 +66,16 @@ export class RuntimeStore {
     this.selectedProvider = signal(storage.getItem(keys.selectedProvider) || '');
     this.selectedModel = signal(storage.getItem(keys.selectedModel) || '');
     this.selectedEffort = signal(storage.getItem(keys.selectedEffort) || '');
-    this.selectedFast = signal(storage.getItem(keys.selectedFast) === '1');
+    const storedSpeed = storage.getItem(keys.selectedSpeedTier);
+    const legacyFast = storage.getItem(keys.legacySelectedFast);
+    const initialSpeed =
+      storedSpeed ?? (legacyFast === '1' || legacyFast === 'true' ? FAST_TIER : undefined);
+    this.preferredSpeedTier = signal(
+      initialSpeed === undefined ? undefined : normalizeServiceTier(initialSpeed),
+    );
+    if (storedSpeed === null && initialSpeed) {
+      storage.setItem(keys.selectedSpeedTier, initialSpeed);
+    }
     this.selectedReasoningMode = signal(storage.getItem(keys.selectedReasoningMode) || 'standard');
     const agent = storage.getItem(keys.selectedAgent) || '';
     this.selectedAgent = signal(config.agentNames.includes(agent) ? agent : '');
@@ -316,10 +330,17 @@ export class RuntimeStore {
     return providerFingerprint(this.providers.peek().find((entry) => entry.id === provider));
   }
 
-  setFast(value: boolean): void {
-    this.selectedFast.value = value;
-    if (value) this.services.storage.setItem(this.services.keys.selectedFast, '1');
-    else this.services.storage.removeItem(this.services.keys.selectedFast);
+  setSpeedTier(value: string): void {
+    const tier = normalizeServiceTier(value);
+    this.preferredSpeedTier.value = tier;
+    // Keep explicit Standard so the legacy/scoped preference cannot return on reload.
+    this.services.storage.setItem(this.services.keys.selectedSpeedTier, tier);
+  }
+
+  providerFor(id: string): RuntimeOption | undefined {
+    return (
+      this.providers.value.find((entry) => entry.id === id) || defaultProvider(this.providers.value)
+    );
   }
 
   setPreference(

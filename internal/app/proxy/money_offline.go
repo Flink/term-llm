@@ -16,34 +16,42 @@ func finishRequestMoney(in MoneyInput, route Route, observed *ObservedUsage, rat
 }
 
 func finishRequestMoneyUsingCatalog(in MoneyInput, route Route, observed *ObservedUsage, rates []MoneyRate, catalog catalogMoney) Money {
-	if in.Billing == "plan" && !in.RefusedBeforeDispatch {
-		money := CalculateMoney(in, rates)
-		money.APIEquivalent = finishPlanAPIEquivalent(in, route, observed, rates, catalog)
-		return money
-	}
-	return finishTokenMoney(in, observed, rates, offlinePriceProvider(route.Upstream), catalog)
+	return finishRequestMoneyWithEvidence(in, route, observed, rates, catalog, moneyRequestEvidence{})
 }
 
-func finishTokenMoney(in MoneyInput, observed *ObservedUsage, rates []MoneyRate, provider string, catalog catalogMoney) Money {
-	money := CalculateMoney(in, rates)
-	if money.Kind != "unpriced" || ValidateMoneyRates(rates) != nil {
+func finishRequestMoneyWithEvidence(in MoneyInput, route Route, observed *ObservedUsage, rates []MoneyRate, catalog catalogMoney, evidence moneyRequestEvidence) Money {
+	if in.Billing == "plan" && !in.RefusedBeforeDispatch {
+		money := CalculateMoney(in, nil)
+		money.APIEquivalent = finishPlanAPIEquivalent(in, route, observed, rates, catalog, evidence)
 		return money
 	}
-	for _, r := range rates {
-		if r.Provider == in.Provider && r.Model == in.Model && r.Tier == in.Tier {
-			return money
-		}
+	return finishTokenMoney(in, observed, rates, offlinePriceProvider(route.Upstream), catalog, evidence)
+}
+
+func finishTokenMoney(in MoneyInput, observed *ObservedUsage, rates []MoneyRate, provider string, catalog catalogMoney, evidence moneyRequestEvidence) Money {
+	// Preserve existing exact operator cards, even if keyed by the Fast alias.
+	if provider == "openai" && in.Tier == "fast" && !hasExactMoneyRate(in, rates) {
+		in.Tier = canonicalOpenAITier(in.Tier)
+	}
+	money := CalculateMoney(in, rates)
+	if money.Kind != "unpriced" || ValidateMoneyRates(rates) != nil || hasExactMoneyRate(in, rates) {
+		return money
+	}
+	if provider == "openai" && isOpenAISpeedTier(in.Tier) {
+		// models.dev only supplies Standard rates; this is a separate tariff,
+		// not a fallback for a missing or incomplete catalog Standard price.
+		return finishOpenAISpeedMoney(in, observed, evidence, money)
 	}
 	if catalog != nil {
 		if priced, found := catalog(in, observed); found {
 			return priced
 		}
 	}
-	if observed == nil || observed.Usage.Ambiguous || in.UsageState != "reported" || observed.Usage.Source != usagetap.Reported || observed.Usage.Turns != 1 {
+	if !singleReportedUsage(in, observed) {
 		money.Reason = "Bundled prices require complete single-response usage; request boundaries or the price tier are not known."
 		return money
 	}
-	if !offlineUsageMatches(provider, in, *observed) {
+	if (!evidence.requestTierObserved && observed.Usage.Tier != in.Tier) || !offlineUsageMatches(provider, in, *observed) {
 		return money
 	}
 	price, ok := usage.LookupOfflinePricing(provider, in.Model)
@@ -101,14 +109,27 @@ func offlinePriceProvider(upstream string) string {
 	}
 	return ""
 }
+func hasExactMoneyRate(in MoneyInput, rates []MoneyRate) bool {
+	for _, r := range rates {
+		if r.Provider == in.Provider && r.Model == in.Model && r.Tier == in.Tier {
+			return true
+		}
+	}
+	return false
+}
+
+func singleReportedUsage(in MoneyInput, observed *ObservedUsage) bool {
+	return observed != nil && !observed.Usage.Ambiguous && in.UsageState == "reported" && observed.Usage.Source == usagetap.Reported && observed.Usage.Turns == 1
+}
+
 func offlineUsageMatches(provider string, in MoneyInput, observed ObservedUsage) bool {
 	u := observed.Usage
-	if u.Model != in.Model || u.Tier != in.Tier || u.Input < 0 || u.Output < 0 || in.InputTokens < 0 || in.OutputTokens < 0 || in.CacheReadTokens < 0 || in.CacheWriteTokens < 0 {
+	if u.Model != in.Model || u.Input < 0 || u.Output < 0 || in.InputTokens < 0 || in.OutputTokens < 0 || in.CacheReadTokens < 0 || in.CacheWriteTokens < 0 {
 		return false
 	}
 	switch provider {
 	case "typesafe":
-		return observed.Protocol == usagetap.TypeSafeSystemOne && in.Tier == "" && in.InputTokens == u.Input && in.OutputTokens == u.Output && in.CacheReadTokens == 0 && in.CacheWriteTokens == 0
+		return observed.Protocol == usagetap.TypeSafeSystemOne && u.Tier == "" && in.Tier == "" && in.InputTokens == u.Input && in.OutputTokens == u.Output && in.CacheReadTokens == 0 && in.CacheWriteTokens == 0
 	case "openai":
 		// Responses/Chat input includes cache reads. Unknown reads cannot be
 		// replaced with zero. Separate write counts are not understood here.

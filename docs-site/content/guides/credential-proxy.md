@@ -810,6 +810,18 @@ prices. `TERM_LLM_OFFLINE` disables background refresh. Price details show the
 source and retrieval date. Missing rates/counts stay unknown; no fuzzy matching,
 automatic FX or invented invoice charges.
 
+For account-backed ChatGPT plans, the API-equivalent estimate uses the exact
+response model and the service tier requested by the client. The ChatGPT
+backend can report `default` even on Fast (`priority` or `fast`) and Ultrafast
+requests. On the public OpenAI API, the proxy uses the tier reported in the
+response instead, so a Fast request processed as Standard gets Standard rates.
+OpenAI speed estimates use dated rates for the exact model and context length;
+GPT‑6.2 Ultrafast switches from promotional to list rates on March 1, 2027
+(Pacific time), based on when the request started. If the requested tier cannot
+be determined or a matching tariff is unavailable, the ChatGPT comparison
+stays unpriced. If a cache-write premium cannot be fully measured, a speed
+estimate may be shown as a lower bound.
+
 For account-backed Grok plans, a standard versioned Build response such as
 `grok-4.7-build` can use the matching public API model (`xai/grok-4.7`) for its
 API-equivalent estimate. Fast variants require their own published rates; they

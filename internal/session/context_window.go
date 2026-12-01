@@ -25,13 +25,6 @@ func (s *SQLiteStore) UpdateWithContextEstimate(ctx context.Context, sess *Sessi
 	return s.update(ctx, sess, true)
 }
 
-func (s *SQLiteStore) contextWindowColumn() string {
-	if s.hasLastContextWindow {
-		return "last_context_window"
-	}
-	return "0 AS last_context_window"
-}
-
 // UpdateContextEstimate replaces the token count and matching window together.
 func (s *SQLiteStore) UpdateContextEstimate(ctx context.Context, id string, lastTotalTokens, lastMessageCount, window int) error {
 	if !s.hasLastTotalTokens || !s.hasLastMessageCount {

@@ -941,8 +941,8 @@ func (m *Model) startStreamTurn(content string, barrier *agentBarrierTurn) tea.C
 			m.contextEstimateMu.Unlock()
 			return m.store.AddMessage(cbCtx, streamSess.ID, session.NewMessage(streamSess.ID, msg, -1))
 		}
-
 		runWithAdapter := func(runCtx context.Context, streamAdapter *ui.StreamAdapter) {
+			runCtx = session.WithModelSelectionRecording(runCtx, m.store, req.SessionID)
 			if err := agentbarrier.CheckRun(runCtx); err != nil {
 				streamAdapter.EmitErrorAndClose(err)
 				return

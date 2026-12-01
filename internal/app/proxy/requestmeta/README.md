@@ -30,6 +30,11 @@ models to 128 safe-identity bytes, and retained scalar JSON to 512 bytes each (7
 The finite emitted schema fits within 4 KiB. Buffers are discarded at finalization
 or immediately on overflow; no raw body is persisted or exported.
 
+For Responses WebSocket turns, the same tier allowlist applies to the top-level
+`service_tier` in a matched `response.create` message. The observer does not
+capture other settings from WebSocket messages. Oversized or over-depth
+messages yield no request metadata for the matching turn.
+
 `Metadata.state` is independent of response usage:
 
 - `observed`: complete valid JSON and allowlisted settings. Absent fields were not sent.

@@ -15,6 +15,8 @@
   --surface-strong: var(--surface);
   --surface-2: color-mix(in oklab, var(--text) 12%, var(--bg));
   --surface-3: color-mix(in oklab, var(--text) 17%, var(--bg));
+  --segment-thumb-bg: color-mix(in oklab, var(--text) 25%, var(--bg));
+  --speed-tier-bg: var(--bg);
   --border: color-mix(in oklab, var(--text) 10%, transparent);
   --border-strong: color-mix(in oklab, var(--text) 18%, transparent);
   --text: #ececec;
@@ -139,6 +141,8 @@
     --surface: color-mix(in oklab, var(--bg), #fff 70%);
     --surface-2: color-mix(in oklab, var(--text) 5%, var(--bg));
     --surface-3: color-mix(in oklab, var(--text) 9%, var(--bg));
+    --segment-thumb-bg: var(--surface);
+    --speed-tier-bg: var(--surface);
     --border: color-mix(in oklab, var(--text) 8%, transparent);
     --border-strong: color-mix(in oklab, var(--text) 15%, transparent);
     --text: #0d0d0d;

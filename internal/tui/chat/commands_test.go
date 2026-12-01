@@ -3822,8 +3822,9 @@ func TestFastCommandTogglesWhenMetadataSupportsModel(t *testing.T) {
 	m.modelName = "gpt-5.5-medium"
 	m.fastMetadataLoaded = true
 	m.modelMetadata = []core.ModelInfo{{
-		ID:           "gpt-5.5",
-		ServiceTiers: []core.ModelServiceTier{{ID: llm.ServiceTierFast, Name: "fast"}},
+		ID:               "gpt-5.5",
+		ReasoningEfforts: []string{"medium"},
+		ServiceTiers:     []core.ModelServiceTier{{ID: llm.ServiceTierFast, Name: "fast"}},
 	}}
 	m.setTextareaValue("/fast")
 
@@ -3831,7 +3832,7 @@ func TestFastCommandTogglesWhenMetadataSupportsModel(t *testing.T) {
 	if cmd == nil {
 		t.Fatal("expected footer clear command")
 	}
-	if !m.fastMode {
+	if !(m.effectiveServiceTier() == llm.ServiceTierFast) {
 		t.Fatal("expected fast mode enabled")
 	}
 	if got := m.textarea.Value(); got != "" {
@@ -3842,7 +3843,7 @@ func TestFastCommandTogglesWhenMetadataSupportsModel(t *testing.T) {
 	}
 
 	_, _ = m.ExecuteCommand("/fast")
-	if m.fastMode {
+	if m.effectiveServiceTier() == llm.ServiceTierFast {
 		t.Fatal("expected fast mode disabled")
 	}
 }
@@ -3850,12 +3851,12 @@ func TestFastCommandTogglesWhenMetadataSupportsModel(t *testing.T) {
 func TestFastCommandRejectsUnsupportedModel(t *testing.T) {
 	m := newTestChatModel(true)
 	m.providerKey = "chatgpt"
-	m.modelName = "gpt-5.5-medium"
+	m.modelName = "gpt-5.5"
 	m.fastMetadataLoaded = true
 	m.modelMetadata = []core.ModelInfo{{ID: "gpt-5.5"}}
 
 	_, _ = m.ExecuteCommand("/fast")
-	if m.fastMode {
+	if m.effectiveServiceTier() == llm.ServiceTierFast {
 		t.Fatal("expected fast mode to remain disabled")
 	}
 	if !strings.Contains(m.footerMessage, "not supported") {
@@ -3868,13 +3869,13 @@ func TestFastCommandWhileMetadataLoadingKeepsPendingToggle(t *testing.T) {
 		t.Run(fmt.Sprintf("streaming=%v", streaming), func(t *testing.T) {
 			m := newTestChatModel(true)
 			m.providerKey = "chatgpt"
-			m.modelName = "gpt-5.5-medium"
+			m.modelName = "gpt-5.5"
 			m.fastMetadataLoading = true
 			m.streaming = streaming
 			m.setTextareaValue("/fast")
 
 			_, _ = m.ExecuteCommand("/fast")
-			if !m.pendingFastToggle {
+			if m.pendingSpeedToggle == "" {
 				t.Fatal("expected pending fast toggle while metadata is loading")
 			}
 			if m.textarea.Value() != "" {
@@ -3886,11 +3887,11 @@ func TestFastCommandWhileMetadataLoadingKeepsPendingToggle(t *testing.T) {
 
 			const draft = "Keep this new draft\nwhile metadata loads"
 			m.setTextareaValue(draft)
-			_, _ = m.applyChatGPTModelsLoaded(chatGPTModelsLoadedMsg{fresh: true, models: []core.ModelInfo{{
+			_, _ = m.applyChatGPTModelsLoaded(chatGPTModelsLoadedMsg{providerKey: m.providerKey, fresh: true, models: []core.ModelInfo{{
 				ID: "gpt-5.5", ServiceTiers: []core.ModelServiceTier{{ID: llm.ServiceTierFast}},
 			}}})
-			if !m.fastMode || m.pendingFastToggle || m.streaming != streaming {
-				t.Fatalf("fast=%v pending=%v streaming=%v, want true/false/%v", m.fastMode, m.pendingFastToggle, m.streaming, streaming)
+			if !(m.effectiveServiceTier() == llm.ServiceTierFast) || m.pendingSpeedToggle != "" || m.streaming != streaming {
+				t.Fatalf("fast=%v pending=%v streaming=%v, want true/false/%v", (m.effectiveServiceTier() == llm.ServiceTierFast), m.pendingSpeedToggle != "", m.streaming, streaming)
 			}
 			if got := m.textarea.Value(); got != draft {
 				t.Fatalf("composer = %q, want preserved draft %q", got, draft)
@@ -3905,7 +3906,7 @@ func TestFastCommandSupportsChatGPTProviderAlias(t *testing.T) {
 		"work": {Type: config.ProviderTypeChatGPT},
 	}}
 	m.providerKey = "work"
-	m.modelName = "gpt-5.5-medium"
+	m.modelName = "gpt-5.5"
 	m.fastMetadataLoaded = true
 	m.modelMetadata = []core.ModelInfo{{
 		ID:           "gpt-5.5",
@@ -3913,7 +3914,7 @@ func TestFastCommandSupportsChatGPTProviderAlias(t *testing.T) {
 	}}
 
 	_, _ = m.ExecuteCommand("/fast")
-	if !m.fastMode {
+	if !(m.effectiveServiceTier() == llm.ServiceTierFast) {
 		t.Fatal("expected fast mode enabled for chatgpt provider alias")
 	}
 }
@@ -3925,11 +3926,9 @@ func TestFastCommandClearsProviderDefaultWithoutMetadata(t *testing.T) {
 	}}
 	m.providerKey = "chatgpt"
 	m.modelName = "gpt-unknown"
-	m.fastProviderDefault = true
-	m.fastMode = true
 
 	_, _ = m.ExecuteCommand("/fast")
-	if m.fastMode {
+	if m.effectiveServiceTier() == llm.ServiceTierFast {
 		t.Fatal("expected fast mode disabled")
 	}
 	serviceTier, set := m.currentServiceTier()
@@ -3947,7 +3946,7 @@ func TestFastCommandTogglesOpenAIWithoutMetadata(t *testing.T) {
 	m.modelName = "gpt-5.4"
 
 	_, _ = m.ExecuteCommand("/fast")
-	if !m.fastMode {
+	if !(m.effectiveServiceTier() == llm.ServiceTierFast) {
 		t.Fatal("expected fast mode enabled for OpenAI")
 	}
 	serviceTier, set := m.currentServiceTier()
@@ -3965,7 +3964,7 @@ func TestFastCommandTogglesCursorBinWithoutMetadata(t *testing.T) {
 	m.modelName = "grok-4.5-high"
 
 	_, _ = m.ExecuteCommand("/fast")
-	if !m.fastMode {
+	if !(m.effectiveServiceTier() == llm.ServiceTierFast) {
 		t.Fatal("expected fast mode enabled for cursor-bin")
 	}
 	serviceTier, set := m.currentServiceTier()
@@ -3977,7 +3976,7 @@ func TestFastCommandTogglesCursorBinWithoutMetadata(t *testing.T) {
 	}
 
 	_, _ = m.ExecuteCommand("/fast")
-	if m.fastMode {
+	if m.effectiveServiceTier() == llm.ServiceTierFast {
 		t.Fatal("expected fast mode disabled for cursor-bin")
 	}
 	serviceTier, set = m.currentServiceTier()

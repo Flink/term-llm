@@ -13,6 +13,7 @@ import (
 	"github.com/term-llm/term-llm/internal/llm"
 	"github.com/term-llm/term-llm/internal/llm/core"
 	planpkg "github.com/term-llm/term-llm/internal/plan"
+	"github.com/term-llm/term-llm/internal/session/modelevidence"
 	"github.com/term-llm/term-llm/internal/session/notificationdb"
 )
 
@@ -1000,7 +1001,7 @@ func (s *SQLiteStore) recomputeTranscriptMetadata(ctx context.Context, q sqliteQ
 		"updated_at = ?",
 		"summary = ?",
 	}
-	for _, column := range s.contextEstimateColumns() {
+	for _, column := range modelevidence.ContextEstimateColumns(s.hasLastTotalTokens, s.hasLastMessageCount, s.hasLastContextWindow) {
 		set = append(set, column+" = 0")
 	}
 	args := []any{time.Now(), summary}

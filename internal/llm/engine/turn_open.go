@@ -11,6 +11,12 @@ import (
 	"github.com/term-llm/term-llm/internal/runtimeoutput"
 )
 
+func observeMainModelSelection(ctx context.Context, req *core.Request, stream core.Stream, compaction *runCompactionController) {
+	if !compaction.softActive && !req.Ephemeral {
+		core.ObserveStreamModelSelection(ctx, req.SessionID, stream)
+	}
+}
+
 func (e *Engine) requestNativeToolFallback(req *core.Request, planner core.ToolSurfacePlanner, runID string, cause error, committed bool) (bool, string) {
 	if req.NativeToolDiscovery == nil || cause == nil || errors.Is(cause, context.Canceled) || errors.Is(cause, context.DeadlineExceeded) || IsContextOverflowError(cause) {
 		return false, ""

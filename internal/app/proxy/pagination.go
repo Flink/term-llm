@@ -128,5 +128,8 @@ func (s *Service) numberedRequests(w http.ResponseWriter, r *http.Request, q url
 		return
 	}
 	s.requestOutcomes(result.Requests)
-	jsonReply(w, 200, result)
+	jsonReply(w, 200, struct {
+		requestPage
+		Requests []requestView `json:"requests"`
+	}{result, requestViews(result.Requests)})
 }

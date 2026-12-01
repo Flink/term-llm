@@ -10,16 +10,14 @@ import (
 	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/llm"
 	"github.com/term-llm/term-llm/internal/llm/core"
-	"github.com/term-llm/term-llm/internal/llm/providers/opencompat"
+	rp "github.com/term-llm/term-llm/internal/llm/providers/responsesproviders"
+	"github.com/term-llm/term-llm/internal/terminaltext"
 )
 
-type serviceTierOverride int
-
-const (
-	serviceTierInherit serviceTierOverride = iota
-	serviceTierClear
-	serviceTierFast
-)
+type serviceTierOverride struct {
+	tier string
+	set  bool // Explicit standard is distinct from inheriting the provider default.
+}
 
 func (m *Model) providerType() config.ProviderType {
 	if m == nil {
@@ -39,9 +37,6 @@ func (m *Model) isChatGPTProvider() bool {
 }
 
 func (m *Model) supportsServiceTierToggle() bool {
-	if m == nil {
-		return false
-	}
 	switch m.providerType() {
 	case config.ProviderTypeChatGPT, config.ProviderTypeOpenAI, config.ProviderTypeCursorBin:
 		return true
@@ -51,9 +46,6 @@ func (m *Model) supportsServiceTierToggle() bool {
 }
 
 func (m *Model) canLoadModelMetadata() bool {
-	if m == nil {
-		return false
-	}
 	switch m.providerType() {
 	case config.ProviderTypeChatGPT, config.ProviderTypeOpenCodeGo, config.ProviderTypeZen:
 		return true
@@ -64,67 +56,44 @@ func (m *Model) canLoadModelMetadata() bool {
 	}
 }
 
-func (m *Model) canUseFastMetadata() bool {
-	return m != nil && m.isChatGPTProvider()
-}
-
-func (m *Model) currentModelSupportsFast() bool {
-	if m == nil || !m.canUseFastMetadata() || !m.fastMetadataLoaded {
-		return false
+func (m *Model) speedModel() (core.ModelInfo, string, bool) {
+	if !m.isChatGPTProvider() || !m.fastMetadataLoaded {
+		return core.ModelInfo{}, "", false
 	}
-	return chatModelSupportsFast(m.modelMetadata, m.modelName)
-}
-
-func chatModelSupportsFast(models []core.ModelInfo, modelName string) bool {
-	modelName, _ = opencompat.ParseModelEffort(strings.TrimSpace(modelName))
-	for _, model := range models {
-		id, _ := opencompat.ParseModelEffort(strings.TrimSpace(model.ID))
-		if id == modelName && llm.ModelSupportsFast(model) {
-			return true
+	model, tier := rp.ChatGPTCatalogModelServiceTier(m.modelMetadata, m.modelName)
+	base, _, _, _ := rp.SplitCatalogModelEffort(m.modelMetadata, model)
+	for _, info := range m.modelMetadata {
+		if info.ID == base {
+			return info, tier, true
 		}
 	}
-	return false
+	return core.ModelInfo{}, "", false
 }
 
-func (m *Model) configuredFastDefault() bool {
-	if m == nil || m.config == nil {
-		return false
+func (m *Model) effectiveServiceTier() string {
+	if !m.supportsServiceTierToggle() {
+		return ""
 	}
-	pc, ok := m.config.Providers[strings.TrimSpace(m.providerKey)]
-	if !ok {
-		return false
+	info, suffixTier, found := m.speedModel()
+	tier := m.speedOverride.tier
+	if !m.speedOverride.set {
+		tier = suffixTier
+		if tier == "" && m.config != nil {
+			tier = llm.NormalizeServiceTier(m.config.Providers[strings.TrimSpace(m.providerKey)].ServiceTier)
+		}
 	}
-	return llm.NormalizeServiceTier(pc.ServiceTier) == llm.ServiceTierFast
-}
-
-func (m *Model) refreshEffectiveFastMode() {
-	if m == nil {
-		return
+	if found {
+		return llm.ResolveModelServiceTier(info, tier)
 	}
-	switch m.fastOverride {
-	case serviceTierFast:
-		m.fastMode = true
-	case serviceTierClear:
-		m.fastMode = false
-	default:
-		m.fastMode = m.fastProviderDefault
-	}
+	return tier
 }
 
 func (m *Model) currentServiceTier() (string, bool) {
-	if m == nil {
+	if m == nil || !m.speedOverride.set {
+		// An omitted tier lets the provider select its own default or suffix.
 		return "", false
 	}
-	switch m.fastOverride {
-	case serviceTierFast:
-		return llm.ServiceTierFast, true
-	case serviceTierClear:
-		return "", true
-	default:
-		// Omitted means "use the provider default". If there is no configured
-		// service_tier, the provider sends no service_tier field.
-		return "", false
-	}
+	return m.effectiveServiceTier(), true
 }
 
 func (m *Model) loadModelMetadataCmd() tea.Cmd {
@@ -132,31 +101,36 @@ func (m *Model) loadModelMetadataCmd() tea.Cmd {
 		return nil
 	}
 	m.fastMetadataLoading = true
+	provider, key := m.provider, m.providerKey
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		if provider, ok := m.provider.(interface {
+		if lister, ok := provider.(interface {
 			ListModelsWithFreshness(context.Context) ([]core.ModelInfo, bool, error)
 		}); ok {
-			models, fresh, err := provider.ListModelsWithFreshness(ctx)
-			return chatGPTModelsLoadedMsg{models: models, fresh: fresh, err: err}
+			models, fresh, err := lister.ListModelsWithFreshness(ctx)
+			return chatGPTModelsLoadedMsg{providerKey: key, models: models, fresh: fresh, err: err}
 		}
-		provider, ok := m.provider.(interface {
+		lister, ok := provider.(interface {
 			ListModels(context.Context) ([]core.ModelInfo, error)
 		})
 		if !ok {
-			return chatGPTModelsLoadedMsg{err: fmt.Errorf("provider does not expose model metadata")}
+			return chatGPTModelsLoadedMsg{providerKey: key, err: fmt.Errorf("provider does not expose model metadata")}
 		}
-		models, err := provider.ListModels(ctx)
-		return chatGPTModelsLoadedMsg{models: models, fresh: true, err: err}
+		models, err := lister.ListModels(ctx)
+		return chatGPTModelsLoadedMsg{providerKey: key, models: models, fresh: true, err: err}
 	}
 }
 
 func (m *Model) applyChatGPTModelsLoaded(msg chatGPTModelsLoadedMsg) (tea.Model, tea.Cmd) {
+	if msg.providerKey != m.providerKey {
+		return m, nil
+	}
 	m.fastMetadataLoading = false
+	pending := m.pendingSpeedToggle
+	m.pendingSpeedToggle = ""
 	if msg.err != nil {
-		if m.pendingFastToggle {
-			m.pendingFastToggle = false
+		if pending != "" {
 			return m.showFooterError(fmt.Sprintf("Could not load model metadata: %v", msg.err))
 		}
 		return m, nil
@@ -165,33 +139,95 @@ func (m *Model) applyChatGPTModelsLoaded(msg chatGPTModelsLoadedMsg) (tea.Model,
 	m.invalidateModelMentionCatalog()
 	m.fastMetadataLoaded = true
 	m.fastMetadataStale = !msg.fresh
-	m.refreshEffectiveFastMode()
-
-	if m.pendingFastToggle {
-		m.pendingFastToggle = false
-		return m.toggleFast()
+	if pending != "" {
+		return m.toggleServiceTier(pending)
 	}
 	return m, nil
 }
 
-// Store the session preference and forward it to the active loop, whose request
-// was already snapshotted before the user entered /fast.
-func (m *Model) setFastOverride(override serviceTierOverride) {
-	m.fastOverride = override
-	m.refreshEffectiveFastMode()
-	if m.streaming && m.engine != nil {
-		tier, _ := m.currentServiceTier()
-		m.engine.QueueRequestServiceTier(tier)
-	}
+func (m *Model) cmdServiceTier(tier string) (tea.Model, tea.Cmd) {
+	m.setTextareaValue("")
+	return m.toggleServiceTier(tier)
 }
 
-func (m *Model) fastToggleMessage(enabled bool) string {
-	state := "disabled"
+// toggleServiceTier also resolves deferred metadata loads without clearing a new draft.
+func (m *Model) toggleServiceTier(tier string) (tea.Model, tea.Cmd) {
+	if !m.supportsServiceTierToggle() || (tier == llm.ServiceTierUltrafast && !m.isChatGPTProvider()) {
+		return m.unsupportedSpeed(tier)
+	}
+	if m.effectiveServiceTier() == tier {
+		// A configured speed default can be cleared before discovery.
+		return m.setServiceTier(tier, false)
+	}
+	if m.isChatGPTProvider() && !m.fastMetadataLoaded {
+		return m.waitForSpeedMetadata(tier)
+	}
+	if m.isChatGPTProvider() {
+		info, _, _ := m.speedModel()
+		if !core.ModelSupportsSpeedTier(info, tier) {
+			return m.unsupportedSpeed(tier)
+		}
+	}
+	// OpenAI and Cursor retain their Fast toggle without catalog metadata.
+	return m.setServiceTier(tier, true)
+}
+
+func (m *Model) unsupportedSpeed(tier string) (tea.Model, tea.Cmd) {
+	return m.showFooterError(fmt.Sprintf("%s mode is not supported for %s:%s.", core.ServiceTierName(tier), m.providerKey, m.modelName))
+}
+
+func (m *Model) waitForSpeedMetadata(tier string) (tea.Model, tea.Cmd) {
+	m.pendingSpeedToggle = tier
+	if m.fastMetadataLoading {
+		return m.showFooterMuted("Loading model metadata…")
+	}
+	if cmd := m.loadModelMetadataCmd(); cmd != nil {
+		return m.showFooterMutedWithCmd("Loading model metadata…", cmd)
+	}
+	m.pendingSpeedToggle = ""
+	return m.showFooterError("Could not load model metadata; speed support unknown.")
+}
+
+func (m *Model) setServiceTier(tier string, enabled bool) (tea.Model, tea.Cmd) {
+	m.speedOverride = serviceTierOverride{set: true}
 	if enabled {
-		state = "enabled"
+		m.speedOverride.tier = tier
 	}
+	// The active loop already snapshotted its request before the toggle.
+	if m.streaming && m.engine != nil {
+		m.engine.QueueRequestServiceTier(m.speedOverride.tier)
+	}
+	if enabled {
+		return m.showFooterSuccess(m.speedToggleMessage(tier, "enabled"))
+	}
+	return m.showFooterMuted(m.speedToggleMessage(tier, "disabled"))
+}
+
+func (m *Model) speedToggleMessage(tier, state string) string {
+	name := core.ServiceTierName(tier) + " mode"
 	if m.streaming {
-		return fmt.Sprintf("Fast mode %s for the next request.", state)
+		return fmt.Sprintf("%s %s for the next request.", name, state)
 	}
-	return fmt.Sprintf("Fast mode %s.", state)
+	return fmt.Sprintf("%s %s.", name, state)
+}
+
+func (m *Model) availableBuiltInCommands() []Command {
+	info, _, _ := m.speedModel()
+	tiers := llm.ModelSpeedTiers(info)
+	var entries []Command
+	for _, cmd := range AllCommands() {
+		if cmd.Name == "fast" || cmd.Name == "ultrafast" {
+			id := llm.NormalizeServiceTier(cmd.Name)
+			if cmd.Name == "ultrafast" && !core.ModelSupportsSpeedTier(info, id) {
+				continue
+			}
+			for _, tier := range tiers {
+				if tier.ID == id && tier.Description != "" {
+					cmd.Description = terminaltext.SanitizeSingleLine(tier.Description)
+				}
+			}
+		}
+		entries = append(entries, cmd)
+	}
+	return entries
 }

@@ -7,22 +7,39 @@ import (
 	"github.com/term-llm/term-llm/internal/app/proxy/pricing"
 )
 
-func finishPlanAPIEquivalent(in MoneyInput, route Route, observed *ObservedUsage, rates []MoneyRate, catalog catalogMoney) *APIEquivalent {
+func finishPlanAPIEquivalent(in MoneyInput, route Route, observed *ObservedUsage, rates []MoneyRate, catalog catalogMoney, evidence moneyRequestEvidence) *APIEquivalent {
 	catalog = withGrokBuildFallback(route, in.Model, catalog)
+	provider := offlinePriceProvider(route.Upstream)
+	if !isChatGPTAPIEquivalentEndpoint(route) {
+		return planAPIEquivalent(in, observed, rates, provider, catalog, evidence)
+	}
+	if ((in.UsageState == "reported" || in.UsageState == "partial") && evidence.requestTierUnavailable) || (!evidence.requestTierObserved && isOpenAISpeedTier(in.Tier)) {
+		return pricing.APIEquivalentFromMoney(Money{Kind: "unpriced", Reason: "ChatGPT request service tier could not be established; the response tier is not used to infer a speed tier."}, in.Model)
+	}
+	switch evidence.requestedTier {
+	case "":
+		if evidence.requestTierObserved {
+			in.Tier = "default"
+		}
+	case "standard", "auto":
+		in.Tier = "default"
+	default:
+		in.Tier = evidence.requestedTier
+	}
+	equivalent := planAPIEquivalent(in, observed, rates, "openai", catalog, evidence)
+	equivalent.Reason += " ChatGPT API equivalents use public OpenAI API rates for the exact response model; this does not assert the same product or charge."
+	if evidence.requestedTier != "" {
+		equivalent.Reason += " The service tier came from the request, not the response."
+	}
+	return equivalent
+}
+
+func planAPIEquivalent(in MoneyInput, observed *ObservedUsage, rates []MoneyRate, provider string, catalog catalogMoney, evidence moneyRequestEvidence) *APIEquivalent {
 	if equivalent := pricing.PlanAPIEquivalent(in, rates); equivalent.Kind != "unpriced" || in.Model == "" || (in.Tier == "" && catalog == nil) {
 		return equivalent
 	}
-	provider := offlinePriceProvider(route.Upstream)
-	chatgpt := isChatGPTAPIEquivalentEndpoint(route)
-	if chatgpt {
-		provider = "openai"
-	}
-	m := finishTokenMoney(pricing.APIEquivalentInput(in), observed, rates, provider, catalog)
-	equivalent := pricing.APIEquivalentFromMoney(m, in.Model)
-	if chatgpt {
-		equivalent.Reason += " ChatGPT usage mapped to public OpenAI API rates for the exact response model and tier; this does not assert the same product or charge."
-	}
-	return equivalent
+	m := finishTokenMoney(pricing.APIEquivalentInput(in), observed, rates, provider, catalog, evidence)
+	return pricing.APIEquivalentFromMoney(m, in.Model)
 }
 
 // Account-backed ChatGPT has an explicit public API comparison, not an API

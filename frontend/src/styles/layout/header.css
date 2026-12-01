@@ -284,9 +284,8 @@
 .effort-meter {
   display: inline-flex;
   align-items: flex-end;
-  gap: 0.8px;
-  flex: 0 0 8px;
-  width: 8px;
+  gap: 1px;
+  flex: none;
   height: 12px;
   margin-left: 0.34rem;
   overflow: visible;
@@ -294,11 +293,11 @@
 
 .effort-meter-bar {
   display: block;
-  width: 1.4px;
-  min-width: 1.4px;
+  width: 1.5px;
+  min-width: 1.5px;
   border-radius: var(--radius-xs);
   background: currentcolor;
-  opacity: 0.22;
+  opacity: 0.32;
   transition: opacity 0.15s ease;
 }
 
@@ -338,17 +337,12 @@
   opacity: 0.52;
 }
 
-.narrow-header-action[data-effort-level='auto'] .effort-meter {
-  opacity: 0.46;
-}
-
 .model-chip[data-chip='model'] .chip-trigger {
   max-width: 174px;
 }
 
 .model-chip[data-chip='model'] .chip-label {
   flex: 0 1 auto;
-  max-width: 132px;
   line-height: 1.3;
 }
 
@@ -459,6 +453,7 @@ dialog.chip-popover::backdrop {
   z-index: var(--z-runtime-popover);
   white-space: normal;
   min-width: 280px;
+  max-height: min(30rem, calc(var(--app-height) - 1rem));
   padding: 0.75rem;
 }
 
@@ -570,6 +565,114 @@ dialog.chip-popover::backdrop {
   color: var(--text-muted);
 }
 
+.runtime-speed-badge {
+  flex: none;
+  margin-left: 0.35rem;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-full);
+  padding: 0.1rem 0.36rem;
+  background: var(--speed-bg, var(--surface));
+  color: var(--speed-ink, var(--text-muted));
+  font-size: 0.68rem;
+  font-weight: 650;
+  line-height: 1.2;
+}
+
+[data-speed='priority'],
+.runtime-popover-fast-toggle {
+  --speed-ink: var(--speed-fast-color, var(--text));
+  --speed-bg: var(--speed-fast-bg, var(--speed-tier-bg));
+}
+
+[data-speed='ultrafast'] {
+  --speed-ink: var(--speed-ultrafast-color, var(--text));
+  --speed-bg: var(--speed-ultrafast-bg, var(--speed-tier-bg));
+}
+
+.speed-label {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.3rem;
+}
+
+.speed-label small,
+.speed-option small {
+  color: var(--text-muted);
+  font-size: 0.7rem;
+  font-weight: 500;
+}
+
+.speed-segments {
+  --segment-inset: 3px;
+
+  display: flex;
+  gap: var(--segment-inset);
+  padding: var(--segment-inset);
+  border-radius: var(--radius-lg);
+  background: var(--surface-3);
+}
+
+.speed-option {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.speed-option input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+}
+
+.speed-option > span {
+  display: grid;
+  align-content: center;
+  min-height: 2.75rem;
+  border-radius: calc(var(--radius-lg) - var(--segment-inset));
+  padding: 0.25rem 0.1rem;
+  text-align: center;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  font-weight: 650;
+}
+
+.speed-option input:checked + span {
+  background: var(--speed-bg, var(--segment-thumb-bg));
+  box-shadow:
+    inset 0 0 0 1px var(--border),
+    var(--shadow-soft);
+  color: var(--speed-ink, var(--text));
+}
+
+.speed-option input:focus-visible + span {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.speed-description,
+.speed-notice {
+  font-size: 0.75rem;
+}
+
+.speed-description {
+  min-height: 1lh;
+  margin: 0.35rem 0.1rem 0;
+  color: var(--text-muted);
+}
+
+.speed-notice {
+  padding: 0.42rem 0.55rem;
+  border: 1px solid var(--state-active-border);
+  border-radius: var(--radius-md);
+  background: var(--state-active-bg);
+  color: var(--text);
+}
+
 .runtime-popover-fast-row {
   display: flex;
   align-items: center;
@@ -611,13 +714,13 @@ dialog.chip-popover::backdrop {
 }
 
 .runtime-popover-fast-toggle[aria-checked='true'] {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 14%, var(--surface-3));
+  border-color: var(--speed-ink);
+  background: var(--speed-bg);
 }
 
 .runtime-popover-fast-toggle[aria-checked='true'] span {
   transform: translateX(0.98rem);
-  background: var(--text);
+  background: var(--speed-ink);
 }
 
 .runtime-popover-fast-toggle:focus-visible {
@@ -926,6 +1029,10 @@ dialog.chip-popover::backdrop {
 }
 
 @media (width >= 768px) {
+  .model-chip .chip-trigger[data-speed-badge] {
+    max-width: 16rem;
+  }
+
   .chip-popover-runtime {
     max-height: min(520px, calc(var(--app-height) - 1rem));
   }

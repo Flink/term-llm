@@ -60,12 +60,12 @@ func headerForSession(meta *session.Session) Header {
 	}
 	h.ReasoningEffort, h.Agent = meta.ReasoningEffort, meta.Agent
 	h.CompactionSeq, h.CompactionCount = meta.CompactionSeq, meta.CompactionCount
-	provider := meta.ProviderKey
-	if provider == "" {
-		provider = meta.Provider
-	}
-	h.CurrentModel = modelInfo(provider, meta.Model, meta.ReasoningEffort, meta.ReasoningMode, meta.Agent)
+	h.CurrentModel = SessionModel(meta)
+	// A current tier observation alone is not evidence of an earlier tier.
 	h.InitialModel = h.CurrentModel
+	if meta.LastModelSelection != nil {
+		h.InitialModel.ServiceTier = ""
+	}
 	return h
 }
 

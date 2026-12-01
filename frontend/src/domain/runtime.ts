@@ -7,7 +7,7 @@ export interface ModelOption {
   provider?: string;
   efforts?: string[];
   reasoning_modes?: string[];
-  service_tiers?: Array<{ id?: string; name?: string } | string | null>;
+  service_tiers?: Array<{ id?: string; name?: string; description?: string } | string | null>;
   additional_speed_tiers?: string[];
   service_tier?: string;
   default_effort?: string;
@@ -80,23 +80,92 @@ export function supportsReasoningMode(model: ModelOption | undefined, mode: stri
   return Boolean(model?.reasoning_modes?.includes(mode));
 }
 
-const normalizeServiceTier = (value: unknown): string => {
-  const tier = String(value || '')
-    .trim()
-    .toLowerCase();
-  return tier === 'fast' ? 'priority' : tier;
-};
+export const FAST_TIER = 'priority';
+export const ULTRAFAST_TIER = 'ultrafast';
 
-export function isFastServiceTier(value: unknown): boolean {
-  return normalizeServiceTier(value) === 'priority';
+export function normalizeServiceTier(value: unknown): string {
+  const tier = String(value || '').trim();
+  switch (tier.toLowerCase()) {
+    case 'fast':
+    case FAST_TIER:
+      return FAST_TIER;
+    case ULTRAFAST_TIER:
+      return ULTRAFAST_TIER;
+    default:
+      return tier;
+  }
 }
 
-export function supportsFastMode(model: ModelOption | undefined): boolean {
-  return Boolean(
-    model?.service_tiers?.some((tier) =>
-      isFastServiceTier(tier && typeof tier === 'object' ? tier.id : tier),
-    ) || model?.additional_speed_tiers?.some(isFastServiceTier),
-  );
+export interface SpeedTier {
+  id: string;
+  name: string;
+  description: string;
+}
+
+export function speedTierName(id: string): string {
+  if (id === FAST_TIER) return 'Fast';
+  if (id === ULTRAFAST_TIER) return 'Ultrafast';
+  return id || 'Standard';
+}
+
+export function modelSpeedTiers(model: ModelOption | undefined): SpeedTier[] {
+  const tiers = new Map<string, SpeedTier>();
+  for (const entry of [...(model?.service_tiers || []), ...(model?.additional_speed_tiers || [])]) {
+    const info = typeof entry === 'string' ? { id: entry } : entry;
+    const id = normalizeServiceTier(info?.id);
+    if (!id || tiers.has(id)) continue;
+    tiers.set(id, {
+      id,
+      name: info?.name?.trim() || speedTierName(id),
+      description: info?.description || '',
+    });
+  }
+  const rank = (id: string) => (id === FAST_TIER ? 0 : id === ULTRAFAST_TIER ? 1 : 2);
+  return [...tiers.values()].sort((a, b) => rank(a.id) - rank(b.id));
+}
+
+export function resolveSpeedTier(tiers: SpeedTier[], preferred: string): string {
+  if (tiers.some(({ id }) => id === preferred)) return preferred;
+  if (preferred === ULTRAFAST_TIER && tiers.some(({ id }) => id === FAST_TIER)) return FAST_TIER;
+  return '';
+}
+
+export function selectableSpeedTiers(model: ModelOption | undefined): SpeedTier[] {
+  return modelSpeedTiers(model).filter(({ id }) => id === FAST_TIER || id === ULTRAFAST_TIER);
+}
+
+/** A configured provider tier is inherited, even when it is not a speed option. */
+export function configuredServiceTier(provider: ModelOption | undefined): string {
+  return normalizeServiceTier(provider?.service_tier);
+}
+
+export function isChatGPTProvider(provider: ModelOption | undefined, fallbackID: string): boolean {
+  return provider?.type === 'chatgpt' || (provider?.id || fallbackID) === 'chatgpt';
+}
+
+export type ModelLookup = (id: string) => ModelOption | undefined;
+
+export function resolveRuntimeModel(
+  rawModel: string,
+  effort: string,
+  lookup: ModelLookup,
+  chatGPT: boolean,
+): { model: string; effort: string; info?: ModelOption; suffixTier?: string } {
+  const value = rawModel.trim();
+  const separate = effort.trim().toLowerCase();
+  const exact = lookup(value);
+  if (exact) return { model: value, effort: separate, info: exact };
+  const speed = chatGPT ? /^(.+)-(fast|ultrafast)$/.exec(value) : null;
+  if (speed) {
+    const candidate = resolveRuntimeModel(speed[1], effort, lookup, false);
+    const tier = normalizeServiceTier(speed[2]);
+    if (selectableSpeedTiers(candidate.info).some(({ id }) => id === tier)) {
+      return { ...candidate, suffixTier: tier };
+    }
+    return { model: value, effort: separate };
+  }
+  const split = splitModelEffort(value, separate);
+  return { ...split, info: lookup(split.model) };
 }
 
 export interface RuntimeSelection {
@@ -104,41 +173,41 @@ export interface RuntimeSelection {
   model: string;
   effort: string;
   reasoningMode: string;
-  fast: boolean;
+  speedTier?: string;
 }
 export function applyRuntimeToRequest(
   body: Record<string, unknown>,
   active: Partial<RuntimeSelection>,
   selected: RuntimeSelection,
-  modelInfo?: ModelOption,
+  lookup: ModelLookup = () => undefined,
   providerInfo?: ModelOption,
 ): void {
-  const split = splitModelEffort(selected.model, selected.effort);
-  const values = advertisedEfforts(modelInfo);
-  const effort = effectiveEffort(split.effort, values);
-  if (split.model) body.model = split.model;
-  const { provider } = selected;
+  const provider = selected.provider;
+  const chatGPT = isChatGPTProvider(providerInfo, provider || active.provider || '');
+  const previous = resolveRuntimeModel(active.model || '', active.effort || '', lookup, chatGPT);
+  const target = resolveRuntimeModel(
+    selected.model ||
+      (!provider || provider === active.provider ? active.model || '' : '') ||
+      defaultModel(providerInfo),
+    selected.effort,
+    lookup,
+    chatGPT,
+  );
+  const values = advertisedEfforts(target.info);
+  const effort = effectiveEffort(selected.model ? target.effort : selected.effort, values);
+  if (selected.model && target.model) body.model = target.model;
   const differs =
     (provider && provider !== active.provider) ||
-    (split.model &&
-      splitModelEffort(split.model, effort).model !==
-        splitModelEffort(active.model || '', active.effort).model) ||
+    (selected.model && target.model !== previous.model) ||
     (effort && effort !== active.effort);
   if (provider || active.provider || differs)
     body.provider = provider || active.provider || undefined;
-  const requestEffort =
-    effort ||
-    (!differs &&
-      effectiveEffort(
-        String(active.effort || '')
-          .trim()
-          .toLowerCase(),
-        values,
-      ));
+  const requestEffort = effort || (!differs && effectiveEffort(previous.effort, values));
   if (requestEffort) body.reasoning_effort = requestEffort;
   if (differs) body.model_swap = { mode: 'auto', fallback: 'handover' };
-  if (supportsReasoningMode(modelInfo, selected.reasoningMode))
+  if (supportsReasoningMode(target.info, selected.reasoningMode))
     body.reasoning = { mode: selected.reasoningMode === 'pro' ? 'pro' : 'standard' };
-  if (supportsFastMode(modelInfo) && !isFastServiceTier(providerInfo?.service_tier))
-    body.service_tier = selected.fast ? 'priority' : '';
+  const tiers = selectableSpeedTiers(target.info);
+  if (target.info && (chatGPT || tiers.length) && !configuredServiceTier(providerInfo))
+    body.service_tier = resolveSpeedTier(tiers, selected.speedTier ?? target.suffixTier ?? '');
 }

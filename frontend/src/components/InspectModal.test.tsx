@@ -444,3 +444,30 @@ describe('web inspect', () => {
     expect(await screen.findByText('Transcript blocks')).toBeVisible();
   });
 });
+
+describe('InspectModal model speed', () => {
+  it('renders both tiers in the model panel and the change separator', async () => {
+    const from = {
+      provider: 'chatgpt',
+      model: 'gpt-6.2-sol',
+      effort: 'high',
+      service_tier: 'priority',
+    } as const;
+    const to = { ...from, service_tier: 'ultrafast' } as const;
+    const data = snapshot('s1', [
+      block('m1.p0.model_change', 'model_change', { model_change: { from, to } }),
+    ]);
+    data.header.initial_model = from;
+    data.header.current_model = to;
+    fixture(data);
+    const panel = await screen.findByRole('region', { name: 'Model' });
+    expect(within(panel).getByText('fast').getAttribute('data-speed')).toBe('priority');
+    expect(within(panel).getByText('ultrafast').getAttribute('data-speed')).toBe('ultrafast');
+    expect(panel.textContent).toContain('Now:');
+    const marker = screen.getByRole('separator', { name: /model change:.*fast.*→.*ultrafast/i });
+    expect(within(marker).getByText('fast').classList.contains('runtime-speed-badge')).toBe(true);
+    expect(within(marker).getByText('ultrafast').classList.contains('runtime-speed-badge')).toBe(
+      true,
+    );
+  });
+});

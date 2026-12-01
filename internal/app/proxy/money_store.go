@@ -469,6 +469,7 @@ func (s *Service) moneyAPI(w http.ResponseWriter, r *http.Request, path string) 
 // an invented zero, and configured plan traffic is not proof of zero overage.
 func (s *Service) finalizeMoney(rec *Record, route Route) {
 	rec.Provider = route.Name
+	rec.SpeedTierBasis = requestSpeedTierBasis(rec.Usage, route)
 	input := MoneyInput{Billing: route.Billing, Provider: route.Name, UsageState: "unknown", RefusedBeforeDispatch: rec.Outcome == "denied"}
 	if money := reportedVeniceMoney(rec, input); money != nil {
 		rec.Money = money
@@ -492,7 +493,7 @@ func (s *Service) finalizeMoney(rec *Record, route Route) {
 		rec.Money = &Money{Billing: route.Billing, Kind: "unmeasured", Reason: "Price settings unavailable; no zero assumed."}
 		return
 	}
-	money := finishRequestMoneyUsingCatalog(input, route, rec.Usage, settings.Rates, s.catalogMoney(route))
+	money := finishRequestMoneyWithEvidence(input, route, rec.Usage, settings.Rates, s.catalogMoney(route), requestPricingEvidence(rec, route))
 	rec.Money = &money
 }
 

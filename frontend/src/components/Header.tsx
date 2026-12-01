@@ -3,17 +3,20 @@ import { useStore } from '../app/context';
 import {
   compactModelLabel,
   defaultModel,
-  defaultProvider,
-  isFastServiceTier,
-  splitModelEffort,
+  selectableSpeedTiers,
+  configuredServiceTier,
+  isChatGPTProvider,
+  resolveSpeedTier,
+  speedTierName,
+  resolveRuntimeModel,
   supportedEfforts,
-  supportsFastMode,
 } from '../domain/runtime';
 import { planSummary } from '../domain/plan';
 import { observePopoverPosition, positionPopover } from '../platform/browser';
 import { containPopoverScroll } from '../platform/popover-scroll';
 import { Icon } from './Icon';
 import { SelectControl } from './SelectControl';
+import { RuntimeSpeedControl } from './RuntimeSpeedControl';
 import { ContextMeter } from './ContextMeter';
 import { lazyComponent } from './lazyComponent';
 import { HeaderBreadcrumb } from './HeaderBreadcrumb';
@@ -60,27 +63,47 @@ function RuntimePicker() {
   // The selected runtime is the target of an in-progress model swap. Keep it
   // visible while the durable session still reports the previous runtime; if
   // cancelled, the selected target remains ready for the next reply.
-  const selectedProvider =
-    store.selectedProvider.value || (locked ? store.activeSession.value?.activeProvider || '' : '');
-  const provider =
-    store.providers.value.find((entry) => entry.id === selectedProvider) ||
-    defaultProvider(store.providers.value);
+  const selectedProvider = store.selectedProvider.value || session?.activeProvider || '';
+  const provider = store.runtime.providerFor(selectedProvider);
   const selectedModel =
-    store.selectedModel.value || (locked ? store.activeSession.value?.activeModel || '' : '');
+    store.selectedModel.value ||
+    (session?.activeProvider === selectedProvider ? session?.activeModel || '' : '');
   const fallbackModel = defaultModel(provider);
-  const split = splitModelEffort(
+  const providerID = provider?.id || selectedProvider;
+  const chatGPTModel = isChatGPTProvider(provider, providerID);
+  const selection = resolveRuntimeModel(
     selectedModel || fallbackModel,
-    store.selectedEffort.value || store.activeSession.value?.activeEffort || '',
+    store.selectedEffort.value || session?.activeEffort || '',
+    (id) => store.runtime.modelFor(providerID, id),
+    chatGPTModel,
   );
-  const model = store.runtime.modelFor(selectedProvider, split.model);
+  const model = selection.info;
   const runtimePending =
-    store.runtime.modelsLoadingProvider.value === selectedProvider &&
-    !store.runtime.modelCatalogs.value[selectedProvider];
+    store.runtime.modelsLoadingProvider.value === providerID &&
+    !store.runtime.modelCatalogs.value[providerID];
   const efforts = supportedEfforts(model);
-  const effort = split.effort && efforts.includes(split.effort) ? split.effort : '';
-  const fastSupported = supportsFastMode(model);
-  const providerFast = isFastServiceTier(provider?.service_tier);
-  const fast = providerFast || (fastSupported && store.selectedFast.value);
+  const effort = efforts.includes(selection.effort) ? selection.effort : '';
+  const tiers = selectableSpeedTiers(model);
+  const providerTier = configuredServiceTier(provider);
+  const preferredTier = store.runtime.preferredSpeedTier.value;
+  const speedTier =
+    providerTier && (!chatGPTModel || !model || !['priority', 'ultrafast'].includes(providerTier))
+      ? providerTier
+      : resolveSpeedTier(tiers, providerTier || (preferredTier ?? selection.suffixTier ?? ''));
+  const [speedNotice, setSpeedNotice] = useState('');
+  const speedModelID = model?.id;
+  const speedModelKey = speedModelID ? `${providerID}:${speedModelID}` : '';
+  const prevSpeedModel = useRef(speedModelKey);
+  useEffect(() => {
+    if (!speedModelKey || !speedModelID || speedModelKey === prevSpeedModel.current) return;
+    const changedModel = Boolean(prevSpeedModel.current);
+    prevSpeedModel.current = speedModelKey;
+    setSpeedNotice(
+      open && changedModel && !providerTier && preferredTier && preferredTier !== speedTier
+        ? `${speedTierName(preferredTier)} isn't available for ${speedModelID}, so speed fell back to ${speedTierName(speedTier)}.`
+        : '',
+    );
+  }, [open, preferredTier, providerTier, speedModelID, speedModelKey, speedTier]);
   useLayoutEffect(() => {
     if (!open || !trigger.current || !popover.current) return;
     positionPopover(trigger.current, popover.current);
@@ -96,12 +119,17 @@ function RuntimePicker() {
     const panel = popover.current;
     if (panel && typeof panel.close === 'function') panel.close();
     setOpen(false);
+    setSpeedNotice('');
     trigger.current?.focus({ preventScroll: true });
   };
-  const baseDisplayModel = compactModelLabel(model?.name || split.model) || 'Auto';
-  const displayModel = runtimePending
-    ? 'Loading runtime…'
-    : `${baseDisplayModel}${fast && !/-fast$/i.test(baseDisplayModel) ? '-fast' : ''}`;
+  const baseDisplayModel = compactModelLabel(model?.name || selection.model) || 'Auto';
+  const displayModel = runtimePending ? 'Loading runtime…' : baseDisplayModel;
+  const speedBadge =
+    runtimePending ||
+    !speedTier ||
+    ['auto', 'default', 'standard'].includes(speedTier.toLowerCase())
+      ? ''
+      : speedTierName(speedTier).toLowerCase();
   const picker = (
     <div class={`model-picker ${locked ? 'locked' : ''}`}>
       <div class="model-chip model-chip-primary" data-chip="model">
@@ -109,10 +137,11 @@ function RuntimePicker() {
           ref={trigger}
           type="button"
           class="chip-trigger narrow-header-action header-action"
+          data-speed-badge={speedBadge ? true : undefined}
           aria-haspopup="dialog"
           aria-controls={popoverID}
           aria-expanded={open}
-          aria-label={`Runtime settings: ${displayModel}${effort ? `, ${effort} effort` : ''}`}
+          aria-label={`Runtime settings: ${displayModel}${speedBadge ? `, ${speedBadge}` : ''}${effort ? `, ${effort} effort` : ''}`}
           data-effort-level={runtimePending ? 'auto' : effort || 'auto'}
           aria-busy={runtimePending || undefined}
           title={
@@ -129,6 +158,11 @@ function RuntimePicker() {
           <span class={`chip-label ${!selectedModel && fallbackModel ? 'stats-muted' : ''}`}>
             {displayModel}
           </span>
+          {speedBadge && (
+            <span class="runtime-speed-badge" data-speed={speedTier}>
+              {speedBadge}
+            </span>
+          )}
           <EffortMeter />
         </button>
       </div>
@@ -219,25 +253,20 @@ function RuntimePicker() {
             ))}
           </SelectControl>
         </label>
-        {fastSupported && !providerFast && (
-          <div class="runtime-popover-fast-row">
-            <div>
-              <div class="runtime-popover-label">Fast</div>
-              <div id={`${popoverID}-fast-hint`} class="runtime-popover-fast-hint">
-                Use priority processing for this model
-              </div>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              class="runtime-popover-fast-toggle"
-              aria-label="Fast mode"
-              aria-describedby={`${popoverID}-fast-hint`}
-              aria-checked={fast}
-              onClick={() => store.setFast(!fast)}
-            >
-              <span aria-hidden="true" />
-            </button>
+        {!providerTier && (
+          <RuntimeSpeedControl
+            id={popoverID}
+            tiers={tiers}
+            selected={speedTier}
+            onSelect={(tier) => {
+              setSpeedNotice('');
+              store.runtime.setSpeedTier(tier);
+            }}
+          />
+        )}
+        {speedNotice && (
+          <div class="speed-notice" role="status">
+            {speedNotice}
           </div>
         )}
         <div class="runtime-mcp-row runtime-popover-fast-row">

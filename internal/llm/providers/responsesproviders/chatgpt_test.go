@@ -3,6 +3,7 @@ package responsesproviders
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -169,12 +170,52 @@ func TestChatGPTStream_CompactionAnchorDoesNotEmitPromptCacheBreakpoint(t *testi
 	}
 }
 
+func TestChatGPTStream_ColdCatalogResolvesUltrafastSuffix(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	origClient := chatGPTHTTPClient
+	t.Cleanup(func() { chatGPTHTTPClient = origClient })
+	var catalogRequested bool
+	var captured ResponsesRequest
+	chatGPTHTTPClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		var body string
+		switch {
+		case strings.HasSuffix(req.URL.Path, "/models"):
+			catalogRequested = true
+			body = `{"models":[{"slug":"sol","supported_reasoning_levels":["high"],"service_tiers":[{"id":"ultrafast"}]}]}`
+		case strings.HasSuffix(req.URL.Path, "/responses"):
+			if err := json.NewDecoder(req.Body).Decode(&captured); err != nil {
+				return nil, err
+			}
+			body = "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\n"
+		default:
+			return nil, fmt.Errorf("unexpected endpoint: %s", req.URL)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}
+	provider := NewChatGPTProviderWithCreds(&credentials.ChatGPTCredentials{
+		AccessToken: "test-token", AccountID: "test-account", ExpiresAt: time.Now().Add(time.Hour).Unix(),
+	}, "sol-high-ultrafast")
+	stream, err := provider.Stream(t.Context(), Request{Messages: []Message{UserText("hello")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	drainStreamToDone(t, stream)
+	if !catalogRequested || captured.Model != "sol" || captured.ServiceTier != ServiceTierUltrafast || captured.Reasoning.Effort != "high" {
+		t.Fatalf("catalog requested: %v; got %s/%s/%s", catalogRequested, captured.Model, captured.ServiceTier, captured.Reasoning.Effort)
+	}
+}
+
 func TestChatGPTStream_IncludesNormalizedServiceTier(t *testing.T) {
 	origClient := chatGPTHTTPClient
 	defer func() { chatGPTHTTPClient = origClient }()
 
 	var captured ResponsesRequest
 	chatGPTHTTPClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(req.URL.Path, "/models") {
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"models":[{"slug":"gpt-5.5","supported_reasoning_levels":["medium"],"service_tiers":[{"id":"priority"}]}]}`))}, nil
+		}
 		if got := req.Header.Get("originator"); got != "term-llm" {
 			t.Fatalf("originator = %q, want %q", got, chatGPTOriginator)
 		}
@@ -225,6 +266,9 @@ func TestChatGPTStream_IncludesProviderDefaultServiceTier(t *testing.T) {
 
 	var captured ResponsesRequest
 	chatGPTHTTPClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(req.URL.Path, "/models") {
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"models":[{"slug":"gpt-5.5","supported_reasoning_levels":["medium"],"service_tiers":[{"id":"priority"}]}]}`))}, nil
+		}
 		if err := json.NewDecoder(req.Body).Decode(&captured); err != nil {
 			t.Fatalf("decode request: %v", err)
 		}

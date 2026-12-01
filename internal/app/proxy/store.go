@@ -232,6 +232,7 @@ type Record struct {
 	RequestMeta           *requestmeta.Metadata      `json:"request_meta,omitempty"`
 	Usage                 *ObservedUsage             `json:"usage,omitempty"`
 	Money                 *Money                     `json:"money,omitempty"`
+	SpeedTierBasis        string                     `json:"speed_tier_basis,omitempty"`
 	Provider              string                     `json:"provider,omitempty"`
 	App                   string                     `json:"app,omitempty"`
 	ID                    string                     `json:"id"`

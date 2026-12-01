@@ -73,6 +73,18 @@ function transferValues(request: ProxyRequest): [LedgerValue, LedgerValue] {
     byteValue(finished ? request.received : undefined, 'Bytes out (received from upstream)'),
   ];
 }
+function speedTierValue(request: ProxyRequest): LedgerValue | undefined {
+  const tier = request.speed_tier;
+  const source = request.speed_tier_source;
+  if (tier !== 'priority' && tier !== 'ultrafast') return;
+  if (source !== 'requested' && source !== 'reported') return;
+  const label = tier === 'priority' ? 'Fast' : 'Ultrafast';
+  return {
+    text: label.toLowerCase(),
+    title: `${label} service tier (${source === 'requested' ? 'requested' : 'reported by provider'})`,
+  };
+}
+
 function tokenCount(value = -1, partial = false): string {
   return Number.isSafeInteger(value) && value >= 0
     ? `${partial ? '≥' : ''}${value.toLocaleString()}${partial ? ' · partial' : ''}`
@@ -565,7 +577,22 @@ export function requestsView(state: ProxyState, api: ProxyClient, context: UICon
       details.id = `proxy-request-${request.seq}${nested ? '-group' : ''}`;
       if (model) {
         modelLabel.id = `${details.id}-model`;
-        open.setAttribute('aria-describedby', modelLabel.id);
+        const speed = speedTierValue(request);
+        const description = [modelLabel.id];
+        if (speed) {
+          const badge = el('span', speed.text);
+          badge.className = 'request-speed-badge';
+          badge.dataset.speed = request.speed_tier;
+          badge.title = speed.title;
+          open.title += ` · ${speed.title}`;
+          badge.setAttribute('aria-hidden', 'true');
+          const speedDescription = el('span', speed.title);
+          speedDescription.id = `${details.id}-speed`;
+          speedDescription.hidden = true; // Read only through aria-describedby.
+          open.append(badge, speedDescription);
+          description.push(speedDescription.id);
+        }
+        open.setAttribute('aria-describedby', description.join(' '));
       }
       open.setAttribute('aria-controls', details.id);
       details.addEventListener('keydown', (event) => {

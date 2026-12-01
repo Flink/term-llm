@@ -129,3 +129,7 @@ Unknown unversioned schemas fail closed with a structural description and recove
   It preserves existing fences and checkpoints; if the column was absent, older
   turns have no known fence and start at zero. A v76 binary rejects v77 for writes;
   restore a backup to downgrade.
+
+- Session v78 adds `sessions.last_model_selection`, without backfilling turns.
+  The v77 binary rejects v78 for writes; stop older writers before upgrading
+  and restore a backup to downgrade. Read-only v77 opens have no observation.

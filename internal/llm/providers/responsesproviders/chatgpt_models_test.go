@@ -293,3 +293,45 @@ func TestChatGPTCacheIsAccountScoped(t *testing.T) {
 		t.Fatal("expected cache from another account to be rejected")
 	}
 }
+
+func TestChatGPTRequestSpeedCatalogFreshness(t *testing.T) {
+	origClient := chatGPTHTTPClient
+	t.Cleanup(func() { chatGPTHTTPClient = origClient })
+	for _, tc := range []struct {
+		name, model, configured, explicit, wantModel, wantTier string
+		cacheAge                                               time.Duration
+		fetch, fail                                            bool
+	}{
+		{name: "stale suffix", model: "sol-ultrafast", wantModel: "sol", wantTier: "ultrafast", cacheAge: 2 * chatGPTModelsCacheTTL, fetch: true},
+		{name: "stale explicit ultrafast", model: "sol", explicit: "ultrafast", wantModel: "sol", wantTier: "ultrafast", cacheAge: 2 * chatGPTModelsCacheTTL, fetch: true},
+		{name: "stale explicit fast", model: "plain", explicit: "fast", wantModel: "plain", cacheAge: 2 * chatGPTModelsCacheTTL, fetch: true},
+		{name: "cold configured fast steps down", model: "plain", configured: "fast", wantModel: "plain", fetch: true},
+		{name: "fresh snapshot", model: "sol-ultrafast", wantModel: "sol-ultrafast", cacheAge: time.Second},
+		{name: "fetch failure uses stale catalog", model: "sol", explicit: "ultrafast", wantModel: "sol", wantTier: "priority", cacheAge: 2 * chatGPTModelsCacheTTL, fetch: true, fail: true},
+		{name: "literal refreshed ID wins", model: "sol-fast", wantModel: "sol-fast", cacheAge: 2 * chatGPTModelsCacheTTL, fetch: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("XDG_DATA_HOME", t.TempDir())
+			if tc.cacheAge > 0 {
+				if err := saveChatGPTModelsCache(chatGPTModelsCache{AccountID: "test-account", FetchedAt: time.Now().Add(-tc.cacheAge), ClientVersion: chatGPTModelsClientVersion,
+					Models: []ModelInfo{{ID: "sol", AdditionalSpeedTiers: []string{"fast"}}, {ID: "plain", AdditionalSpeedTiers: []string{"fast"}}},
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			calls := 0
+			chatGPTHTTPClient = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				calls++
+				if tc.fail {
+					return nil, errors.New("catalog unavailable")
+				}
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"models":[{"slug":"sol","service_tiers":[{"id":"priority"},{"id":"ultrafast"}]},{"slug":"plain"},{"slug":"sol-fast"}]}`))}, nil
+			})}
+			p := NewChatGPTProviderWithCredsAndOptions(&credentials.ChatGPTCredentials{AccessToken: "test", AccountID: "test-account", ExpiresAt: time.Now().Add(time.Hour).Unix()}, tc.model, ChatGPTProviderOptions{ServiceTier: tc.configured})
+			model, _, tier := p.requestModelSelection(context.Background(), Request{ServiceTier: tc.explicit})
+			if model != tc.wantModel || tier != tc.wantTier || calls > 1 || (calls == 1) != tc.fetch {
+				t.Fatalf("model=%q, tier=%q, catalog calls=%d; want %q, %q, fetch=%t", model, tier, calls, tc.wantModel, tc.wantTier, tc.fetch)
+			}
+		})
+	}
+}

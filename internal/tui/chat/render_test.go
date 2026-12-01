@@ -2138,14 +2138,26 @@ func TestRenderStreamingInline_TextToPendingToolUsesBlankLine(t *testing.T) {
 	}
 }
 
-func TestRenderStatusLineShowsFastMode(t *testing.T) {
+func TestRenderStatusLineShowsSpeed(t *testing.T) {
 	m := newTestChatModel(true)
 	m.width = 80
-	m.fastMode = true
-
-	line := ui.StripANSI(m.renderStatusLine())
-	if !strings.Contains(line, "fast") {
-		t.Fatalf("expected fast in status line, got %q", line)
+	m.providerKey = "openai"
+	for _, tc := range []struct{ tier, label string }{
+		{llm.ServiceTierFast, "fast"},
+		{llm.ServiceTierUltrafast, "ultrafast"},
+		{"", ""},
+	} {
+		m.speedOverride = serviceTierOverride{tier: tc.tier, set: true}
+		line := ui.StripANSI(m.renderStatusLine())
+		if strings.Contains(line, "ultrafast") != (tc.label == "ultrafast") || strings.Contains(line, " · fast") != (tc.label == "fast") {
+			t.Fatalf("unexpected status for speed %q: %q", tc.tier, line)
+		}
+		if tc.label != "" {
+			segments := m.appendStatusModeSegments(nil, m.statusStyles())
+			if !slices.ContainsFunc(segments, func(seg statusSegment) bool { return seg.text == tc.label }) {
+				t.Errorf("speed label %q should use the terminal's default foreground, got %+v", tc.label, segments)
+			}
+		}
 	}
 }
 

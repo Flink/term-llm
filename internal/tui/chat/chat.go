@@ -159,10 +159,11 @@ type Model struct {
 	height int
 
 	// Components
-	textarea textarea.Model
-	spinner  spinner.Model
-	styles   *ui.Styles
-	keyMap   KeyMap
+	textarea      textarea.Model
+	spinner       spinner.Model
+	styles        *ui.Styles
+	lightTerminal bool
+	keyMap        KeyMap
 
 	// Session state
 	store    session.Store     // Session storage backend
@@ -381,13 +382,11 @@ type Model struct {
 	modelMentionResolver  func() []mentions.ModelProvider
 
 	searchEnabled           bool // Web search toggle
-	fastMode                bool // Effective ChatGPT/OpenAI fast service-tier state shown in the footer
-	fastProviderDefault     bool // Provider config requests fast by default; inherited unless overridden in-session
-	fastOverride            serviceTierOverride
-	fastMetadataLoaded      bool // ChatGPT model metadata has been loaded
-	fastMetadataStale       bool // Loaded metadata came from stale cache and should refresh in background
-	fastMetadataLoading     bool // Metadata load command is in flight
-	pendingFastToggle       bool // User requested /fast while waiting for metadata
+	speedOverride           serviceTierOverride
+	fastMetadataLoaded      bool   // ChatGPT model metadata has been loaded
+	fastMetadataStale       bool   // Loaded metadata came from stale cache and should refresh in background
+	fastMetadataLoading     bool   // Metadata load command is in flight
+	pendingSpeedToggle      string // Requested tier while waiting for metadata
 	modelMetadata           []core.ModelInfo
 	forceExternalSearch     bool     // Force external search tools even if provider supports native
 	disableExternalWebFetch bool     // Disable external read_url injection even when provider lacks native fetch
@@ -819,9 +818,10 @@ type autoSendMsg struct{}
 type inlineCompletionRenderedMsg struct{}
 
 type chatGPTModelsLoadedMsg struct {
-	models []core.ModelInfo
-	fresh  bool
-	err    error
+	providerKey string
+	models      []core.ModelInfo
+	fresh       bool
+	err         error
 }
 
 // AskUserRequestMsg triggers an inline ask_user prompt.
@@ -1096,20 +1096,16 @@ func NewWithFastProviderAndApproval(cfg *config.Config, provider core.Provider, 
 		mcpManager.SetStatusChannel(mcpStatusChan)
 	}
 
-	fastProviderDefault := false
-	fastMode := false
 	var modelMetadata []core.ModelInfo
 	fastMetadataLoaded := false
 	providerIsChatGPT := false
 	providerType := config.ProviderType("")
 	if pc, ok := cfg.Providers[providerKey]; ok {
 		providerType = config.InferProviderType(providerKey, pc.Type)
-		fastProviderDefault = llm.NormalizeServiceTier(pc.ServiceTier) == llm.ServiceTierFast
 	} else {
 		providerType = config.InferProviderType(providerKey, "")
 	}
 	providerIsChatGPT = providerType == config.ProviderTypeChatGPT
-	fastMode = fastProviderDefault
 	fastMetadataStale := false
 	if providerIsChatGPT || llm.UsesDelegatedModelCatalog(cfg, providerKey) {
 		if cached, fresh, err := cachedOAuthPickerModels(cfg, providerKey); err == nil && len(cached) > 0 {
@@ -1174,8 +1170,6 @@ func NewWithFastProviderAndApproval(cfg *config.Config, provider core.Provider, 
 		forceExternalSearch:      forceExternalSearch,
 		disableExternalWebFetch:  disableExternalWebFetch,
 		searchEnabled:            searchEnabled,
-		fastMode:                 fastMode,
-		fastProviderDefault:      fastProviderDefault,
 		fastMetadataLoaded:       fastMetadataLoaded,
 		fastMetadataStale:        fastMetadataStale,
 		modelMetadata:            modelMetadata,
@@ -1927,7 +1921,7 @@ func (m *Model) Init() tea.Cmd {
 	// Update textarea height for any initial text
 	m.updateTextareaHeight()
 
-	baseCmds := []tea.Cmd{m.passiveCommand(textarea.Blink), m.passiveCommand(m.spinner.Tick)}
+	baseCmds := []tea.Cmd{m.passiveCommand(textarea.Blink), m.passiveCommand(m.spinner.Tick), tea.RequestBackgroundColor}
 	if m.reloadContinuation != nil {
 		baseCmds = append(baseCmds, func() tea.Msg { return ReloadResumeMsg{} })
 	}
@@ -2295,6 +2289,10 @@ func (m *Model) Update(msg tea.Msg) (model tea.Model, cmd tea.Cmd) {
 		m.dropHiddenAttention()
 		cmd = tea.Batch(cmd, attentionCmd)
 	}()
+	if bg, ok := msg.(tea.BackgroundColorMsg); ok {
+		m.lightTerminal = !bg.IsDark()
+		return m, nil
+	}
 	if _, ok := msg.(ReloadResumeMsg); ok {
 		return m.resumeAfterReload()
 	}

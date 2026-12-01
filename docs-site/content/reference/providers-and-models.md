@@ -356,9 +356,11 @@ OpenAI-compatible providers remain HTTP/SSE by default. WebSocket defaults are n
 term-llm models --provider chatgpt
 term-llm ask --provider chatgpt:gpt-6-astra "Explain this design"
 term-llm ask --provider chatgpt:gpt-6-astra-fast "Explain this design"
+# If your catalog lists Ultrafast for this model:
+term-llm ask --provider chatgpt:gpt-6.2-sol-high-ultrafast "Explain this design"
 ```
 
-The `-fast` suffix requests the fast/priority service tier; it does not select `fast_model` or a different model. Support depends on the model/account. Choose reasoning effort from the catalog's advertised values rather than assuming every GPT-family suffix is available. Astra's bundled context recommendation is 372K, with an 872K fallback maximum; the account's known maximum and explicit configuration govern the selected budget as described below.
+The `-fast` and `-ultrafast` suffixes request the Fast (`priority`) and Ultrafast service tiers, not a different model or `fast_model`. Place the speed suffix after the optional reasoning effort. `term-llm models -p chatgpt` shows the speeds and efforts available to your account. An exact catalog ID takes precedence; a suffix that the base model doesn't advertise is treated as part of the literal model name. Astra's bundled context recommendation is 372K, with an 872K fallback maximum; the account's known maximum and explicit configuration govern the selected budget as described below.
 
 Do not infer public OpenAI API support, pricing, or advanced Responses controls from an OAuth catalog entry. Those paths have separate capability gates.
 
@@ -684,7 +686,7 @@ Use `base_url` when the standard `/chat/completions` path should be appended aut
 | `fast_provider` | string | Optional provider key to use when the `fast_model` should run on a different configured provider than this one. Without `fast_model`, the target provider's own fast model is used. |
 | `use_previous_response_id` | bool | `type: openai` only (including custom Responses endpoints). Default `true`. Set `false` to omit response-ID continuation and replay full history over HTTP/SSE or WebSocket. Keep encrypted reasoning enabled for replay. See [Responses API continuation](/reference/configuration/#responses-api-continuation). |
 | `request_encrypted_reasoning` | bool | `type: openai` only (including custom Responses endpoints). Default `true`. Set `false` to omit the encrypted-reasoning include while keeping `previous_response_id` continuation. Saved/unsolicited reasoning is still replayed, but full-history recovery may lack reasoning state. See [Encrypted reasoning requests](/reference/configuration/#encrypted-reasoning-requests). |
-| `service_tier` | string | Optional Responses API service tier for built-in `openai` and `chatgpt` providers. Use `fast` or `priority` to request fast/priority service where the selected model supports it. Omit the field to send no service tier. |
+| `service_tier` | string | Optional Responses API tier for built-in `openai` and `chatgpt` providers. Use `fast` or `priority` for Fast, or `ultrafast` for ChatGPT models/accounts that advertise it. |
 | `context_window` | int | Override context window size in tokens. For ChatGPT, overrides the shipped context target, capped at the known backend maximum. Also supports self-hosted models not in the built-in token limit tables. |
 | `max_output_tokens` | int | Override maximum output tokens. Same use case as `context_window`. |
 | `no_stream_options` | bool | When `true`, don't send `stream_options` in the request. Use this for servers that reject the field. Default `false`; compatible servers may use it to include usage in streamed responses. Native Ollama uses its own protocol and does not need this flag. |
@@ -787,9 +789,9 @@ providers:
     no_stream_options: true  # this server rejects stream_options
 ```
 
-## Service tiers and fast mode
+## Service tiers: Fast and Ultrafast
 
-Built-in `openai` and `chatgpt` text providers can send the Responses API `service_tier` field. To request fast/priority service for all turns through a provider, set `service_tier` in that provider config:
+Built-in `openai` and `chatgpt` text providers can send the Responses API `service_tier` field. Set it in provider config to request a speed tier by default:
 
 ```yaml
 providers:
@@ -801,10 +803,12 @@ providers:
   chatgpt:
     model: gpt-6.1-sol-medium
     fast_model: gpt-6-luna
-    service_tier: priority  # equivalent to "fast"
+    service_tier: ultrafast  # where the ChatGPT catalog advertises it
 ```
 
-Leave `service_tier` unset to omit the field entirely. Only some models/accounts support fast service; unsupported requests may be ignored or rejected by the provider. In chat, `/fast` toggles the fast service tier for the current session. The status line shows `fast` when it is currently active.
+If the ChatGPT catalog doesn't advertise the requested speed for the selected model, term-llm steps down from Ultrafast to Fast to Standard. An unset `service_tier` sends no tier unless you select one with a model suffix or a runtime control. OpenAI API support depends on the model and account.
+
+In terminal chat, `/fast` and `/ultrafast` replace each other; toggling the active tier again selects Standard. The status line shows the active speed. In web chat, use the runtime popover's **Speed** control (or **Fast** switch on Fast-only models). The model chip shows the active speed, and switching to a slower model preserves your preference so it can be restored when you switch back.
 
 This is different from `fast_model` / optional `fast_provider`, which choose a lightweight model for term-llm control-plane tasks such as summaries or title generation, and for agent configs that use `model: fast`.
 

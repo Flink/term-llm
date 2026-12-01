@@ -90,12 +90,15 @@ func TestChatGPTModelSuffixes(t *testing.T) {
 	}
 	models := []core.ModelInfo{
 		{ID: "gpt-reserve", InputLimit: 272000, ReasoningEfforts: []string{"low", "medium", "max"}, ServiceTiers: []core.ModelServiceTier{{ID: "priority"}}},
+		{ID: "ultra", ReasoningEfforts: []string{"high"}, ServiceTiers: []core.ModelServiceTier{{ID: "priority"}, {ID: "ultrafast"}}},
 		{ID: "slow", ReasoningEfforts: []string{"low"}},
 		{ID: "speed", ReasoningEfforts: []string{"low"}, AdditionalSpeedTiers: []string{"fast"}},
-		{ID: "literal", ServiceTiers: []core.ModelServiceTier{{ID: "priority"}}},
+		{ID: "literal", ServiceTiers: []core.ModelServiceTier{{ID: "priority"}, {ID: "ultrafast"}}},
 		{ID: "literal-fast"},
+		{ID: "literal-ultrafast"},
+		{ID: "legacy", AdditionalSpeedTiers: []string{"ULTRAFAST"}},
 	}
-	if err := rp.SaveChatGPTModelsCacheForTest(rp.ChatGPTModelsCacheForTest{ClientVersion: rp.ChatGPTModelsClientVersionForTest, Models: models}); err != nil {
+	if err := rp.SaveChatGPTModelsCacheForTest(rp.ChatGPTModelsCacheForTest{ClientVersion: rp.ChatGPTModelsClientVersionForTest, FetchedAt: time.Now(), Models: models}); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct{ input, model, effort, tier string }{
@@ -108,6 +111,11 @@ func TestChatGPTModelSuffixes(t *testing.T) {
 		{"speed-low-fast", "speed", "low", ServiceTierFast},
 		{"literal-fast", "literal-fast", "", ""},
 		{"unknown-low-fast", "unknown-low-fast", "", ""},
+		{"ultra-high-ultrafast", "ultra", "high", ServiceTierUltrafast},
+		{"legacy-ultrafast", "legacy", "", ServiceTierUltrafast},
+		{"literal-ultrafast", "literal-ultrafast", "", ""},
+		{"ultra-max-ultrafast", "ultra-max-ultrafast", "", ""},
+		{"gpt-reserve-low-ultrafast", "gpt-reserve-low-ultrafast", "", ""},
 	} {
 		t.Run(tc.input, func(t *testing.T) {
 			p := rp.NewChatGPTProviderWithCreds(&credentials.ChatGPTCredentials{}, tc.input)
@@ -128,7 +136,12 @@ func TestChatGPTModelSuffixes(t *testing.T) {
 		prefix string
 		want   []string
 	}{
-		{"", []string{"gpt-reserve", "slow", "speed", "literal", "literal-fast"}},
+		{"", []string{"gpt-reserve", "ultra", "slow", "speed", "literal", "literal-fast", "literal-ultrafast", "legacy"}},
+		{"ultra-high-u", []string{"ultra-high-ultrafast"}},
+		{"ultra-high", []string{"ultra-high", "ultra-high-fast", "ultra-high-ultrafast"}},
+		{"legacy-u", []string{"legacy-ultrafast"}},
+		{"gpt-reserve-low-u", nil},
+		{"literal-ultrafast", []string{"literal-ultrafast"}},
 		{"gpt-res", []string{"gpt-reserve"}},
 		{"gpt-reserve", []string{"gpt-reserve", "gpt-reserve-fast", "gpt-reserve-low", "gpt-reserve-medium", "gpt-reserve-max"}},
 		{"gpt-reserve-l", []string{"gpt-reserve-low"}},
@@ -164,6 +177,9 @@ func TestChatGPTModelSuffixes(t *testing.T) {
 	t.Cleanup(func() { (*rp.ChatGPTHTTPClientForTest) = origClient })
 	var captured responses.ResponsesRequest
 	(*rp.ChatGPTHTTPClientForTest) = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.Method != http.MethodPost {
+			t.Fatalf("unexpected request with a fresh model catalog: %s %s", req.Method, req.URL)
+		}
 		captured = responses.ResponsesRequest{}
 		if err := json.NewDecoder(req.Body).Decode(&captured); err != nil {
 			t.Fatal(err)
@@ -171,16 +187,22 @@ func TestChatGPTModelSuffixes(t *testing.T) {
 		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{}}\n\ndata: [DONE]\n\n"))}, nil
 	})}
 	for _, tc := range []struct {
-		name, model  string
-		req          core.Request
-		tier, effort string
+		name, selection, wireModel string
+		req                        core.Request
+		defaultTier, tier, effort  string
 	}{
-		{"constructor", "gpt-reserve-low-fast", core.Request{}, ServiceTierFast, "low"},
-		{"request", "gpt-reserve", core.Request{Model: "gpt-reserve-low-fast"}, ServiceTierFast, "low"},
-		{"explicit overrides", "gpt-reserve-low-fast", core.Request{ReasoningEffort: "max", ServiceTierSet: true}, "", "max"},
+		{"constructor", "gpt-reserve-low-fast", "gpt-reserve", core.Request{}, "", ServiceTierFast, "low"},
+		{"request", "gpt-reserve", "gpt-reserve", core.Request{Model: "gpt-reserve-low-fast"}, "", ServiceTierFast, "low"},
+		{"explicit overrides", "gpt-reserve-low-fast", "gpt-reserve", core.Request{ReasoningEffort: "max", ServiceTierSet: true}, "", "", "max"},
+		{"ultrafast suffix", "ultra-high-ultrafast", "ultra", core.Request{}, "", ServiceTierUltrafast, "high"},
+		{"ultrafast request", "ultra", "ultra", core.Request{ServiceTier: " UltraFast "}, "", ServiceTierUltrafast, ""},
+		{"ultrafast default falls back to fast", "gpt-reserve", "gpt-reserve", core.Request{}, " UltraFast ", ServiceTierFast, ""},
+		{"ultrafast default falls back to standard", "slow", "slow", core.Request{}, ServiceTierUltrafast, "", ""},
+		{"request model controls fallback", "ultra-high-ultrafast", "slow", core.Request{Model: "slow-low"}, "", "", "low"},
+		{"literal ID on the wire", "literal-ultrafast", "literal-ultrafast", core.Request{}, "", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := rp.NewChatGPTProviderWithCreds(&credentials.ChatGPTCredentials{AccessToken: "test", ExpiresAt: time.Now().Add(time.Hour).Unix()}, tc.model)
+			p := rp.NewChatGPTProviderWithCredsAndOptions(&credentials.ChatGPTCredentials{AccessToken: "test", ExpiresAt: time.Now().Add(time.Hour).Unix()}, tc.selection, rp.ChatGPTProviderOptions{ServiceTier: tc.defaultTier})
 			tc.req.Messages = []core.Message{core.UserText("hi")}
 			stream, err := p.Stream(context.Background(), tc.req)
 			if err != nil {
@@ -188,7 +210,7 @@ func TestChatGPTModelSuffixes(t *testing.T) {
 			}
 			defer stream.Close()
 			drainStreamToDone(t, stream)
-			if captured.Model != "gpt-reserve" || captured.Reasoning.Effort != tc.effort || captured.ServiceTier != tc.tier {
+			if captured.Model != tc.wireModel || captured.Reasoning.Effort != tc.effort || captured.ServiceTier != tc.tier {
 				t.Fatalf("unexpected request: %+v", captured)
 			}
 		})

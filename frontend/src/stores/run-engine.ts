@@ -14,7 +14,7 @@ import {
   type ResponseProjection,
 } from '../domain/response';
 import { parsePendingToolCalls, type ClientToolOutputItem } from '../domain/client-tools';
-import { applyRuntimeToRequest, defaultProvider } from '../domain/runtime';
+import { applyRuntimeToRequest } from '../domain/runtime';
 import { errorMessage } from '../domain/text';
 import {
   mergeDurableProjection,
@@ -885,13 +885,8 @@ export class RunEngine {
     if (!session.lastResponseId && session.worktreeDir)
       requestBody.worktree_dir = session.worktreeDir;
     if (!session.lastResponseId) requestBody.agent = effectiveAgent;
-    const selectedModel = this.runtime.models.value.find(
-      (entry) => entry.id === this.runtime.selectedModel.value,
-    );
-    const selectedProvider =
-      this.runtime.providers.value.find(
-        (entry) => entry.id === this.runtime.selectedProvider.value,
-      ) || defaultProvider(this.runtime.providers.value);
+    const targetProvider = this.runtime.selectedProvider.value || session.activeProvider || '';
+    const selectedProvider = this.runtime.providerFor(targetProvider);
     applyRuntimeToRequest(
       requestBody,
       {
@@ -905,9 +900,9 @@ export class RunEngine {
         model: this.runtime.selectedModel.value,
         effort: this.runtime.selectedEffort.value,
         reasoningMode: this.runtime.selectedReasoningMode.value,
-        fast: this.runtime.selectedFast.value,
+        speedTier: this.runtime.preferredSpeedTier.value,
       },
-      selectedModel,
+      (id) => this.runtime.modelFor(selectedProvider?.id || targetProvider, id),
       selectedProvider,
     );
     const clientTools = this.host.clientTools.definitions(session.id);
