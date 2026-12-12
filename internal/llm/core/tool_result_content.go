@@ -161,6 +161,24 @@ func ToolResultImageData(part ToolContentPart) (mediaType, base64Data string, ok
 	return mediaType, base64Data, true
 }
 
+// ToolResultHasDisplayMedia reports whether a transcript should request a
+// result body. Don't decode every inline image while building the index;
+// the presentation layer validates the bytes when materializing the URL.
+func ToolResultHasDisplayMedia(result *ToolResult) bool {
+	if result == nil {
+		return false
+	}
+	if len(result.Images) > 0 || len(result.Media) > 0 {
+		return true
+	}
+	for _, part := range result.ContentParts {
+		if part.Type == ToolContentPartImageData && part.ImageData != nil && part.ImageData.Base64 != "" && IsSupportedToolResultImageMediaType(part.ImageData.MediaType) {
+			return true
+		}
+	}
+	return false
+}
+
 func ToolResultHasImageData(result *ToolResult) bool {
 	for _, part := range ToolResultContentParts(result) {
 		if _, _, ok := ToolResultImageData(part); ok {

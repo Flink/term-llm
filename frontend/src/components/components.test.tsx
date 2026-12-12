@@ -12562,6 +12562,241 @@ it.each(['spawn_script', 'wait_script', 'cancel_script'])(
   },
 );
 
+it('collapses the view_image preview and metadata independently of its tool group', () => {
+  const store = createStore();
+  store.sessions.value[0].messages = [
+    {
+      id: 'group',
+      role: 'tool-group',
+      content: '',
+      created: 1,
+      tools: [
+        {
+          id: 'view',
+          name: 'view_image',
+          status: 'done',
+          arguments: '{"detail":"auto","file_path":"logo.png"}',
+          contentParts: [
+            { type: 'text', text: 'Image loaded: logo.png' },
+            { type: 'image', url: '/ui/images/logo.png' },
+          ],
+        },
+        { id: 'show', name: 'show_image', status: 'done', images: ['/ui/images/other.png'] },
+      ],
+    },
+  ];
+  render(
+    <StoreContext.Provider value={store}>
+      <Transcript />
+    </StoreContext.Provider>,
+  );
+  const group = screen.getByRole('button', { name: /2 tool calls/ });
+  fireEvent.click(group);
+  const show = screen.getByRole('button', { name: /^show_image/, expanded: false });
+  fireEvent.click(show);
+  const toggle = screen.getByRole('button', { name: /^view_image/, expanded: false });
+  fireEvent.click(toggle);
+  expect(screen.getByRole('img', { name: 'view_image output' })).toHaveAttribute(
+    'src',
+    '/ui/images/logo.png',
+  );
+  expect(screen.getByText('Image loaded: logo.png')).toBeInTheDocument();
+  fireEvent.click(toggle);
+  expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  expect(screen.queryByRole('img', { name: 'view_image output' })).toBeNull();
+  expect(screen.queryByText('Image loaded: logo.png')).toBeNull();
+  expect(group).toHaveAttribute('aria-expanded', 'true');
+  expect(screen.getByRole('img', { name: 'show_image output' })).toBeInTheDocument();
+  fireEvent.click(show);
+  expect(screen.queryByRole('img', { name: 'show_image output' })).toBeNull();
+  store.dispose();
+});
+
+it('expands a recovered MCP screenshot with its ordered metadata without expanding its siblings', async () => {
+  const store = createStore();
+  const url = '/ui/images/frame.png';
+  store.endpoints.response = vi.fn(async () => ({
+    id: 'r1',
+    status: 'in_progress',
+    last_sequence_number: 8,
+    recovery: {
+      sequence_number: 8,
+      messages: [
+        {
+          id: 'recovered-tools',
+          role: 'tool-group',
+          created: 4,
+          tools: [
+            {
+              id: 'screenshot',
+              name: 'browser__screenshot',
+              status: 'done',
+              result: 'Screenshot captured',
+              images: [url],
+              contentParts: [
+                { type: 'text', text: 'Screenshot captured' },
+                { type: 'image', url },
+                { type: 'text', text: 'End of screenshot' },
+              ],
+            },
+            {
+              id: 'describe',
+              name: 'browser__describe',
+              status: 'done',
+              contentParts: [{ type: 'text', text: 'Page title' }],
+            },
+          ],
+        },
+      ],
+    },
+  }));
+  store.streamResponse = vi.fn(async () => undefined);
+  await store.runEngine.resumeResponse('s1', 'r1');
+  expect(store.streamResponse).toHaveBeenCalledWith('r1', 's1', 8);
+
+  const { container } = render(
+    <StoreContext.Provider value={store}>
+      <Transcript />
+    </StoreContext.Provider>,
+  );
+  const group = screen.getByRole('button', { name: /2 tool calls/ });
+  fireEvent.click(group);
+  const toggle = screen.getByRole('button', { name: /^browser__screenshot/, expanded: false });
+  const sibling = screen.getByRole('button', { name: /^browser__describe/, expanded: false });
+  expect(screen.queryByRole('img', { name: 'browser__screenshot output' })).toBeNull();
+  expect(screen.queryByText('Screenshot captured')).toBeNull();
+  expect(screen.getByText('Page title')).toBeVisible();
+
+  fireEvent.click(toggle);
+  const parts = container.querySelector('[data-tool-id="screenshot"] .tool-ordered-output')!;
+  expect(parts.children[0]).toHaveTextContent('Screenshot captured');
+  expect(parts.children[1].querySelector('img')).toHaveAttribute('src', url);
+  expect(parts.children[2]).toHaveTextContent('End of screenshot');
+  expect(screen.getAllByRole('img', { name: 'browser__screenshot output' })).toHaveLength(1);
+  expect(screen.getAllByText('Screenshot captured')).toHaveLength(1);
+  expect(sibling).toHaveAttribute('aria-expanded', 'false');
+
+  fireEvent.click(toggle);
+  expect(screen.queryByRole('img', { name: 'browser__screenshot output' })).toBeNull();
+  expect(screen.queryByText('Screenshot captured')).toBeNull();
+  expect(screen.queryByText('End of screenshot')).toBeNull();
+  expect(group).toHaveAttribute('aria-expanded', 'true');
+  expect(screen.getByText('Page title')).toBeVisible();
+  store.dispose();
+});
+
+it.each(['image_generate', 'generate_image'])(
+  'keeps ordered %s images visible by default',
+  (name) => {
+    const store = createStore();
+    const url = '/ui/images/generated.png';
+    store.sessions.value[0].messages = [
+      {
+        id: 'generated',
+        role: 'tool-group',
+        content: '',
+        created: 1,
+        tools: [
+          {
+            id: 'generator',
+            name,
+            status: 'done',
+            images: [url],
+            contentParts: [{ type: 'image', url }],
+          },
+        ],
+      },
+    ];
+    render(
+      <StoreContext.Provider value={store}>
+        <Transcript />
+      </StoreContext.Provider>,
+    );
+    const toggle = screen.getByRole('button', { name: new RegExp(`^${name}`), expanded: false });
+    expect(screen.getByRole('img', { name: `${name} output` })).toBeVisible();
+    fireEvent.click(toggle);
+    expect(screen.getAllByRole('img', { name: `${name} output` })).toHaveLength(1);
+    store.dispose();
+  },
+);
+
+it.each([
+  { name: 'a failure message', status: 'error', result: 'Image not found' },
+  { name: 'text metadata', status: 'done', result: 'Image metadata only' },
+  { name: 'no output', status: 'done', result: '' },
+] as const)(
+  'renders a view_image call with $name without an empty Result heading',
+  ({ status, result }) => {
+    const store = createStore();
+    store.sessions.value[0].messages = [
+      {
+        id: 'text-output',
+        role: 'tool-group',
+        content: '',
+        created: 1,
+        tools: [{ id: 'view', name: 'view_image', status, result, contentParts: [], images: [] }],
+      },
+    ];
+    const { container } = render(
+      <StoreContext.Provider value={store}>
+        <Transcript />
+      </StoreContext.Provider>,
+    );
+    const toggle = screen.getByRole('button', { name: /^view_image/, expanded: false });
+    if (result) expect(screen.queryByText(result)).toBeNull();
+    fireEvent.click(toggle);
+    if (status === 'done' && result) {
+      expect(screen.getByText('Result')).toBeVisible();
+      expect(container.querySelector('.tool-result')).toHaveTextContent(result);
+    } else {
+      expect(screen.queryByText('Result')).toBeNull();
+      expect(container.querySelector('.tool-result')).toBeNull();
+    }
+    if (status === 'error') expect(screen.getByRole('alert')).toHaveTextContent(result);
+    expect(screen.queryByText('0')).toBeNull();
+    store.dispose();
+  },
+);
+
+it('previews published images only when the show_media card is expanded', () => {
+  const store = createStore();
+  const url = '/ui/media/fedcba9876543210fedcba9876543210.png';
+  store.sessions.value[0].messages = [
+    {
+      id: 'publication',
+      role: 'tool-group',
+      content: '',
+      created: 1,
+      tools: [
+        {
+          id: 'show',
+          name: 'show_media',
+          status: 'done',
+          media: [
+            { reference: 'chart', type: 'image/png', url },
+            { reference: 'foreign', type: 'image/png', url: `https://example.org${url}` },
+            { reference: 'audio', type: 'audio/mpeg', url: url.replace('.png', '.mp3') },
+          ],
+        },
+      ],
+    },
+  ];
+  const { container } = render(
+    <StoreContext.Provider value={store}>
+      <Transcript />
+    </StoreContext.Provider>,
+  );
+  const toggle = screen.getByRole('button', { name: /show_media/ });
+  expect(container.querySelector('.tool-card img')).toBeNull();
+  fireEvent.click(toggle);
+  const previews = container.querySelectorAll('.tool-card img');
+  expect(previews).toHaveLength(1);
+  expect(previews[0]).toHaveAttribute('src', url);
+  fireEvent.click(toggle);
+  expect(container.querySelector('.tool-card img')).toBeNull();
+  store.dispose();
+});
+
 it('resolves a final assistant Markdown image from a persisted spawn_script result', () => {
   const store = createStore();
   const reference = '0123456789abcdef0123456789abcdef';

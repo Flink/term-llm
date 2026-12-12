@@ -1345,7 +1345,7 @@ func transcriptRowHasDisplayBody(role core.Role, parts []core.Part, planToolCall
 				return true
 			}
 		case core.PartToolResult:
-			if part.ToolResult != nil && (part.ToolResult.IsError || len(part.ToolResult.Images) > 0 || len(part.ToolResult.Media) > 0 || len(part.ToolResult.GuardianReviews) > 0 || part.ToolResult.Name == "update_plan" || part.ToolResult.Name == "ask_user" || planToolCalls[part.ToolResult.ID]) {
+			if part.ToolResult != nil && (part.ToolResult.IsError || core.ToolResultHasDisplayMedia(part.ToolResult) || len(part.ToolResult.GuardianReviews) > 0 || part.ToolResult.Name == "update_plan" || part.ToolResult.Name == "ask_user" || planToolCalls[part.ToolResult.ID]) {
 				return true
 			}
 		}

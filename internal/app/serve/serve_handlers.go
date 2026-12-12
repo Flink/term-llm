@@ -1650,7 +1650,7 @@ func (s *serveServer) appendSessionMessageToolResult(entry *sessionMessageEntry,
 		spawnResult, spawnToolCalls = s.sessionMessageSpawnResult(index.parentSessionID, result)
 	}
 	agentIDs := s.agentResultSessionIDs(index.parentSessionID, result.Name, result.Content)
-	includeResult := tools.IsCodeModeTool(result.Name) || result.IsError || len(result.Images) > 0 || len(result.Media) > 0 || len(result.GuardianReviews) > 0 || isPlanResult || isAskUserResult || spawnResult != nil || len(agentIDs) > 0
+	includeResult := tools.IsCodeModeTool(result.Name) || result.IsError || core.ToolResultHasDisplayMedia(result) || len(result.GuardianReviews) > 0 || isPlanResult || isAskUserResult || spawnResult != nil || len(agentIDs) > 0
 	if !includeResult {
 		return
 	}

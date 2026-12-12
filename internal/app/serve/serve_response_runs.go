@@ -31,6 +31,7 @@ type responseRunRecoveryTool struct {
 	EndedAt            int64
 	DurationMs         int64
 	Images             []string
+	ContentParts       []map[string]any
 	Media              []webMediaEntry
 	GuardianReviews    []map[string]any
 	SubagentProgress   map[string]any
