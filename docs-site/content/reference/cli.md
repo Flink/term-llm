@@ -1382,7 +1382,7 @@ Run the agent as a server (web, api, jobs, Telegram, or any combination)
 | `--tool-map` | stringArray | Map client tool name to server tool (repeatable, format ClientName:ServerName) |
 | `--tools` | string | Enable local tools (comma-separated, or 'all'): spawn_script (includes wait_script,cancel_script),read_file,write_file,edit_file,shell,grep,glob,view_image,inspect_media,show_media,image_generate,ask_user,spawn_agent (includes wait_agent,continue_agent,cancel_agent,list_agents),queue_agent,wait_for_jobs |
 | `--verbose` | bool | Log API request/response summaries to stderr |
-| `--widgets-dir` | string | Directory containing widget sub-directories (default: ~/.config/term-llm/widgets) |
+| `--widgets-dir` | string | Directory containing widget subdirectories (default: $XDG_CONFIG_HOME/term-llm/widgets or ~/.config/term-llm/widgets) |
 | `--write-dir` | stringArray | Directories for write_file/edit_file tools (repeatable) |
 | `--yolo` | bool | Auto-approve all tool operations (for CI/container use, bypasses all prompts) |
 

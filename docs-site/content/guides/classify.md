@@ -7,7 +7,9 @@ kicker: "Typed decisions"
 
 `term-llm classify` asks typed questions about a piece of state and returns decisions, not generated prose. Mix **choice** (pick an option), **score** (a probability-weighted level on an ordered rubric), and **noul** (the probability that a statement is true) in a single request.
 
-Classification has its own providers, separate from chat LLM providers, and one provider-neutral question format based on [TypeSafe System One](https://docs.typesafe.ai/). The same question files work with every provider. Only `classify` and `classify models` call a classification provider, unless you explicitly enable the [classify-backed Guardian](#guardian-backend) or the live voice router's classify control plane.
+Classification has its own providers, separate from chat LLM providers, and one provider-neutral question format based on [TypeSafe System One](https://docs.typesafe.ai/). The same question files work with every provider. The [Guardian](#guardian-backend), [stall guard](#stall-guard), and live voice router can also use classification when configured.
+
+**[Grep intent reranking](#grep-intent-reranking) is on by default.** Once the selected classifier has credentials, an agent's `grep` searches with `intent` can send matched code snippets and file paths to that provider. Set `tools.grep_rerank.enabled: false` to disable reranking.
 
 ## Providers
 
@@ -17,7 +19,7 @@ Classification has its own providers, separate from chat LLM providers, and one 
 | `openai` | [OpenAI Decisions API](https://developers.openai.com/api/docs/guides/decisions) | `gpt-6-luna` | `OPENAI_API_KEY` | Yes |
 | `cloudflare` | [Clef on Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/models/clef/) | `clef`, `clef-flash` | `CLOUDFLARE_API_TOKEN`, then `CLOUDFLARE_AUTH_TOKEN` | Yes |
 
-All three are built in and work without a config file: set the API key variable (and `CLOUDFLARE_ACCOUNT_ID` for Cloudflare). Select one with `--provider/-p`, or set `classify.default_provider`. To configure a provider, set fields under `classify.providers.<name>`; keys can use the [secret-management conventions](/guides/secret-management/). Only the selected provider's credentials are resolved, when a classify command runs or eagerly when a classify-backed Guardian starts.
+All three are built in and work without a config file: set the API key variable (and `CLOUDFLARE_ACCOUNT_ID` for Cloudflare). Select one with `--provider/-p`, or set `classify.default_provider`. To configure a provider, set fields under `classify.providers.<name>`; keys can use the [secret-management conventions](/guides/secret-management/). Each feature resolves credentials only for its selected classifier. For example, grep reranking resolves them on first use, while a classify-backed Guardian resolves them at startup.
 
 You can also define named aliases. An alias must declare `type: typesafe`, `type: openai`, or `type: cloudflare`, and inherits that type's model, base URL, and timeout defaults:
 
@@ -183,11 +185,11 @@ With `inline`, images are sent unchanged after term-llm's own `--image` checks, 
 
 The entire state, any images, and all questions, instructions, and criteria are sent to the selected provider (or the endpoint you configure); classification never runs locally. Do not include secrets or personal data unless you are authorized to send them. Output can include your criteria, so treat output files as sensitive. Error messages are bounded and redact the API key and the state in its raw, unquoted, compact, and JSON-escaped forms; model, type, instruction, and rubric diagnostics remain visible. Redaction is not a substitute for minimizing sensitive input.
 
-When the `grep` tool is called with `intent`, the intent text, the search pattern, the matched snippets with surrounding context, and their paths relative to the search root are sent to the classify provider. Calls without `intent` send nothing.
+When `grep` reranks results, it sends the intent, search pattern, matched snippets with surrounding context, and paths relative to the search root to the classifier. Searches without `intent`, searches with fewer than two matches, and files-only searches send nothing to the classifier.
 
 ## Grep intent reranking
 
-The built-in `grep` tool is a classification consumer. When a classify provider is usable, `grep` gains an optional `intent` parameter, and each intent search scores its candidate matches with a classify call and returns the relevant ones first. It is configured under `tools.grep_rerank` (see [Configuration](/reference/configuration/#classification)) and uses `tools.grep_rerank.provider`, falling back to `classify.default_provider`. Set `tools.grep_rerank.enabled: false` to turn it off. Details are in [Intent-based grep reranking](/reference/built-in-tools/#intent-based-grep-reranking).
+When a classifier is available and reranking is enabled, the built-in `grep` tool gains an optional `intent` parameter. The classifier scores eligible matches so `grep` can return the most relevant ones first. It is configured under `tools.grep_rerank` (see [Configuration](/reference/configuration/#classification)) and uses `tools.grep_rerank.provider`, falling back to `classify.default_provider`. Set `tools.grep_rerank.enabled: false` to turn it off. Details are in [Intent-based grep reranking](/reference/built-in-tools/#intent-based-grep-reranking).
 
 ## Stall guard
 

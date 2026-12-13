@@ -333,7 +333,11 @@ All project routes use the existing bearer-token and CORS middleware. The token 
 
 ## Automatic session titles
 
-After the first successful response, the serve process uses the selected provider's configured fast model to generate a short sidebar title in the background. The initial prompt remains as a fallback, generation failures never affect the response, and a manually renamed session is never replaced. Disable these extra best-effort model requests with:
+After the first successful response, `serve` requests a sidebar title in the background. The request includes excerpts of the conversation: up to 650 words from the user and 300 from the assistant. If generation fails, the response is unaffected and the initial prompt remains the fallback title. A manual rename always takes precedence.
+
+**A local or private chat can send these excerpts to another provider.** Title generation follows `fast_provider` if configured. Even without a redirect, if the chat provider has no available fast model, `serve` can use the fast model of `default_provider`. Sessions with model restrictions use only allowed models and can fall back to the chat model.
+
+To disable automatic title requests:
 
 ```yaml
 serve:

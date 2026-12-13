@@ -73,11 +73,22 @@ provider opens its tabs: **Access** (approve, create or remove clients),
 **Delete provider**). Each route's facts say which credential the client sends
 and which one the proxy adds upstream.
 
-Client approval applies to the whole configured provider. Approving a client
-authorizes every route the provider has at that moment; it never authorizes a
-different provider or a route added later. If you add a route to the provider or
-change a route's upstream authority, access policy or credential rules, that
-route needs approval again, and the client is marked as needing approval.
+Approving a client for a provider authorizes all of that provider's current
+routes, not other providers or future routes. If you add a route, the client
+is marked as needing approval for it.
+
+Whether editing a route requires reapproval depends on how you manage it:
+
+- **Database-managed:** Browser and admin API edits, including YAML imports,
+  keep existing approvals if the route keeps its name and remains non-relay.
+  Even changing the upstream, account, access policy or credential rules
+  does not revoke access.
+- **File-managed (`--config`):** Reloading the file drops approvals for routes
+  whose authority changes, for example when you change the upstream base URL,
+  account, access policy or credential rules.
+- **Relay routes:** In either mode, changing a relay route's authority requires
+  reapproval.
+
 Existing clients created with per-route grants keep exactly the grants they
 already have; they are not expanded automatically. Approve the provider when you
 want those clients to cover all of its current routes. Removing approval removes
@@ -1146,16 +1157,12 @@ restrictions.
 `redirects` is `passthrough` or `refuse`; WebSockets/usage default off. Billing defaults
 unspecified; choices are `pay_as_you_go`, `plan`, `local`, `unspecified`.
 
-Changing upstream authority/base, credential rules, account or access policy removes
-existing grants for the affected routes, so clients need provider approval again.
-Delete/recreate never restores grants or approvals. Disabling retains grants;
-rotating a secret in place retains them. A replacement credential may have
-broader vendor privileges: the proxy cannot infer those.
-
-Provider approval is not part of route YAML. It is stored per client and expands
-into route grants for the routes that existed when the approval was made. A
-configuration reload or import that changes route authority can therefore leave
-a client marked as needing approval.
+Provider approvals are stored per client, not in route YAML. Importing YAML
+through the admin UI or API and reloading a `--config` file follow different
+[reapproval rules](#providers-and-client-approvals). Deleting a route removes
+its grants; recreating it does not restore them. Disabling a route or rotating
+a secret in place retains grants. A replacement credential may have broader
+vendor privileges: the proxy cannot infer those.
 
 ### Catch-all `allow` entries
 
