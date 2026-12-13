@@ -244,13 +244,6 @@ const authorQuery = (createdBy: string) => (createdBy === 'me' ? '&created_by=me
 export const endpoints = (api: APIClient) => ({
   extensionsStatus: () =>
     api.get<ExtensionStatus>('/admin/extensions/status', undefined, { retries: 0 }),
-  extensionsReload: () =>
-    api.json<ExtensionStatus>('/admin/extensions/reload', { method: 'POST', body: '{}' }),
-  extensionsSave: (enabled: string[], revision: string) =>
-    api.json<ExtensionStatus>('/admin/extensions/config', {
-      method: 'POST',
-      body: JSON.stringify({ enabled, revision }),
-    }),
   uploadAttachment: (blob: Blob, filename: string, controls?: import('./client').UploadControls) =>
     attachmentAPI().then(({ uploadAttachment }) => uploadAttachment(api, blob, filename, controls)),
   uploadLinkedAttachment: (
@@ -264,7 +257,8 @@ export const endpoints = (api: APIClient) => ({
   capabilities: () => api.get<Record<string, unknown>>('/v1/capabilities'),
   sharingCapabilities: () => api.get<SharingCapabilitiesResponse>('/v1/sharing/capabilities'),
   providers: () => api.get<Record<string, unknown>>('/v1/providers'),
-  agents: (signal?: AbortSignal) => api.get<AgentCatalogResponse>('/v1/agents', signal),
+  agents: (signal?: AbortSignal, view?: 'choices') =>
+    api.get<AgentCatalogResponse>(view ? '/v1/agents?view=choices' : '/v1/agents', signal),
   verifyToken: (token: string) =>
     api.json<Record<string, unknown>>(
       '/v1/providers',

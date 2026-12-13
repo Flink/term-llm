@@ -1,4 +1,8 @@
-import { AGENT_AUTO_VALUE, agentChoiceFromValue } from '../domain/agent-choice';
+import {
+  AGENT_AUTO_VALUE,
+  agentChoiceFromValue,
+  agentPreferenceValue,
+} from '../domain/agent-choice';
 import '../styles/features/settings.css';
 import { useEffect, useState } from 'preact/hooks';
 import { useStore } from '../app/context';
@@ -112,7 +116,9 @@ export function Settings() {
   const info = store.runtime.modelFor(provider, model);
   const [effort, setEffort] = useState(store.selectedEffort.value);
   const [reasoning, setReasoning] = useState(store.selectedReasoningMode.value);
-  const [agent, setAgent] = useState(store.currentAgentChoiceValue());
+  const [agent, setAgent] = useState(() =>
+    agentPreferenceValue(store.selectedAgent.peek(), store.agentAutomatic.peek()),
+  );
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
   const save = async () => {
@@ -274,7 +280,7 @@ export function Settings() {
                     <option value="pro">Pro</option>
                   </SettingsSelect>
                 )}
-                {store.config.agentNames.length > 1 && (
+                {store.runtime.agentNames.value.length > 0 && (
                   <SettingsSelect
                     id="agentSelect"
                     label="Agent"
@@ -285,7 +291,7 @@ export function Settings() {
                       Automatic ({store.automaticAgentLabel.value})
                     </option>
                     {buildAgentMenu({
-                      agentNames: store.config.agentNames,
+                      agentNames: store.runtime.agentNames.value,
                       common: agentPickerCommon(store.config.agentPickerCommon),
                       projectActive: Boolean(store.activeProjectId.value),
                     }).options.map((option) => (
