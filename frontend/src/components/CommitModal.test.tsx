@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from '@testing-library/preact';
+import { act, fireEvent, render, screen, within } from '@testing-library/preact';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { StoreContext } from '../app/context';
@@ -94,6 +94,11 @@ function showRecovery(store: AppStore, recovery = recovered) {
       publishResult: { recovery },
     };
   });
+}
+
+function expectOnlyDone() {
+  const complete = within(screen.getByRole('region', { name: 'Commit complete' }));
+  expect(complete.getAllByRole('button')).toEqual([complete.getByRole('button', { name: 'Done' })]);
 }
 
 describe('CommitModal push recovery', () => {
@@ -206,7 +211,8 @@ describe('CommitModal push recovery', () => {
       publish_result: { pushed: true, head_oid: 'candidate', branch: 'main' },
     }));
     await userEvent.click(approve());
-    expect(await screen.findByRole('button', { name: 'Pushed' })).toBeDisabled();
+    expect(await screen.findByText('Rebased and pushed to main.')).toBeVisible();
+    expectOnlyDone();
     expect(create).toHaveBeenCalledTimes(1);
     expect(create).toHaveBeenCalledWith(
       's1',
@@ -277,7 +283,8 @@ describe('CommitModal publishing', () => {
     expect(screen.getByRole('button', { name: 'Done' })).toBeEnabled();
     expect(screen.queryByText(/1 staged/)).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'Push' }));
-    expect(await screen.findByRole('button', { name: 'Pushed' })).toBeDisabled();
+    expect(await screen.findByText('Pushed to origin/main.')).toBeVisible();
+    expectOnlyDone();
     expect(store.endpoints.createCommitOperation).toHaveBeenCalledTimes(1);
     expect(store.endpoints.createCommitOperation).toHaveBeenCalledWith(
       's1',
@@ -288,6 +295,19 @@ describe('CommitModal publishing', () => {
     expect(screen.queryByText(/updates the remote branch directly/)).not.toBeInTheDocument();
     expect(store.commitStore.state.peek().publishForm).toBeNull();
     expect(screen.getByRole('button', { name: 'Done' })).toBeEnabled();
+  });
+
+  it('offers a PR but no repeat push when the pushed branch has changes to propose', () => {
+    const store = fixture();
+    act(() => {
+      store.commitStore.state.value = {
+        ...store.commitStore.state.peek(),
+        publishResult: { pushed: true, branch: 'main', has_pr_changes: true },
+      };
+    });
+    expect(screen.getByRole('button', { name: 'Make PR' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Done' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: /^Push(ed)?$/ })).not.toBeInTheDocument();
   });
 
   it('lets users review PR metadata and blocks head equal to base', async () => {
@@ -342,7 +362,7 @@ describe('CommitModal publishing', () => {
     const link = screen.getByRole('link', { name: /Open pull request/ });
     expect(link).toHaveAttribute('href', 'https://github.com/test/repo/pull/1');
     expect(link).toHaveAttribute('rel', 'noopener noreferrer');
-    expect(screen.getByRole('button', { name: 'Pushed' })).toBeDisabled();
+    expectOnlyDone();
     act(() => {
       store.commitStore.state.value = {
         ...store.commitStore.state.peek(),

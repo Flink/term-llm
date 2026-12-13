@@ -48,6 +48,7 @@ export function CommitModal() {
   const recoveryStage = state.publishResult?.recovery?.state;
   const form = state.publishForm;
   const hasPublishForm = Boolean(form);
+  const pushed = Boolean(state.publishResult?.pushed);
   const prURL = String(state.publishResult?.pr_url || '');
   const safePRURL = /^https:\/\//i.test(prURL) ? prURL : '';
   const busy =
@@ -71,7 +72,7 @@ export function CommitModal() {
       )?.focus();
     });
     return () => cancelAnimationFrame(frame);
-  }, [state.phase, hasPublishForm, recoveryStage, state.recoveryAction]);
+  }, [state.phase, hasPublishForm, recoveryStage, state.recoveryAction, pushed]);
   const close = () => commit.close();
   const counts = status
     ? [
@@ -95,7 +96,7 @@ export function CommitModal() {
       close={!locked}
     >
       <div class="commit-summary">
-        {status && !recoveryVisible && (
+        {status && !recoveryVisible && !pushed && (
           <p>
             <strong>{status.detached ? 'Detached HEAD' : status.branch || 'Git checkout'}</strong>
             {state.phase !== 'success' && <> · {counts}</>}
@@ -419,26 +420,26 @@ export function CommitModal() {
                   </button>
                 ) : (
                   <>
-                    <button
-                      class="btn"
-                      type="button"
-                      disabled={
-                        publishing ||
-                        !state.result?.head_oid ||
-                        Boolean(state.publishResult?.pushed)
-                      }
-                      onClick={() => void commit.preparePublish('push')}
-                    >
-                      {state.publishResult?.pushed ? 'Pushed' : 'Push'}
-                    </button>
-                    <button
-                      class="btn"
-                      type="button"
-                      disabled={publishing || !state.result?.head_oid || Boolean(safePRURL)}
-                      onClick={() => void commit.preparePublish('pr')}
-                    >
-                      Make PR
-                    </button>
+                    {!pushed && (
+                      <button
+                        class="btn"
+                        type="button"
+                        disabled={publishing || !state.result?.head_oid}
+                        onClick={() => void commit.preparePublish('push')}
+                      >
+                        Push
+                      </button>
+                    )}
+                    {!safePRURL && (!pushed || state.publishResult?.has_pr_changes) && (
+                      <button
+                        class="btn"
+                        type="button"
+                        disabled={publishing || !state.result?.head_oid}
+                        onClick={() => void commit.preparePublish('pr')}
+                      >
+                        Make PR
+                      </button>
+                    )}
                   </>
                 )}
                 <button

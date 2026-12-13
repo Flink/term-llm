@@ -30,6 +30,9 @@ func (r *Repository) pushReviewed(ctx context.Context, plan PublishPlan, branch,
 	out, err := r.runPublishCommandWithEnv(ctx, env, "git", append(args, "--", plan.URL, refspec)...)
 	if err == nil {
 		result.Pushed = true
+		// A PR operation already validated its chosen base; allow retry if
+		// the subsequent GitHub request fails after pushing the branch.
+		result.HasPRChanges = !recoverPush || r.hasPRChanges(ctx, plan)
 		return result, nil
 	}
 	if recoverPush && nonFastForwardStatus(out, refspec) {

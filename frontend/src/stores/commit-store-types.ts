@@ -91,6 +91,7 @@ export type RecoveryRequest =
 
 export interface CommitPublishResult {
   pushed?: boolean;
+  has_pr_changes?: boolean;
   branch?: string;
   pr_url?: string;
   existing?: boolean;

@@ -36,12 +36,13 @@ type PublishRequest struct {
 }
 
 type PublishResult struct {
-	Pushed   bool      `json:"pushed"`
-	Branch   string    `json:"branch"`
-	PRURL    string    `json:"pr_url,omitempty"`
-	Existing bool      `json:"existing,omitempty"`
-	Recovery *Recovery `json:"recovery,omitempty"`
-	HeadOID  string    `json:"head_oid,omitempty"`
+	Pushed       bool      `json:"pushed"`
+	HasPRChanges bool      `json:"has_pr_changes,omitempty"`
+	Branch       string    `json:"branch"`
+	PRURL        string    `json:"pr_url,omitempty"`
+	Existing     bool      `json:"existing,omitempty"`
+	Recovery     *Recovery `json:"recovery,omitempty"`
+	HeadOID      string    `json:"head_oid,omitempty"`
 }
 
 // runPublishCommand bounds both network calls and their subprocesses. No shell,
@@ -205,6 +206,25 @@ func githubRemoteURL(remote string) string {
 func validPRURL(raw string) bool {
 	u, err := url.Parse(raw)
 	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil
+}
+
+// hasPRChanges is a best-effort UI hint after Push. Use the push destination,
+// not the local branch name, and never delay a successful push on another
+// network request. An unknown default or missing comparison is not a PR offer.
+func (r *Repository) hasPRChanges(ctx context.Context, plan PublishPlan) bool {
+	prefix := "refs/remotes/" + plan.Remote + "/"
+	out, err := r.git(ctx, nil, "symbolic-ref", "--quiet", prefix+"HEAD")
+	base, ok := strings.CutPrefix(strings.TrimSpace(string(out)), prefix)
+	if err != nil || !ok || base == "" || base == plan.Target {
+		return false
+	}
+	plan.Target = base
+	tip := r.knownPushTip(ctx, plan)
+	if !validRecoveryObjectID(tip) {
+		return false
+	}
+	_, err = r.git(ctx, recoveryReadEnv(), "diff", "--quiet", "--no-ext-diff", "--no-textconv", "--ignore-submodules=none", tip+"..."+plan.HeadOID, "--")
+	return recoveryExitStatus(err, 1)
 }
 
 func (r *Repository) validPublishBranch(ctx context.Context, branch string) bool {
