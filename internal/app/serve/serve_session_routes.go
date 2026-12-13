@@ -244,84 +244,8 @@ func (s *serveServer) routeSessionState(w http.ResponseWriter, r *http.Request, 
 	return false
 }
 
-func (s *serveServer) routeSessionCommit(w http.ResponseWriter, r *http.Request, sessionID, requestedSessionID, suffix string) bool {
-	if suffix == "commit/publish-plan" {
-		if r.Method != http.MethodGet {
-			w.Header().Set("Allow", "GET")
-			writeOpenAIError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method not allowed")
-			return true
-		}
-		s.commitFeature().HandleCommitPublishPlan(w, r, sessionID)
-		return true
-	}
-	if suffix == "commit/status" {
-		if r.Method != http.MethodGet {
-			w.Header().Set("Allow", "GET")
-			writeOpenAIError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method not allowed")
-			return true
-		}
-		s.commitFeature().HandleCommitStatus(w, r, sessionID)
-		return true
-	}
-	if suffix == "commit/stage" {
-		if r.Method != http.MethodPost {
-			w.Header().Set("Allow", "POST")
-			writeOpenAIError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method not allowed")
-			return true
-		}
-		s.commitFeature().HandleCommitStage(w, r, sessionID)
-		return true
-	}
-	if suffix == "commit-runs" {
-		if r.Method != http.MethodPost {
-			w.Header().Set("Allow", "POST")
-			writeOpenAIError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method not allowed")
-			return true
-		}
-		s.commitFeature().HandleCreateCommitRun(w, r, sessionID)
-		return true
-	}
-	if strings.HasPrefix(suffix, "commit-runs/") {
-		rest := strings.TrimPrefix(suffix, "commit-runs/")
-		if strings.HasSuffix(rest, "/events") {
-			if r.Method != http.MethodGet {
-				w.Header().Set("Allow", "GET")
-				writeOpenAIError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method not allowed")
-				return true
-			}
-			s.commitFeature().HandleCommitRunEvents(w, r, sessionID, strings.TrimSuffix(rest, "/events"))
-			return true
-		}
-		switch r.Method {
-		case http.MethodGet:
-			s.commitFeature().HandleGetCommitRun(w, r, sessionID, rest)
-		case http.MethodDelete:
-			s.commitFeature().HandleCancelCommitRun(w, r, sessionID, rest)
-		default:
-			w.Header().Set("Allow", "GET, DELETE")
-			writeOpenAIError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method not allowed")
-		}
-		return true
-	}
-	if suffix == "commit-operations" {
-		if r.Method != http.MethodPost {
-			w.Header().Set("Allow", "POST")
-			writeOpenAIError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method not allowed")
-			return true
-		}
-		s.commitFeature().HandleCreateCommitOperation(w, r, sessionID)
-		return true
-	}
-	if strings.HasPrefix(suffix, "commit-operations/") {
-		if r.Method != http.MethodGet {
-			w.Header().Set("Allow", "GET")
-			writeOpenAIError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method not allowed")
-			return true
-		}
-		s.commitFeature().HandleGetCommitOperation(w, r, sessionID, strings.TrimPrefix(suffix, "commit-operations/"))
-		return true
-	}
-	return false
+func (s *serveServer) routeSessionCommit(w http.ResponseWriter, r *http.Request, sessionID, _, suffix string) bool {
+	return strings.HasPrefix(suffix, "commit") && s.commitFeature().Route(w, r, sessionID, suffix)
 }
 
 func (s *serveServer) routeSessionResources(w http.ResponseWriter, r *http.Request, sessionID, requestedSessionID, suffix string) bool {

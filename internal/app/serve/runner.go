@@ -236,6 +236,9 @@ func (r *cmdRunner) prepare(ctx context.Context, req runpkg.Request, sink runpkg
 	if req.Platform == "" {
 		req.Platform = runpkg.PlatformConsole
 	}
+	if req.ChildKind == runpkg.ChildRunCommitRecovery && (req.ProviderInstance != nil || req.Engine != nil) {
+		return nil, fmt.Errorf("push recovery requires its own isolated provider and engine")
+	}
 	cfg, agent, selected, policies, err := r.resolveRunModel(ctx, req)
 	if err != nil {
 		return nil, err
@@ -303,7 +306,7 @@ func (r *cmdRunner) prepare(ctx context.Context, req runpkg.Request, sink runpkg
 	provider := req.ProviderInstance
 	providerOwned := provider == nil
 	if provider == nil {
-		provider, err = llm.NewProviderByName(cfg, selected.Provider, selected.Model)
+		provider, err = newChildAwareProvider(cfg, selected.Provider, selected.Model, req.ChildKind)
 		if err != nil {
 			return nil, fmt.Errorf("create selected provider %s:%s: %w", selected.Provider, selected.Model, err)
 		}
@@ -363,7 +366,7 @@ func (r *cmdRunner) prepare(ctx context.Context, req runpkg.Request, sink runpkg
 		if source == "" {
 			source = runapproval.ModeSourceCLI
 		}
-		engine, toolMgr, err = newServeEngineWithToolsMode(cfg, settings, provider, cfg.DefaultProvider, modelName, runapproval.ResolvedMode{Mode: approvalMode, Source: source}, runapproval.RuntimeOptions{
+		engine, toolMgr, err = prepareChildAwareEngine(req, cfg, settings, provider, selected.Provider, modelName, runapproval.ResolvedMode{Mode: approvalMode, Source: source}, runapproval.RuntimeOptions{
 			Headless:         r.defaults.ApprovalHeadless,
 			PrepareCallbacks: r.defaults.ApprovalPrepare,
 			WarningWriter:    r.errWriter(),
@@ -449,9 +452,7 @@ func (r *cmdRunner) prepare(ctx context.Context, req runpkg.Request, sink runpkg
 		extensionBuilder:    agent != nil && agent.Name == "extension-builder" && agent.Source == agents.SourceBuiltin,
 		platform:            templatePlatform(req.Platform),
 	}
-	if agent != nil {
-		runtime.platformMessages = agent.PlatformMessages
-	}
+	runtime.platformMessages = runnerChildPlatformMessages(agent, req.ChildKind)
 	if askUser, ok := sink.(runpkg.AskUserPrompter); ok {
 		gate, gated := sink.(runpkg.AskUserPrompterGate)
 		if !gated || gate.AskUserAvailable() {
@@ -555,8 +556,8 @@ func (r *cmdRunner) prepare(ctx context.Context, req runpkg.Request, sink runpkg
 		ApprovalTranscriptPrefix: append([]core.Message(nil), req.ApprovalTranscriptPrefix...),
 	}
 
-	llmReq.Persistent = req.Persistent
-	llmReq.Resume = req.Continuation
+	llmReq.Persistent, llmReq.Resume = req.Persistent, req.Continuation
+	applyRecoveryRequestPolicy(&llmReq, req)
 	inputMessages := requestInputMessages(req)
 	if role := strings.TrimSpace(req.ApprovalRole); role != "" {
 		for i := range inputMessages {
@@ -636,10 +637,7 @@ func (r *cmdRunner) resolveSettings(cfg *config.Config, agent *agents.Agent, req
 	if !configuredTools {
 		mcpFlag = ""
 	}
-	inputs := r.defaults.Inputs
-	if req.Engine != nil {
-		inputs = &SessionInputSelection{BasePrompt: req.SystemMessage, Prompt: req.SystemMessage, Tools: req.Tools}
-	}
+	inputs := runnerInputSelection(req, r.defaults.Inputs)
 	promptProvider, promptModel := activeLLMFlags(cfg)
 	settings, err := ResolveSettingsInDir(cfg, agent, CLIFlags{
 		Inputs:           inputs,

@@ -5,6 +5,7 @@ import type { AppStoreServices } from './app-store-services';
 import type { Modal } from './store-types';
 import { APIError } from '../api/client';
 import { CommitStore } from './commit-store';
+import { autoRebaseKey, recoveryStorageKey, type PushRecovery } from './commit-store-types';
 import { fileChangeStats } from '../components/CommitModal';
 
 const fingerprint = {
@@ -64,15 +65,18 @@ function fixture(initial = status(false), draft = false) {
     createCommitOperation: vi.fn(async (_id: string, _body: unknown, _key: string) => ({
       operation_id: 'op-1',
     })),
-    commitOperation: vi.fn(async (): Promise<Record<string, unknown>> => ({
-      status: 'succeeded',
-      result: {
-        head_oid: 'committed',
-        short_oid: 'abc123',
-        subject: 'Change A',
-        message: 'Change A\n\nDetails',
-      },
-    })),
+    cancelCommitOperation: vi.fn(async (_id: string, _operationId: string) => ({})),
+    commitOperation: vi.fn(
+      async (_id: string, _operationId: string): Promise<Record<string, unknown>> => ({
+        status: 'succeeded',
+        result: {
+          head_oid: 'committed',
+          short_oid: 'abc123',
+          subject: 'Change A',
+          message: 'Change A\n\nDetails',
+        },
+      }),
+    ),
   };
   const toast = vi.fn();
   const services = { endpoints, toast, storage: localStorage } as unknown as AppStoreServices;
@@ -239,6 +243,255 @@ describe('CommitStore', () => {
     expect(store.state.value.phase).toBe('closed');
     expect(localStorage.getItem('term-llm.commit-publish.s1')).not.toBeNull();
   });
+  const behind: PushRecovery = {
+    state: 'behind',
+    branch: 'main',
+    remote: 'origin',
+    target: 'main',
+    head_oid: 'committed',
+    ahead: 1,
+    behind: 2,
+  };
+  const review: PushRecovery = {
+    ...behind,
+    state: 'review',
+    candidate_oid: 'candidate',
+    tests: 'not_run',
+    summary: 'PRIVATE_FIX',
+  };
+  const recoveryReply = (recovery: PushRecovery, status = 'succeeded') => ({
+    status,
+    publish_result: { recovery },
+  });
+
+  it('only stores the recovery operation ID and reconnects without reposting', async () => {
+    const { store, endpoints } = await committedFixture();
+    endpoints.createCommitOperation
+      .mockResolvedValueOnce({ operation_id: 'push-op' })
+      .mockResolvedValueOnce({ operation_id: 'rebase-op' });
+    endpoints.commitOperation.mockResolvedValueOnce(recoveryReply(behind, 'failed'));
+    await store.preparePublish('push');
+    expect(store.state.value.publishResult?.recovery?.state).toBe('behind');
+    expect(store.state.value.info).not.toContain('Pushed');
+    expect(endpoints.createCommitOperation).toHaveBeenCalledTimes(1);
+
+    endpoints.commitOperation.mockRejectedValueOnce(new Error('offline'));
+    await store.recoverPush({ action: 'rebase' });
+    expect(endpoints.createCommitOperation).toHaveBeenLastCalledWith(
+      's1',
+      { kind: 'recovery', recovery: { action: 'rebase', source_id: 'push-op' } },
+      expect.any(String),
+    );
+    expect(localStorage.getItem(recoveryStorageKey('s1'))).toBe('rebase-op');
+    expect(localStorage.getItem('term-llm.commit-publish.s1')).toBeNull();
+    expect(store.state.value.publishPending).toBe(true);
+    endpoints.commitOperation.mockResolvedValue(recoveryReply(review));
+    store.close();
+    await store.open();
+    expect(endpoints.createCommitOperation).toHaveBeenCalledTimes(2);
+    expect(endpoints.commitOperation).toHaveBeenLastCalledWith('s1', 'rebase-op');
+    expect(store.state.value.publishResult?.recovery?.summary).toBe('PRIVATE_FIX');
+    expect(localStorage.getItem(recoveryStorageKey('s1'))).toBe('rebase-op');
+  });
+
+  it('auto-rebases only the initial behind operation and only in the opted-in conversation', async () => {
+    const { store, endpoints, activeSession } = await committedFixture();
+    store.setAutoRebase('s1', true);
+    expect(localStorage.getItem(autoRebaseKey('s1'))).toBe('true');
+    endpoints.createCommitOperation
+      .mockResolvedValueOnce({ operation_id: 'initial' })
+      .mockResolvedValueOnce({ operation_id: 'remote-moved' });
+    endpoints.commitOperation.mockResolvedValue(recoveryReply(behind, 'failed'));
+    await store.preparePublish('push');
+    expect(endpoints.createCommitOperation).toHaveBeenCalledTimes(2);
+    expect(store.state.value.recoveryOperationId).toBe('remote-moved');
+    expect(store.state.value.publishResult?.recovery?.state).toBe('behind');
+    expect(store.state.value.publishResult?.pushed).not.toBe(true);
+    store.close();
+    await store.open();
+    expect(endpoints.createCommitOperation).toHaveBeenCalledTimes(2);
+    store.reset();
+    activeSession.value = { id: 's2' } as Session;
+    await store.open();
+    await vi.waitFor(() => expect(store.state.value.phase).toBe('editing'));
+    endpoints.commitOperation.mockResolvedValueOnce({
+      status: 'succeeded',
+      result: { head_oid: 'committed' },
+    });
+    await store.commit();
+    endpoints.createCommitOperation.mockClear();
+    expect(store.autoRebase('s2')).toBe(false);
+    await store.preparePublish('push');
+    expect(endpoints.createCommitOperation).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves only in-memory edits across admission failures and preserves their idempotency key', async () => {
+    const { store, endpoints } = await committedFixture();
+    endpoints.createCommitOperation.mockResolvedValueOnce({ operation_id: 'proposal' });
+    endpoints.commitOperation.mockResolvedValue(recoveryReply(review));
+    await store.preparePublish('push');
+    const edits = { hunk_1: 'PRIVATE_CODE\n', hunk_2: '' };
+    endpoints.createCommitOperation.mockRejectedValueOnce(new Error('offline'));
+    await store.recoverPush({ action: 'revise', edits });
+    expect(localStorage.getItem(recoveryStorageKey('s1'))).toBe('proposal');
+    expect(store.state.value.publishPending).toBe(true);
+    endpoints.createCommitOperation.mockResolvedValueOnce({ operation_id: 'updated' });
+    await store.reconnectPublish();
+    const calls = endpoints.createCommitOperation.mock.calls;
+    expect(calls[1]).toEqual(calls[2]);
+    expect(calls[2]?.[1]).toEqual({
+      kind: 'recovery',
+      recovery: { source_id: 'proposal', action: 'revise', edits },
+    });
+    expect(localStorage.getItem(recoveryStorageKey('s1'))).toBe('updated');
+    expect(store.state.value.publishResult?.pushed).not.toBe(true);
+  });
+
+  it('blocks approval after failed tests, and lets the user dismiss a stale proposal', async () => {
+    const { store, endpoints, modal } = await committedFixture();
+    endpoints.commitOperation.mockResolvedValue(recoveryReply({ ...review, tests: 'failed' }));
+    await store.preparePublish('push');
+    await store.recoverPush({ action: 'approve' });
+    expect(endpoints.createCommitOperation).toHaveBeenCalledTimes(1);
+    endpoints.commitOperation.mockResolvedValue(recoveryReply(review));
+    store.close();
+    await store.open();
+    endpoints.createCommitOperation.mockRejectedValueOnce(
+      new APIError('The proposal expired', 409),
+    );
+    await store.recoverPush({ action: 'approve' });
+    expect(store.state.value.error).toContain('expired');
+    expect(store.state.value.publishPending).toBe(false);
+    store.dismissRecovery();
+    expect(modal.value).toBe('');
+    expect(localStorage.getItem(recoveryStorageKey('s1'))).toBeNull();
+  });
+
+  it('uses the rebased HEAD for a native push retry if publication failed', async () => {
+    const { store, endpoints } = await committedFixture();
+    endpoints.commitOperation.mockResolvedValueOnce(recoveryReply(review));
+    await store.preparePublish('push');
+    const head = 'fedcba987654321';
+    endpoints.commitOperation.mockResolvedValueOnce({
+      status: 'failed',
+      error: 'Remote unavailable',
+      publish_result: { pushed: false, head_oid: head },
+    });
+    await store.recoverPush({ action: 'approve' });
+    expect(store.state.value.result).toMatchObject({
+      head_oid: head,
+      short_oid: 'fedcba9',
+      subject: 'Change A',
+    });
+    expect(store.state.value.info).not.toContain('pushed');
+    expect(store.state.value.error).toContain('Remote unavailable');
+    endpoints.commitPublishPlan.mockResolvedValue({
+      checkout_id: 'checkout',
+      head_oid: head,
+      target: 'main',
+    });
+    endpoints.commitOperation.mockResolvedValueOnce({
+      status: 'succeeded',
+      publish_result: { pushed: true, head_oid: head, branch: 'main' },
+    });
+    await store.preparePublish('push');
+    expect(endpoints.createCommitOperation).toHaveBeenCalledTimes(3);
+    expect(store.state.value.publishResult?.pushed).toBe(true);
+  });
+
+  it('follows a superseded recovery to the pushed outcome on reopen', async () => {
+    const { store, endpoints } = await committedFixture();
+    localStorage.setItem(recoveryStorageKey('s1'), 'old');
+    endpoints.commitOperation
+      .mockResolvedValueOnce({ ...recoveryReply(review), superseded_by: 'latest' })
+      .mockResolvedValueOnce({
+        status: 'succeeded',
+        publish_result: { pushed: true, head_oid: 'new_oid', branch: 'main' },
+      });
+    await store.open();
+    expect(endpoints.commitOperation).toHaveBeenLastCalledWith('s1', 'latest');
+    expect(endpoints.createCommitOperation).not.toHaveBeenCalled();
+    expect(store.state.value.result?.head_oid).toBe('new_oid');
+    expect(store.state.value.info).toContain('Rebased and pushed');
+    expect(localStorage.getItem(recoveryStorageKey('s1'))).toBeNull();
+  });
+
+  it('resumes preparation, announces progress and waits for the outcome after Cancel', async () => {
+    const { store, endpoints } = await committedFixture();
+    localStorage.setItem(recoveryStorageKey('s1'), 'preparing');
+    endpoints.commitOperation
+      .mockResolvedValueOnce({
+        status: 'running',
+        recovery_action: 'revise',
+        recovery_progress: 'Checking the proposed fix…',
+      })
+      .mockResolvedValueOnce({
+        status: 'failed',
+        error: 'Recovery cancelled. Nothing was pushed.',
+        expected_fingerprint: { head_oid: 'committed' },
+      });
+    const pending = store.open();
+    await vi.waitFor(() => expect(store.state.value.info).toBe('Checking the proposed fix…'));
+    expect(store.state.value.recoveryAction).toBe('revise');
+    await store.cancelRecovery();
+    expect(endpoints.cancelCommitOperation).toHaveBeenCalledWith('s1', 'preparing');
+    expect(store.state.value.publishBusy).toBe(true);
+    expect(store.state.value.info).toContain('Cancellation requested');
+    await pending;
+    expect(store.state.value.error).toContain('Nothing was pushed');
+    expect(store.state.value.publishBusy).toBe(false);
+    expect(store.state.value.result?.head_oid).toBe('committed');
+  });
+
+  it('can close before preparation admission returns and resumes that same operation', async () => {
+    const { store, endpoints, modal } = await committedFixture();
+    endpoints.commitOperation.mockResolvedValueOnce(recoveryReply(behind, 'failed'));
+    await store.preparePublish('push');
+    let accept!: (value: { operation_id: string }) => void;
+    endpoints.createCommitOperation.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          accept = resolve;
+        }),
+    );
+    const started = store.recoverPush({ action: 'rebase' });
+    expect(store.state.value.publishBusy).toBe(true);
+    store.close();
+    expect(modal.value).toBe('');
+    expect(store.state.value.phase).toBe('closed');
+    accept({ operation_id: 'preparing' });
+    await started;
+    expect(localStorage.getItem(recoveryStorageKey('s1'))).toBe('preparing');
+    endpoints.commitOperation.mockResolvedValueOnce(recoveryReply(review));
+    await store.open();
+    expect(store.state.value.publishResult?.recovery?.state).toBe('review');
+    expect(endpoints.commitOperation).toHaveBeenLastCalledWith('s1', 'preparing');
+    expect(endpoints.createCommitOperation).toHaveBeenCalledTimes(2);
+  });
+
+  it('announces a too-late cancellation without assuming that anything was pushed', async () => {
+    const { store, endpoints } = await committedFixture();
+    endpoints.commitOperation.mockResolvedValueOnce(recoveryReply(behind, 'failed'));
+    await store.preparePublish('push');
+    let finish!: (value: Record<string, unknown>) => void;
+    endpoints.commitOperation.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    endpoints.cancelCommitOperation.mockRejectedValueOnce(new APIError('Too late to cancel', 409));
+    const pending = store.recoverPush({ action: 'rebase' });
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    await store.cancelRecovery();
+    expect(store.state.value.info).toContain('Too late to cancel');
+    expect(store.state.value.publishBusy).toBe(true);
+    expect(store.state.value.publishResult?.pushed).not.toBe(true);
+    finish({ status: 'succeeded', publish_result: { pushed: true, head_oid: 'pushed' } });
+    await pending;
+    expect(store.state.value.publishResult?.pushed).toBe(true);
+  });
+
   it('formats per-file line counts and binary changes for review', () => {
     expect(
       fileChangeStats([

@@ -35,20 +35,34 @@ type PublishRequest struct {
 }
 
 type PublishResult struct {
-	Pushed   bool   `json:"pushed"`
-	Branch   string `json:"branch"`
-	PRURL    string `json:"pr_url,omitempty"`
-	Existing bool   `json:"existing,omitempty"`
+	Pushed   bool      `json:"pushed"`
+	Branch   string    `json:"branch"`
+	PRURL    string    `json:"pr_url,omitempty"`
+	Existing bool      `json:"existing,omitempty"`
+	Recovery *Recovery `json:"recovery,omitempty"`
+	HeadOID  string    `json:"head_oid,omitempty"`
 }
 
 // runPublishCommand bounds both network calls and their subprocesses. No shell,
 // browser, terminal prompts, or implicit gh repository selection is used.
 func (r *Repository) runPublishCommand(ctx context.Context, program string, args ...string) ([]byte, error) {
+	return r.runPublishCommandWithEnv(ctx, nil, program, args...)
+}
+
+func (r *Repository) runPublishCommandWithEnv(ctx context.Context, extra map[string]string, program string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, program, args...)
 	cmd.Dir = r.root
-	cmd.Env = gitEnvironment(map[string]string{"GH_PROMPT_DISABLED": "1", "GH_PAGER": "cat"})
+	env := map[string]string{"GH_PROMPT_DISABLED": "1", "GH_PAGER": "cat"}
+	if program == "git" {
+		// Push porcelain's status summaries are localized by Git.
+		env["LC_ALL"] = "C"
+	}
+	for key, value := range extra {
+		env[key] = value
+	}
+	cmd.Env = gitEnvironment(env)
 	cmd.WaitDelay = 2 * time.Second
 	owned, err := procutil.PrepareCommandProcessGroup(cmd)
 	if err != nil {
@@ -65,7 +79,7 @@ func (r *Repository) runPublishCommand(ctx context.Context, program string, args
 		return nil, typed(ErrUncertain, "Publishing output exceeded the limit; check the remote before retrying", err)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("%s failed: %w: %s", program, err, strings.TrimSpace(stderr.String()))
+		return out.Bytes(), fmt.Errorf("%s failed: %w: %s", program, err, strings.TrimSpace(stderr.String()))
 	}
 	return out.Bytes(), nil
 }
@@ -271,19 +285,9 @@ func (r *Repository) Publish(ctx context.Context, kind string, req PublishReques
 	if strings.TrimSpace(string(head)) != plan.HeadOID || branchErr != nil || strings.TrimSpace(string(branch)) != plan.Branch {
 		return result, typed(ErrStale, "HEAD or branch changed before publishing", branchErr)
 	}
-	args := []string{"-c", "remote." + plan.Remote + ".mirror=false", "push", "--porcelain", "--no-force", "--no-follow-tags", "--recurse-submodules=no"}
-	if newBranchLease != "" {
-		args = append(args, newBranchLease)
-	}
-	args = append(args, "--", plan.URL, plan.HeadOID+":refs/heads/"+req.Branch)
-	if _, err := r.runPublishCommand(ctx, "git", args...); err != nil {
-		// A disconnected receive-pack may have updated the remote before the
-		// client saw its acknowledgement. Never report a definite rollback.
-		return result, typed(ErrUncertain, "Push could not be confirmed; check the remote before retrying. "+err.Error(), err)
-	}
-	result.Pushed = true
-	if kind == "push" {
-		return result, nil
+	result, err = r.pushReviewed(ctx, plan, req.Branch, newBranchLease, "", kind == "push")
+	if err != nil || kind == "push" {
+		return result, err
 	}
 	// Scope both lookups and creation to the exact push repository and head/base.
 	out, err := r.runPublishCommand(ctx, "gh", "pr", "list", "--repo", plan.Repository, "--head", req.Branch, "--base", req.Base, "--state", "open", "--json", "url,isCrossRepository")
@@ -307,7 +311,7 @@ func (r *Repository) Publish(ctx context.Context, kind string, req PublishReques
 		result.PRURL, result.Existing = pr.URL, true
 		return result, nil
 	}
-	args = []string{"pr", "create", "--repo", plan.Repository, "--head", req.Branch, "--base", req.Base, "--title", req.Title, "--body", req.Body}
+	args := []string{"pr", "create", "--repo", plan.Repository, "--head", req.Branch, "--base", req.Base, "--title", req.Title, "--body", req.Body}
 	if req.Draft {
 		args = append(args, "--draft")
 	}

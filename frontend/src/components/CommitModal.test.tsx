@@ -5,6 +5,7 @@ import { StoreContext } from '../app/context';
 import { AppStore } from '../stores/app-store';
 import type { Session } from '../domain/types';
 import { CommitModal } from './CommitModal';
+import { recoveryStorageKey, type PushRecovery } from '../stores/commit-store-types';
 
 function fixture() {
   const store = new AppStore({
@@ -58,6 +59,151 @@ function fixture() {
   );
   return store;
 }
+
+const recovered: PushRecovery = {
+  state: 'review',
+  branch: 'main',
+  target: 'main',
+  remote: 'origin',
+  ahead: 1,
+  behind: 2,
+  head_oid: 'committed',
+  candidate_oid: 'candidate',
+  summary: 'The two draft changes now work together.',
+  losses: ['The old cache shortcut would be removed.'],
+  tests: 'not_run',
+  hunks: [
+    {
+      id: 'h1',
+      path: 'drafts.ts',
+      commit: 'committed',
+      base: 'base\n',
+      local: 'mine\n',
+      incoming: 'theirs\n',
+      result: 'combined\n',
+    },
+  ],
+};
+
+function showRecovery(store: AppStore, recovery = recovered) {
+  act(() => {
+    localStorage.setItem(recoveryStorageKey('s1'), 'proposal');
+    store.commitStore.state.value = {
+      ...store.commitStore.state.peek(),
+      recoveryOperationId: 'proposal',
+      publishResult: { recovery },
+    };
+  });
+}
+
+describe('CommitModal push recovery', () => {
+  it('shows behind counts, explains automatic AI use, and dismisses without a mutation', async () => {
+    const store = fixture();
+    showRecovery(store, { ...recovered, state: 'behind' });
+    const create = (store.endpoints.createCommitOperation = vi.fn());
+    expect(screen.getByRole('heading', { name: 'Push paused' })).toBeVisible();
+    expect(screen.getByText('2 new commits')).toBeVisible();
+    expect(screen.getByText('1 commit saved locally')).toBeVisible();
+    expect(screen.getByText(/AI provider will use the conflicting code/)).toBeVisible();
+    const preference = screen.getByRole('checkbox', { name: /automatically rebase/i });
+    expect(preference).not.toBeChecked();
+    await userEvent.click(preference);
+    expect(store.commitStore.autoRebase('s1')).toBe(true);
+    await userEvent.click(screen.getByRole('button', { name: 'Not now' }));
+    expect(localStorage.getItem(recoveryStorageKey('s1'))).toBeNull();
+    expect(create).not.toHaveBeenCalled();
+    act(() => {
+      store.commitStore.state.value = {
+        ...store.commitStore.state.peek(),
+        phase: 'success',
+        sessionId: 's1',
+      };
+    });
+    await userEvent.click(screen.getByRole('button', { name: 'Turn off automatic rebase' }));
+    expect(store.commitStore.autoRebase('s1')).toBe(false);
+  });
+
+  it('shows a plain-language outcome and loss, blocks failed tests, and requires one explicit approval', async () => {
+    const store = fixture();
+    showRecovery(store, { ...recovered, tests: 'failed' });
+    const approve = () => screen.getByRole('button', { name: 'Approve & push' });
+    expect(approve()).toBeDisabled();
+    expect(screen.getByText('Tests failed — approval blocked')).toBeVisible();
+    showRecovery(store);
+    expect(approve()).toBeEnabled();
+    expect(screen.getByText(recovered.summary!)).toBeVisible();
+    expect(screen.getByText(recovered.losses![0])).toBeVisible();
+    expect(screen.getByText('Tests not run')).toBeVisible();
+    expect(screen.queryByText('Incoming change')).not.toBeInTheDocument();
+    const instruction = screen.getByRole('textbox', { name: 'Tell me what to change' });
+    await userEvent.type(instruction, 'Keep the cache shortcut');
+    expect(approve()).toBeDisabled();
+    await userEvent.clear(instruction);
+    const create = (store.endpoints.createCommitOperation = vi.fn(async () => ({
+      operation_id: 'approval',
+    })));
+    store.endpoints.commitOperation = vi.fn(async () => ({
+      status: 'succeeded',
+      publish_result: { pushed: true, head_oid: 'candidate', branch: 'main' },
+    }));
+    await userEvent.click(approve());
+    expect(await screen.findByRole('button', { name: 'Pushed' })).toBeDisabled();
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create).toHaveBeenCalledWith(
+      's1',
+      { kind: 'recovery', recovery: { source_id: 'proposal', action: 'approve' } },
+      expect.any(String),
+    );
+  });
+
+  it('submits a question answer as steering and gives new manual edits their own review', async () => {
+    const store = fixture();
+    showRecovery(store, {
+      ...recovered,
+      state: 'question',
+      question: 'Should the old shortcut stay?',
+    });
+    const create = (store.endpoints.createCommitOperation = vi.fn(async () => ({
+      operation_id: 'updated',
+    })));
+    store.endpoints.commitOperation = vi.fn(async () => ({
+      status: 'succeeded',
+      publish_result: { recovery: { ...recovered, tests: 'passed' } },
+    }));
+    expect(screen.getByText('Should the old shortcut stay?')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Approve & push' })).not.toBeInTheDocument();
+    await userEvent.type(screen.getByRole('textbox', { name: 'Your answer' }), 'Keep it.');
+    await userEvent.click(screen.getByRole('button', { name: 'Send answer' }));
+    expect(create).toHaveBeenLastCalledWith(
+      's1',
+      {
+        kind: 'recovery',
+        recovery: { source_id: 'proposal', action: 'revise', instruction: 'Keep it.' },
+      },
+      expect.any(String),
+    );
+    await userEvent.click(await screen.findByRole('button', { name: 'View diff' }));
+    expect(screen.getByText('Incoming change')).toBeVisible();
+    expect(screen.getByText('Tests passed')).toBeVisible();
+    await userEvent.click(screen.getByRole('button', { name: 'Edit result for hunk 1' }));
+    fireEvent.input(screen.getByRole('textbox', { name: 'Result for hunk 1' }), {
+      target: { value: '' },
+    });
+    expect(screen.getByRole('button', { name: 'Approve & push' })).toBeDisabled();
+    expect(screen.getByText('Edits not tested')).toBeVisible();
+    expect(screen.queryByText('Tests passed')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Review my edits' }));
+    expect(create).toHaveBeenLastCalledWith(
+      's1',
+      { kind: 'recovery', recovery: { source_id: 'updated', action: 'revise', edits: { h1: '' } } },
+      expect.any(String),
+    );
+    expect(await screen.findByRole('button', { name: 'Approve & push' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Pushed' })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Don’t push' }));
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+});
 
 describe('CommitModal publishing', () => {
   it('pushes with one click without stale staged counts or confirmation', async () => {

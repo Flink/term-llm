@@ -3,6 +3,7 @@ import { Icon } from './Icon';
 import { useEffect, useRef } from 'preact/hooks';
 import { useStore } from '../app/context';
 import { Overlay } from './Overlay';
+import { AutoRebaseOptOut, CommitRecovery } from './CommitRecovery';
 import type { CommitChange } from '../stores/commit-store';
 
 export function fileChangeStats(changes: Array<CommitChange | undefined>): string {
@@ -42,7 +43,9 @@ export function CommitModal() {
   const willApplySelection = state.selectionNeedsApply || state.reviewRequired;
   const phaseContent = useRef<HTMLDivElement>(null);
   const publishing = state.publishBusy || state.publishLoading;
-  const locked = state.phase === 'committing' || state.publishBusy;
+  const locked = commit.dismissalLocked(state);
+  const recoveryVisible = Boolean(state.recoveryAction || state.publishResult?.recovery);
+  const recoveryStage = state.publishResult?.recovery?.state;
   const form = state.publishForm;
   const hasPublishForm = Boolean(form);
   const prURL = String(state.publishResult?.pr_url || '');
@@ -59,14 +62,16 @@ export function CommitModal() {
     const frame = requestAnimationFrame(() => {
       const root = phaseContent.current;
       if (!root || root.contains(document.activeElement)) return;
-      root
-        .querySelector<HTMLElement>(
+      const heading = root.querySelector<HTMLElement>('[data-commit-focus]');
+      (
+        heading ||
+        root.querySelector<HTMLElement>(
           'textarea:not([disabled]), input:not([disabled]), button:not([disabled])',
         )
-        ?.focus();
+      )?.focus();
     });
     return () => cancelAnimationFrame(frame);
-  }, [state.phase, hasPublishForm]);
+  }, [state.phase, hasPublishForm, recoveryStage, state.recoveryAction]);
   const close = () => commit.close();
   const counts = status
     ? [
@@ -85,11 +90,12 @@ export function CommitModal() {
       className="commit-modal"
       onEscape={locked ? () => undefined : close}
       onClose={close}
+      focusContent={!recoveryVisible}
       dismissDisabled={locked}
       close={!locked}
     >
       <div class="commit-summary">
-        {status && (
+        {status && !recoveryVisible && (
           <p>
             <strong>{status.detached ? 'Detached HEAD' : status.branch || 'Git checkout'}</strong>
             {state.phase !== 'success' && <> · {counts}</>}
@@ -260,12 +266,18 @@ export function CommitModal() {
           </section>
         )}
 
-        {state.phase === 'success' && (
+        {state.phase === 'success' && recoveryVisible && (
+          <CommitRecovery commit={commit} state={state} />
+        )}
+
+        {state.phase === 'success' && !recoveryVisible && (
           <section class="commit-success" aria-label="Commit complete">
-            <p>
-              Committed <strong>{String(state.result?.short_oid || '')}</strong>{' '}
-              {String(state.result?.subject || '')}
-            </p>
+            {state.result && (
+              <p>
+                Committed <strong>{String(state.result.short_oid || '')}</strong>{' '}
+                {String(state.result.subject || '')}
+              </p>
+            )}
             {state.result?.tree_changed && (
               <p class="commit-warning">A hook changed the committed tree after review.</p>
             )}
@@ -398,7 +410,11 @@ export function CommitModal() {
                     <button
                       class="btn"
                       type="button"
-                      disabled={publishing || Boolean(state.publishResult?.pushed)}
+                      disabled={
+                        publishing ||
+                        !state.result?.head_oid ||
+                        Boolean(state.publishResult?.pushed)
+                      }
                       onClick={() => void commit.preparePublish('push')}
                     >
                       {state.publishResult?.pushed ? 'Pushed' : 'Push'}
@@ -406,7 +422,7 @@ export function CommitModal() {
                     <button
                       class="btn"
                       type="button"
-                      disabled={publishing || Boolean(safePRURL)}
+                      disabled={publishing || !state.result?.head_oid || Boolean(safePRURL)}
                       onClick={() => void commit.preparePublish('pr')}
                     >
                       Make PR
@@ -425,6 +441,12 @@ export function CommitModal() {
             )}
           </section>
         )}
+        {state.phase === 'success' &&
+          !publishing &&
+          !state.publishPending &&
+          recoveryStage !== 'behind' && (
+            <AutoRebaseOptOut commit={commit} sessionId={state.sessionId} key={state.sessionId} />
+          )}
       </div>
       {busy && <div class="commit-busy" aria-hidden="true" />}
     </Overlay>

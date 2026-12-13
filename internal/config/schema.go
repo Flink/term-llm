@@ -268,6 +268,7 @@ var keySpecs = []KeySpec{
 	def("chat.terminal_progress", false),
 
 	def("commit.message_agent", "commit-message"),
+	def("commit.recovery_tests", []map[string]any{}, redactExplicit(), described("Trusted checkout roots and fixed test commands for AI-assisted push recovery")),
 
 	def("lifecycle.enabled", true),
 	def("lifecycle.adapters", []string{"auto"}),

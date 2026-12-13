@@ -108,6 +108,7 @@ The index below follows the canonical config schema. A dash means no default or 
 | `chat.terminal_title_format` | string | `""` | — |
 | `chat.terminal_progress` | boolean | `false` | — |
 | `commit.message_agent` | string | `commit-message` | — |
+| `commit.recovery_tests` | list of map | `[]` | Trusted checkout roots and fixed test commands for AI-assisted push recovery |
 | `lifecycle.enabled` | boolean | `true` | — |
 | `lifecycle.adapters` | list of string | `["auto"]` | — |
 | `lifecycle.osc` | string | `off` | — |
@@ -855,6 +856,17 @@ This is a built-in safety limit rather than a config option today. It preserves 
 ## Native commit agent
 
 `commit.message_agent` defaults to `commit-message`. The value must be a safe exact agent registry lookup name. Normal precedence applies, so a user-global or explicitly configured search-path `commit-message` shadows the builtin; project agents are not auto-discovered. Setting another name selects that agent explicitly. Resolution errors are shown in `/commit` and leave manual message entry available—there is no silent builtin fallback. The workflow keeps the agent's style/model preferences but overlays read-only, host-owned scope and staged-message tools and always suppresses `on_complete`.
+
+For Web push recovery, `commit.recovery_tests` optionally associates a **trusted checkout** with a fixed test command. `root` must be the exact absolute, canonical path of the session checkout (not a parent directory). `command` is an argument list, not a shell string. For example:
+
+```yaml
+commit:
+  recovery_tests:
+    - root: /home/alex/src/my-app
+      command: [go, test, ./...]
+```
+
+The host checks the proposed replacements for conflict markers, then runs the configured command in a temporary checkout with a three-minute timeout. Tests are off by default. A temporary checkout isolates Git state, **not** program execution: enable this only for repositories where you trust incoming code and are willing to run tests on a proposed fix before approval. Untracked dependencies from your normal checkout are not copied. A nonzero exit, timeout, or change to tracked files prevents approval. The agent cannot choose the command or claim a successful test result.
 
 ## Chat terminal titles
 

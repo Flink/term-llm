@@ -464,9 +464,16 @@ export const endpoints = (api: APIClient) => ({
       { policy: 'idempotent-mutation', auth: 'session', retries: 2, timeoutMs: 0 },
     ),
   commitOperation: (id: string, operationId: string, signal?: AbortSignal) =>
-    api.get<Record<string, unknown>>(
+    api.json<Record<string, unknown>>(
       `/v1/sessions/${encoded(id)}/commit-operations/${encoded(operationId)}`,
-      signal,
+      { signal, cache: 'no-store' },
+      { policy: 'safe-read', auth: 'session' },
+    ),
+  cancelCommitOperation: (id: string, operationId: string) =>
+    api.json<Record<string, unknown>>(
+      `/v1/sessions/${encoded(id)}/commit-operations/${encoded(operationId)}`,
+      { method: 'DELETE', headers: sessionHeaders(id), cache: 'no-store' },
+      { policy: 'idempotent-mutation', auth: 'session' },
     ),
   markAttentionSeen: (
     id: string,

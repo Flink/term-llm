@@ -1,12 +1,15 @@
 import { signal } from '@preact/signals';
 import type { AppStoreServices } from './app-store-services';
 import {
+  autoRebaseKey,
   commitPaths,
   initialState,
+  recoveryStorageKey,
   type CommitStoreOptions,
   type CommitUIState,
   type CommitWorkflowHost,
   type PublishForm,
+  type RecoveryRequest,
 } from './commit-store-types';
 import type { CommitWorkflow } from './commit-workflow';
 
@@ -114,12 +117,44 @@ export class CommitStore {
 
   close(): void {
     const state = this.state.peek();
-    if (state.phase === 'committing' || state.publishBusy) return;
+    if (this.dismissalLocked(state)) return;
     const dirty =
       state.phase !== 'success' &&
       state.message !== state.generated &&
       Boolean(state.message.trim());
     if (dirty && !window.confirm('Discard the edited commit message?')) return;
+    this.reset();
+  }
+
+  dismissalLocked(state: CommitUIState): boolean {
+    return (
+      state.phase === 'committing' ||
+      (state.publishBusy && (!state.recoveryAction || state.recoveryAction === 'approve'))
+    );
+  }
+
+  autoRebase(sessionId: string): boolean {
+    return this.services.storage.getItem(autoRebaseKey(sessionId)) === 'true';
+  }
+
+  setAutoRebase(sessionId: string, enabled: boolean): void {
+    if (!sessionId || this.state.peek().sessionId !== sessionId) return;
+    if (enabled) this.services.storage.setItem(autoRebaseKey(sessionId), 'true');
+    else this.services.storage.removeItem(autoRebaseKey(sessionId));
+  }
+
+  recoverPush(request: RecoveryRequest): Promise<void> {
+    return this.runWithWorkflow((workflow) => workflow.recoverPush(request));
+  }
+
+  cancelRecovery(): Promise<void> {
+    return this.runWithWorkflow((workflow) => workflow.cancelRecovery());
+  }
+
+  dismissRecovery(): void {
+    const state = this.state.peek();
+    if (!state.publishResult?.recovery || state.publishBusy || state.publishPending) return;
+    this.services.storage.removeItem(recoveryStorageKey(state.sessionId));
     this.reset();
   }
 
