@@ -78,7 +78,8 @@ type serveRuntime struct {
 	toolsSetting           string
 	mcpSetting             string
 	agentName, mcpIdentity string
-	extensionBuilder       bool // verified at agent resolution; a user/local name override is not sufficient
+	historyAgent           string // trusted registry identity only when the resolved agent opted in
+	extensionBuilder       bool   // verified at agent resolution; a user/local name override is not sufficient
 	sessionMeta            *session.Session
 	forceExternalSearch    bool
 	maxTurns               int
@@ -168,6 +169,7 @@ type runtimeInterruptState struct {
 	removedSteering map[string]bool // guarded by steeringMutationMu, scoped to this run
 	// mcpPolicy is captured under mu and immutable for this active turn.
 	mcpPolicy              *linkedMCPPolicy
+	privateHistory         bool
 	steeringAuthor         func(string) *session.Author
 	responseRun            *responseRun
 	cancel                 context.CancelFunc
@@ -1756,7 +1758,9 @@ func (rt *serveRuntime) runOnce(ctx context.Context, stateful bool, replaceHisto
 	runCtx, runCancel := context.WithCancel(ctx)
 	defer runCancel()
 	runCtx, activeModel, activeEffort := rt.prepareRunContext(runCtx, collaborationBinding, &req)
+	runCtx, privateHistory := rt.bindRunRecall(runCtx, req, collaborationBinding.Required)
 	intState := &runtimeInterruptState{
+		privateHistory:  privateHistory,
 		responseRun:     responseRunFromContext(ctx),
 		cancel:          runCancel,
 		sessionID:       req.SessionID,
