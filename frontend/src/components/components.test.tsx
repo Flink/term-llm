@@ -1775,6 +1775,112 @@ describe('Preact-owned chat surfaces', () => {
     expect(container.querySelector('.side-question-transcript')).not.toHaveAttribute('aria-live');
   });
 
+  it('uses a one-shot /side action, skips unavailable notify and keeps drafts on Escape', async () => {
+    const store = createStore();
+    store.modal.value = 'side';
+    store.sideQuestion.value = {
+      ...store.sideQuestion.value,
+      sessionId: 's1',
+      draft: 'Explore XLSX',
+    };
+    const ask = vi.spyOn(store, 'askSideQuestion').mockResolvedValue(undefined);
+    render(
+      <StoreContext.Provider value={store}>
+        <Modals />
+      </StoreContext.Provider>,
+    );
+    const plus = () => screen.getByRole('button', { name: 'Side actions' });
+    const start = () => screen.getByRole('menuitem', { name: 'Start new session' });
+    fireEvent.click(plus());
+    expect(screen.getByRole('menuitem', { name: /Notify main session/ })).toBeDisabled();
+    await waitFor(() => expect(start()).toHaveFocus());
+    fireEvent.keyDown(start(), { key: 'Escape' });
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(store.sideQuestion.value.draft).toBe('Explore XLSX');
+    fireEvent.click(plus());
+    fireEvent.click(start());
+    const input = screen.getByRole('textbox', { name: 'Start new session' });
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(screen.getByLabelText('Ask a side question')).toHaveValue('Explore XLSX');
+    fireEvent.click(plus());
+    fireEvent.click(start());
+    fireEvent.click(screen.getByRole('button', { name: 'Start new session' }));
+    expect(ask).toHaveBeenCalledExactlyOnceWith('Explore XLSX', 'start', undefined);
+    expect(plus()).toBeInTheDocument();
+  });
+
+  it('blocks a stale main target and shows the actual /side receipt without navigating', () => {
+    const store = createStore();
+    store.modal.value = 'side';
+    store.sessions.value = [
+      { ...store.sessions.value[0], activeRun: true, activeResponseId: 'r1' },
+    ];
+    store.sideQuestion.value = {
+      ...store.sideQuestion.value,
+      sessionId: 's1',
+      draft: 'Add that test.',
+      history: [
+        {
+          question: 'XLSX?',
+          response: 'hidden summary',
+          receipt: { action: 'start', status: 'started', text: 'Explore XLSX', session_id: 's2' },
+        },
+      ],
+    };
+    const ask = vi.spyOn(store, 'askSideQuestion').mockResolvedValue(undefined);
+    const open = vi.spyOn(store, 'openSideSession').mockResolvedValue(undefined);
+    render(
+      <StoreContext.Provider value={store}>
+        <Modals />
+      </StoreContext.Provider>,
+    );
+    const arm = () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Side actions' }));
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Notify main session' }));
+    };
+    arm();
+    fireEvent.click(screen.getByText('Notify main'));
+    act(() => {
+      store.sessions.value = [{ ...store.sessions.value[0], activeResponseId: 'r2' }];
+    });
+    expect(screen.getByRole('button', { name: 'Notify main session' })).toBeDisabled();
+    expect(ask).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear Notify main session' }));
+    arm();
+    fireEvent.click(screen.getByRole('button', { name: 'Notify main session' }));
+    expect(ask).toHaveBeenCalledExactlyOnceWith('Add that test.', 'notify', 'r2');
+    expect(screen.queryByText('hidden summary')).toBeNull();
+    expect(open).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Explore XLSX' }));
+    expect(open).toHaveBeenCalledExactlyOnceWith('s2');
+  });
+
+  it('clears /side selection with empty Backspace and respects session eligibility', () => {
+    const store = createStore();
+    store.modal.value = 'side';
+    store.sideQuestion.value = { ...store.sideQuestion.value, sessionId: 's1' };
+    render(
+      <StoreContext.Provider value={store}>
+        <Modals />
+      </StoreContext.Provider>,
+    );
+    const plus = () => screen.queryByRole('button', { name: 'Side actions' });
+    fireEvent.click(plus()!);
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Start new session' }));
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Backspace' });
+    expect(plus()).toBeInTheDocument();
+    act(() => {
+      store.sessions.value = [{ ...store.sessions.value[0], delegated: true }];
+    });
+    fireEvent.click(plus()!);
+    expect(screen.getByRole('menuitem', { name: /Start new session/ })).toBeDisabled();
+    act(() => {
+      store.linkedDevicesMode.value = true;
+    });
+    expect(plus()).toBeNull();
+    expect(screen.getByRole('textbox', { name: 'Ask a side question' })).toBeInTheDocument();
+  });
+
   it('uses Escape to stop, clear the draft, and then close /side', () => {
     const store = createStore();
     store.modal.value = 'side';

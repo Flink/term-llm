@@ -86,6 +86,7 @@ import type {
   RuntimeOption,
   SendOptions,
   ShareTarget,
+  SideAction,
   SideQuestionState,
   Toast,
 } from './store-types';
@@ -464,6 +465,14 @@ export class AppStore {
       activeSessionId: this.activeSessionId,
       draftActive: this.draftActive,
       modal: this.modal,
+      currentResponseId: () =>
+        this.canSteer.peek()
+          ? this.activeProjection.peek()?.run.responseId ||
+            this.activeSession.peek()?.activeResponseId ||
+            undefined
+          : undefined,
+      refreshSteering: () => this.refreshPendingSteering(),
+      refreshSessions: () => this.refreshSidebar(),
     });
     this.sideQuestion = this.sideQuestions.state;
     this.mcpStore = new MCPStore(this.services, {
@@ -1519,11 +1528,15 @@ export class AppStore {
 
   private async reconcilePeerSessionChange(): Promise<void> {
     await this.reconcile('peer', { authoritative: true }).catch(() => undefined);
+    await this.refreshPendingSteering();
+  }
+
+  private async refreshPendingSteering(): Promise<void> {
     const sessionId = this.activeSessionId.peek();
     if (!sessionId) return;
     const steeringRevision = this.steeringRevision;
     const state = await this.endpoints.sessionState(sessionId).catch(() => null);
-    if (state && this.activeSessionId.peek() === sessionId)
+    if (state && !this.disposed && this.activeSessionId.peek() === sessionId)
       this.reconcilePendingSteering(sessionId, state, steeringRevision);
   }
 
@@ -2052,8 +2065,17 @@ export class AppStore {
     await this.sideQuestions.recover(sessionId);
   }
 
-  async askSideQuestion(question: string): Promise<void> {
-    await this.sideQuestions.ask(question);
+  async askSideQuestion(
+    question: string,
+    action?: SideAction,
+    expectedResponseId?: string,
+  ): Promise<void> {
+    await this.sideQuestions.ask(question, action, expectedResponseId);
+  }
+
+  async openSideSession(id: string): Promise<void> {
+    if (!id.trim()) return;
+    await this.resolveAndSelectSession(id, false, { newChatOnMiss: false });
   }
 
   cancelSideQuestion(): void {

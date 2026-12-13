@@ -89,6 +89,7 @@ One line per root-module package, generated from package doc comments by `make d
 - `internal/app/serve/sessionsearch` — handles session-search HTTP validation, querying and projection.
 - `internal/app/serve/sharing` — owns point-in-time session sharing HTTP endpoints and publisher caching.
 - `internal/app/serve/shell` — manages per-session PTY shell generations for `term-llm serve`.
+- `internal/app/serve/sideweb` — owns the web side-question lifecycle, action dispatch and in-memory receipts.
 - `internal/app/serve/uiasset` — serves embedded UI assets using a shared process-wide ETag and gzip cache.
 - `internal/app/serve/webagents` — resolves the Web UI's agent picker defaults and approval capabilities without constructing providers, runtimes, or MCP servers.
 - `internal/app/serve/widgetweb` — serves widget proxy and administrative HTTP endpoints.

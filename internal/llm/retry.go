@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/term-llm/term-llm/internal/llm/core"
-	"github.com/term-llm/term-llm/internal/llm/core/stream"
+	corestream "github.com/term-llm/term-llm/internal/llm/core/stream"
 	"github.com/term-llm/term-llm/internal/llm/engine"
 	"github.com/term-llm/term-llm/internal/providerhttp"
 )
@@ -408,15 +408,6 @@ func checkRetryBudget(started time.Time, maxElapsedTime time.Duration, wait time
 	return fmt.Errorf("%w (next retry wait %s exceeds remaining retry window %s; max retry window %s)", lastErr, wait.Round(time.Millisecond), remaining.Round(time.Millisecond), maxElapsedTime)
 }
 
-// committedError wraps an error that occurred after events were already
-// forwarded to the outer stream (e.g. after a synchronous tool call was
-// executed). Retrying at this point would duplicate side effects, so the
-// retry loop must treat this as non-retryable.
-type committedError struct{ err error }
-
-func (e *committedError) Error() string { return e.err.Error() }
-func (e *committedError) Unwrap() error { return e.err }
-
 // forwardAttempt reads a single inner stream attempt.
 //
 // Before any externally-visible side effects, events are buffered so retryable
@@ -433,7 +424,7 @@ func (e *committedError) Unwrap() error { return e.err }
 //
 // After that point the attempt has already escaped, so retrying would duplicate
 // visible output or side effects. Any subsequent error is wrapped in
-// committedError so the retry loop will not retry.
+// stream.ReplayUnsafeError so the retry loop will not retry.
 func (r *RetryProvider) forwardAttempt(ctx context.Context, stream core.Stream, send eventSender) error {
 	defer stream.Close()
 
@@ -456,7 +447,7 @@ func (r *RetryProvider) forwardAttempt(ctx context.Context, stream core.Stream, 
 		}
 		if err != nil {
 			if live {
-				return &committedError{err}
+				return &corestream.ReplayUnsafeError{Err: err}
 			}
 			return err
 		}
@@ -464,7 +455,7 @@ func (r *RetryProvider) forwardAttempt(ctx context.Context, stream core.Stream, 
 		// Check for error events from the stream (e.g., 429 during streaming)
 		if event.Type == core.EventError && event.Err != nil {
 			if live {
-				return &committedError{event.Err}
+				return &corestream.ReplayUnsafeError{Err: event.Err}
 			}
 			return event.Err
 		}
@@ -517,8 +508,8 @@ func isRetryable(err error) bool {
 		return false
 	}
 
-	// Never retry if events were already committed to the outer stream.
-	var ce *committedError
+	// Never reinterpret an unsafe replay as a transient transport error.
+	var ce *corestream.ReplayUnsafeError
 	if errors.As(err, &ce) {
 		return false
 	}
@@ -535,7 +526,7 @@ func isRetryable(err error) bool {
 	}
 
 	// Stream framing / terminal marker failures are transient transport failures.
-	var incomplete *stream.StreamIncompleteError
+	var incomplete *corestream.StreamIncompleteError
 	if errors.As(err, &incomplete) {
 		return true
 	}

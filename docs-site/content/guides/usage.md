@@ -190,7 +190,7 @@ Set `TERM_LLM_AT_MENTIONS=0` to disable `@` autocomplete and submit-time textual
 | `/ultrafast` | Toggle the Ultrafast service tier when the current ChatGPT model advertises it |
 | `/mcp` | Manage MCP servers |
 | `/goal` | Set, edit, pause, resume, clear, or show the persistent session goal |
-| `/side <question>` | Ask a private, tool-less one-turn question without interrupting or changing the main conversation |
+| `/side <question>` | Ask a private question about the current conversation; the web overlay also offers explicit side actions |
 | `/commit [intent]` | Review, stage, draft, and create a Git commit in the active checkout |
 | `/share [new] [raw] [noimages] [notools] [public\|unlisted\|private]` | Share the complete session through the configured provider; `raw` explicitly opts into privacy-sensitive raw reasoning, `noimages` omits images, and `notools` omits tool calls and output |
 | `/quit` | Exit chat |
@@ -229,7 +229,14 @@ You can cancel preparation or close the dialog. `/commit` always prioritizes new
 
 ### Side questions
 
-`/side <question>` opens an overlay over the current TUI or web conversation and sends immediately. `/side` alone opens or reopens the overlay with its dedicated `Ask a follow-up…` composer focused. The main answer keeps running and remains visible. Each send is an independent one-turn provider request with no local tools, MCP, search, approvals, attachments, model picker, slash commands, queue, or subagents. It forks from the current completed provider boundary, including complete tool-call/result cycles already produced during the active main turn while excluding the pending assistant response. Existing cache anchors are preserved so the shared main prefix remains cacheable. Up to 20 successful side exchanges are kept only in the active runtime's memory. Side questions are never added to the transcript, resume state, exports, search index, compaction input, title input, or session message count.
+`/side <question>` opens an overlay over the current TUI or web conversation and sends immediately. `/side` alone opens or reopens the overlay with its dedicated `Ask a follow-up…` composer focused. The main answer keeps running and remains visible. Each ordinary question is an independent one-turn provider request with no local tools, MCP, search, approvals, attachments, model picker, slash commands, queue, or subagents. It forks from the current completed provider boundary, including complete tool-call/result cycles already produced during the active main turn while excluding the pending assistant response. Existing cache anchors are preserved so the shared main prefix remains cacheable. Up to 20 successful side exchanges are kept only in the active runtime's memory. Side questions are never added to the transcript, resume state, exports, search index, compaction input, title input, or session message count.
+
+In the web overlay, use **+** to choose an action for **one message**. Type your instruction before or after choosing. Press `Esc` or click the chip’s × to clear the action without losing your draft. You can also give a direct instruction, such as “Tell main to add that test” or “Start a new session to explore XLSX”.
+
+- **Notify main session** queues a concise message for the current run without stopping it. The receipt shows what was sent and whether it was delivered. You can remove pending messages from the main steering queue. A notification never follows a replacement run.
+- **Start new session** starts independent work in the same project. Only the composed opening prompt is sent, not the side conversation. This starts another model run. Follow the receipt link when you want to switch sessions.
+
+These actions are unavailable to linked devices. The terminal overlay remains private and tool-free.
 
 Side exchanges appear chronologically in one compact scrollable transcript, using the same user-message and Markdown assistant styling as the main conversation without redundant role labels. After an answer completes, the pinned single-line side composer accepts a follow-up with Enter. While answering, the composer is unavailable and `Esc` cancels only the side request while leaving the overlay open. When idle, `Esc` first clears a non-empty side draft, then closes the overlay when the draft is empty. In the TUI, PageUp/PageDown or Ctrl+Up/Ctrl+Down scroll the transcript, mouse drag selects visible overlay text, Ctrl+C closes the overlay unless text is selected (in which case it copies the selection), and Ctrl+X twice clears history. In the web overlay, text uses native browser selection and the close button cancels an active side request before closing. Main composer draft, session, transcript position, and main cancellation remain independent.
 

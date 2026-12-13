@@ -241,7 +241,9 @@ func TestProductionBundleSizeBudgets(t *testing.T) {
 		// sessionFile endpoint, and lazy modal hook) measures 546.77/164.02 kB.
 		// Keep the raw cap; add narrow gzip headroom while keeping the preview
 		// modal and its styles lazy below.
-		"dist/app.js":                      {raw: 549_850, gzip: 164_300},
+		// Side-action admission and receipt hooks leave the rebased entry at
+		// 547.58/164.34 kB. Keep the raw cap; the modal and exchange stay lazy.
+		"dist/app.js":                      {raw: 549_850, gzip: 164_650},
 		"dist/chunks/FilePreviewModal.js":  {raw: 9_600, gzip: 3_800},
 		"dist/assets/FilePreviewModal.css": {raw: 4_800, gzip: 1_500},
 		"dist/chunks/branch-progress.js":   {raw: 7_700, gzip: 2_800},

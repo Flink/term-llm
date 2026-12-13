@@ -18,6 +18,7 @@ import (
 	"github.com/term-llm/term-llm/internal/app/runtime"
 	"github.com/term-llm/term-llm/internal/app/serve/authorship"
 	"github.com/term-llm/term-llm/internal/app/serve/sessioninputs"
+	"github.com/term-llm/term-llm/internal/app/serve/sideweb"
 	"github.com/term-llm/term-llm/internal/app/serve/wire"
 	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/llm"
@@ -118,7 +119,7 @@ type serveRuntime struct {
 	platformMessages       agents.PlatformMessagesConfig
 	lastInjectedPlatform   string
 	liveContext            func() (string, bool) // call-scoped context; accessed under mu
-	sideQuestion           sideQuestionRuntime
+	sideQuestion           sideweb.Runtime
 	sideProviderFactory    func(providerKey, model string) (core.Provider, error)
 	sessionRunActive       func(sessionID string) bool
 
@@ -426,7 +427,7 @@ func (rt *serveRuntime) closeContext(ctx context.Context, drain bool) {
 		defer (*hook)(rt)
 	}
 	sideCtx, sideCancel := context.WithTimeout(context.Background(), 2*time.Second)
-	rt.sideQuestion.close(sideCtx)
+	rt.sideQuestion.Close(sideCtx)
 	sideCancel()
 	rt.interruptMu.Lock()
 	state := rt.activeInterrupt
@@ -610,13 +611,21 @@ func (rt *serveRuntime) cancelPendingSteering(ctx context.Context, sessionID, id
 				return false, err
 			}
 		}
-		return rt.engine.CancelSteering(id), nil
+		removed := rt.engine.CancelSteering(id)
+		if removed {
+			rt.sideQuestion.Removed(id)
+		}
+		return removed, nil
 	}
 	rt.interruptMu.Lock()
 	state := rt.activeInterrupt
 	rt.interruptMu.Unlock()
 	if state == nil {
-		return removeIdleSteering(ctx, rt.store, sessionID, id)
+		removed, err := removeIdleSteering(ctx, rt.store, sessionID, id)
+		if removed && err == nil {
+			rt.sideQuestion.Removed(id)
+		}
+		return removed, err
 	}
 	if !beforeAdmission {
 		return false, nil

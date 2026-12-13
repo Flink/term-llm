@@ -262,10 +262,7 @@ func TestSessionInputBusyAndCancelledPreparationDoesNotDisplaceRuntime(t *testin
 				old.mu.Lock()
 				release = old.mu.Unlock
 			case "side":
-				old.sideQuestion.mu.Lock()
-				old.sideQuestion.running = true
-				old.sideQuestion.mu.Unlock()
-				release = func() { old.sideQuestion.mu.Lock(); old.sideQuestion.running = false; old.sideQuestion.mu.Unlock() }
+				release = holdSideQuestion(t, old)
 			}
 			defer release()
 			if _, err := srv.prepareUIRuntime(ctx, req, serveWorkspaceBinding{}); !errors.Is(err, errServeSessionBusy) {

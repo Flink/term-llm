@@ -1621,9 +1621,7 @@ func TestServeRuntimeRefusesRunWhenInitialSnapshotFails(t *testing.T) {
 	if provider.calls != 0 {
 		t.Fatalf("provider calls after refused run = %d, want 0", provider.calls)
 	}
-	rt.sideQuestion.mu.Lock()
-	anchored := append([]core.Message(nil), rt.sideQuestion.anchor.Messages...)
-	rt.sideQuestion.mu.Unlock()
+	anchored := append([]core.Message(nil), rt.sideQuestion.Anchor().Messages...)
 	for _, msg := range anchored {
 		if core.MessageText(msg) == "current user" {
 			t.Fatal("side questions see the refused, unsaved input")

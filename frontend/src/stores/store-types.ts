@@ -61,6 +61,17 @@ export interface RuntimeOption extends ModelOption {
   [key: string]: unknown;
 }
 
+export type SideAction = 'notify' | 'start';
+
+export interface SideReceipt {
+  generation?: number;
+  action: SideAction;
+  status: 'queued' | 'delivered' | 'removed' | 'failed' | 'started';
+  text: string;
+  session_id?: string;
+  steering_id?: string;
+}
+
 export interface SideQuestionState {
   sessionId: string;
   loading: boolean;
@@ -69,7 +80,7 @@ export interface SideQuestionState {
   question: string;
   response: string;
   error: string;
-  history: Array<{ question: string; response: string }>;
+  history: Array<{ question: string; response: string; receipt?: SideReceipt }>;
 }
 
 export interface DiffState {

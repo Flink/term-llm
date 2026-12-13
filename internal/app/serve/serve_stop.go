@@ -192,7 +192,7 @@ func (s *serveServer) beginInterruption(ctx context.Context, sid string, t *serv
 	if t.runtime != nil {
 		t.runtime.admittedActivity.Add(1)
 		eng = t.runtime.engine
-		t.runtime.sideQuestion.cancelActive()
+		t.runtime.sideQuestion.CancelActive()
 	}
 	var done <-chan struct{}
 	if t.source != nil {

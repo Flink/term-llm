@@ -143,6 +143,7 @@ export interface SessionChildrenResponse {
   __notModified?: boolean;
 }
 
+import type { SideAction } from '../stores/store-types';
 import type { ExtensionStatus } from '../stores/extension-runtime';
 import type { APIClient, RequestControls } from './client';
 import type { LiveEndpoints } from './live-endpoints';
@@ -734,15 +735,25 @@ export const endpoints = (api: APIClient) => ({
     }),
   sideQuestionState: (id: string) =>
     api.get<Record<string, unknown>>(`/api/sessions/${encoded(id)}/side-question`),
-  startSideQuestion: (id: string, question: string) =>
+  startSideQuestion: (
+    id: string,
+    question: string,
+    action?: SideAction,
+    expectedResponseId?: string,
+    signal?: AbortSignal,
+  ) =>
     api.request(
       `/api/sessions/${encoded(id)}/side-question`,
-      { method: 'POST', body: JSON.stringify({ question }) },
+      {
+        method: 'POST',
+        signal,
+        body: JSON.stringify({ question, action, expected_response_id: expectedResponseId }),
+      },
       { policy: 'mutation', timeoutMs: 0, auth: 'session' },
     ),
-  cancelSideQuestion: (id: string) =>
+  cancelSideQuestion: (id: string, generation?: number) =>
     api.request(
-      `/api/sessions/${encoded(id)}/side-question/active`,
+      `/api/sessions/${encoded(id)}/side-question/active${generation ? `?generation=${generation}` : ''}`,
       { method: 'DELETE' },
       'idempotent-mutation',
     ),
