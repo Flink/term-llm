@@ -97,6 +97,33 @@ function showRecovery(store: AppStore, recovery = recovered) {
 }
 
 describe('CommitModal push recovery', () => {
+  it('only opens an earlier proposal after Resume push on a clean checkout', async () => {
+    const store = fixture();
+    localStorage.setItem(recoveryStorageKey('s1'), 'proposal');
+    store.endpoints.commitStatus = vi.fn(async () => ({
+      branch: 'main',
+      staged: [],
+      unstaged: [],
+      untracked: [],
+      fingerprint: { head_oid: 'committed' },
+    }));
+    store.endpoints.commitOperation = vi.fn(async () => ({
+      status: 'succeeded',
+      publish_result: { recovery: recovered },
+    }));
+    store.endpoints.createCommitOperation = vi.fn();
+    await act(async () => {
+      await store.commitStore.open();
+    });
+    expect(screen.getByText('No changes to commit.')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Approve & push' })).not.toBeInTheDocument();
+    expect(store.endpoints.commitOperation).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: 'Resume push' }));
+    expect(await screen.findByRole('button', { name: 'Approve & push' })).toBeEnabled();
+    expect(store.endpoints.commitOperation).toHaveBeenCalledWith('s1', 'proposal');
+    expect(store.endpoints.createCommitOperation).not.toHaveBeenCalled();
+  });
+
   it('shows behind counts, explains automatic AI use, and dismisses without a mutation', async () => {
     const store = fixture();
     showRecovery(store, { ...recovered, state: 'behind' });
@@ -105,22 +132,11 @@ describe('CommitModal push recovery', () => {
     expect(screen.getByText('2 new commits')).toBeVisible();
     expect(screen.getByText('1 commit saved locally')).toBeVisible();
     expect(screen.getByText(/AI provider will use the conflicting code/)).toBeVisible();
-    const preference = screen.getByRole('checkbox', { name: /automatically rebase/i });
-    expect(preference).not.toBeChecked();
-    await userEvent.click(preference);
-    expect(store.commitStore.autoRebase('s1')).toBe(true);
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Rebase & push' })).toBeEnabled();
     await userEvent.click(screen.getByRole('button', { name: 'Not now' }));
     expect(localStorage.getItem(recoveryStorageKey('s1'))).toBeNull();
     expect(create).not.toHaveBeenCalled();
-    act(() => {
-      store.commitStore.state.value = {
-        ...store.commitStore.state.peek(),
-        phase: 'success',
-        sessionId: 's1',
-      };
-    });
-    await userEvent.click(screen.getByRole('button', { name: 'Turn off automatic rebase' }));
-    expect(store.commitStore.autoRebase('s1')).toBe(false);
   });
 
   it('shows a plain-language outcome and loss, blocks failed tests, and requires one explicit approval', async () => {

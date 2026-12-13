@@ -1,7 +1,6 @@
 import { signal } from '@preact/signals';
 import type { AppStoreServices } from './app-store-services';
 import {
-  autoRebaseKey,
   commitPaths,
   initialState,
   recoveryStorageKey,
@@ -131,16 +130,6 @@ export class CommitStore {
       state.phase === 'committing' ||
       (state.publishBusy && (!state.recoveryAction || state.recoveryAction === 'approve'))
     );
-  }
-
-  autoRebase(sessionId: string): boolean {
-    return this.services.storage.getItem(autoRebaseKey(sessionId)) === 'true';
-  }
-
-  setAutoRebase(sessionId: string, enabled: boolean): void {
-    if (!sessionId || this.state.peek().sessionId !== sessionId) return;
-    if (enabled) this.services.storage.setItem(autoRebaseKey(sessionId), 'true');
-    else this.services.storage.removeItem(autoRebaseKey(sessionId));
   }
 
   recoverPush(request: RecoveryRequest): Promise<void> {

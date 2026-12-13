@@ -3,7 +3,7 @@ import { Icon } from './Icon';
 import { useEffect, useRef } from 'preact/hooks';
 import { useStore } from '../app/context';
 import { Overlay } from './Overlay';
-import { AutoRebaseOptOut, CommitRecovery } from './CommitRecovery';
+import { CommitRecovery } from './CommitRecovery';
 import type { CommitChange } from '../stores/commit-store';
 
 export function fileChangeStats(changes: Array<CommitChange | undefined>): string {
@@ -124,6 +124,18 @@ export function CommitModal() {
       </div>
 
       <div ref={phaseContent} class="commit-phase-content">
+        {(state.phase === 'empty' || (state.phase === 'error' && state.publishPending)) && (
+          <div class="commit-actions">
+            {state.publishPending && (
+              <button class="btn" type="button" onClick={() => void commit.reconnectPublish()}>
+                {state.recoveryOperationId ? 'Resume push' : 'Resume publishing'}
+              </button>
+            )}
+            <button class="btn primary" type="button" onClick={close}>
+              Done
+            </button>
+          </div>
+        )}
         {state.phase === 'choosing_scope' && (
           <section aria-label="Choose commit scope">
             <p>Changes are already staged. Choose deliberately before message generation.</p>
@@ -441,12 +453,6 @@ export function CommitModal() {
             )}
           </section>
         )}
-        {state.phase === 'success' &&
-          !publishing &&
-          !state.publishPending &&
-          recoveryStage !== 'behind' && (
-            <AutoRebaseOptOut commit={commit} sessionId={state.sessionId} key={state.sessionId} />
-          )}
       </div>
       {busy && <div class="commit-busy" aria-hidden="true" />}
     </Overlay>

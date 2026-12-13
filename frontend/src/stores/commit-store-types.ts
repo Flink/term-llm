@@ -34,6 +34,7 @@ export interface CommitStatus {
 export type CommitPhase =
   | 'closed'
   | 'loading'
+  | 'empty'
   | 'choosing_scope'
   | 'planning_scope'
   | 'reviewing_scope'
@@ -104,9 +105,6 @@ export function recoveryCanApprove(recovery: PushRecovery): boolean {
     (recovery.tests === 'passed' || recovery.tests === 'not_run')
   );
 }
-
-export const autoRebaseKey = (sessionId: string): string =>
-  `term-llm.commit-auto-rebase.${sessionId}`;
 
 export const recoveryStorageKey = (sessionId: string): string =>
   `term-llm.commit-recovery.${sessionId}`;

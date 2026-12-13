@@ -19,7 +19,9 @@ export function CommitRecovery({ commit, state }: { commit: CommitStore; state: 
           {state.publishBusy ? 'Push recovery in progress' : 'Check push recovery'}
         </h3>
         {!commit.dismissalLocked(state) && (
-          <p class="commit-note">You can close this dialog and reopen it with /commit.</p>
+          <p class="commit-note">
+            You can close this dialog. To return, open /commit and choose Resume push.
+          </p>
         )}
         <div class="commit-actions">
           {!state.publishBusy && (
@@ -51,8 +53,7 @@ export function CommitRecovery({ commit, state }: { commit: CommitStore; state: 
     );
   }
   if (!recovery) return null;
-  if (recovery.state === 'behind')
-    return <PushPaused commit={commit} recovery={recovery} sessionId={state.sessionId} />;
+  if (recovery.state === 'behind') return <PushPaused commit={commit} recovery={recovery} />;
   if (recovery.state === 'blocked') {
     return (
       <section class="commit-recovery">
@@ -71,43 +72,7 @@ export function CommitRecovery({ commit, state }: { commit: CommitStore; state: 
   return <RecoveryReview key={state.recoveryOperationId} commit={commit} recovery={recovery} />;
 }
 
-export function AutoRebaseOptOut({
-  commit,
-  sessionId,
-}: {
-  commit: CommitStore;
-  sessionId: string;
-}) {
-  const [enabled, setEnabled] = useState(() => commit.autoRebase(sessionId));
-  if (!enabled) return null;
-  return (
-    <div class="commit-recovery-preference">
-      <span>Automatic rebase &amp; push is on for this conversation.</span>{' '}
-      <button
-        class="btn"
-        type="button"
-        onClick={() => {
-          commit.setAutoRebase(sessionId, false);
-          setEnabled(false);
-        }}
-      >
-        Turn off automatic rebase
-      </button>
-    </div>
-  );
-}
-
-function PushPaused({
-  commit,
-  recovery,
-  sessionId,
-}: {
-  commit: CommitStore;
-  recovery: PushRecovery;
-  sessionId: string;
-}) {
-  const [autoRebase, setAutoRebase] = useState(() => commit.autoRebase(sessionId));
-  const preferenceNote = useId();
+function PushPaused({ commit, recovery }: { commit: CommitStore; recovery: PushRecovery }) {
   return (
     <section class="commit-recovery">
       <h3 data-commit-focus tabIndex={-1}>
@@ -137,25 +102,10 @@ function PushPaused({
           </li>
         </ul>
       </div>
-      <p id={preferenceNote}>
-        I’ll put your changes on top of the latest commits and push. If there’s a conflict, your AI
-        provider will use the conflicting code to suggest a fix for your approval.
+      <p>
+        I’ll apply your changes to the latest version and try pushing again. If there’s a conflict,
+        your AI provider will use the conflicting code to suggest a fix for your approval.
       </p>
-      <div class="commit-recovery-preference">
-        <label>
-          <input
-            type="checkbox"
-            checked={autoRebase}
-            aria-describedby={preferenceNote}
-            onChange={(event) => {
-              const checked = event.currentTarget.checked;
-              commit.setAutoRebase(sessionId, checked);
-              setAutoRebase(checked);
-            }}
-          />{' '}
-          Automatically rebase &amp; push in this conversation
-        </label>
-      </div>
       <div class="commit-actions">
         <button
           class="btn primary"

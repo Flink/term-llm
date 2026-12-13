@@ -4,7 +4,6 @@ import { errorMessage } from '../domain/text';
 import type { AppStoreServices } from './app-store-services';
 import { CommitRecoveryWorkflow, updateCommitHead } from './commit-recovery-workflow';
 import {
-  autoRebaseKey,
   commitPaths,
   initialState,
   type CommitPublishResult,
@@ -103,12 +102,10 @@ export class CommitWorkflow {
       phase: 'loading',
       info: 'Inspecting the active checkout…',
     };
-    if (await this.recovery.restore(session.id, epoch)) return true;
+    // /commit may reconnect a local commit, but opening the dialog must never
+    // poll or resubmit a previous push, PR, or rebase.
+    if (await this.recoverOperation(session.id, epoch)) return true;
     if (!this.current(epoch, session.id)) return false;
-    if (await this.recoverPublish(session.id, epoch)) return true;
-    if (!this.current(epoch, session.id)) return false;
-    const recovered = await this.recoverOperation(session.id, epoch);
-    if (recovered) return true;
     try {
       const status = normalizeCommitStatus(await this.services.endpoints.commitStatus(session.id));
       if (!this.current(epoch, session.id)) return false;
@@ -117,7 +114,13 @@ export class CommitWorkflow {
       const workingCount =
         (status.total_unstaged ?? status.unstaged.length) +
         (status.total_untracked ?? status.untracked.length);
-      if (stagedCount > 0 && workingCount > 0) {
+      if (stagedCount === 0 && workingCount === 0) {
+        this.patch({
+          phase: 'empty',
+          info: 'No changes to commit.',
+          ...this.savedPublishing(session.id),
+        });
+      } else if (stagedCount > 0 && workingCount > 0) {
         this.patch({ phase: 'choosing_scope', info: '' });
       } else if (stagedCount > 0) {
         void this.generate(epoch);
@@ -129,8 +132,11 @@ export class CommitWorkflow {
       return true;
     } catch (error) {
       if (!this.current(epoch, session.id)) return false;
-      this.patch({ phase: 'error', error: errorMessage(error), info: '' });
-      return false;
+      // An in-flight Git operation may temporarily block the status request.
+      const saved =
+        error instanceof APIError && error.status === 409 ? this.savedPublishing(session.id) : null;
+      this.patch({ phase: 'error', error: errorMessage(error), info: '', ...saved });
+      return Boolean(saved?.publishPending);
     }
   }
 
@@ -277,13 +283,7 @@ export class CommitWorkflow {
       const status = String(operation.status || '');
       this.services.storage.removeItem(this.operationStorageKey(state.sessionId));
       if (status === 'succeeded') {
-        this.patch({
-          phase: 'success',
-          result: (operation.result as Record<string, unknown>) || {},
-          info: '',
-          error: '',
-        });
-        this.options.changed();
+        this.finishCommit(state.sessionId, operation);
       } else if (status === 'uncertain') {
         this.patch({
           phase: 'error',
@@ -562,14 +562,6 @@ export class CommitWorkflow {
     } finally {
       if (this.current(epoch, state.sessionId)) this.patch({ publishLoading: false });
     }
-    // Only a fresh, explicit Push can trigger the opt-in. Reconnected and recovery operations
-    // may also report 'behind', but moving remotes never cause a silent retry loop.
-    if (
-      kind === 'push' &&
-      this.current(epoch, state.sessionId) &&
-      this.services.storage.getItem(autoRebaseKey(state.sessionId)) === 'true'
-    )
-      await this.recovery.start({ action: 'rebase' }, epoch);
   }
 
   async recoverPush(request: RecoveryRequest): Promise<void> {
@@ -601,6 +593,29 @@ export class CommitWorkflow {
       this.current(epoch, state.sessionId)
     )
       await this.recoverPublish(state.sessionId, epoch);
+  }
+
+  private savedPublishing(sessionId: string) {
+    const recoveryOperationId = this.recovery.savedOperation(sessionId);
+    return {
+      recoveryOperationId,
+      publishPending: Boolean(
+        recoveryOperationId || this.services.storage.getItem(this.publishStorageKey(sessionId)),
+      ),
+    };
+  }
+
+  private finishCommit(sessionId: string, operation: Record<string, unknown>): void {
+    // A new HEAD supersedes the previous commit's publishing destination and proposal.
+    this.recovery.forget(sessionId);
+    this.services.storage.removeItem(this.publishStorageKey(sessionId));
+    this.patch({
+      phase: 'success',
+      result: (operation.result as Record<string, unknown>) || {},
+      info: '',
+      error: '',
+    });
+    this.options.changed();
   }
 
   private publishStorageKey(sessionId: string): string {
@@ -742,13 +757,7 @@ export class CommitWorkflow {
       if (!this.current(epoch, sessionId)) return true;
       this.services.storage.removeItem(this.operationStorageKey(sessionId));
       if (String(operation.status) === 'succeeded') {
-        this.patch({
-          phase: 'success',
-          result: (operation.result as Record<string, unknown>) || {},
-          info: '',
-          error: '',
-        });
-        this.options.changed();
+        this.finishCommit(sessionId, operation);
         return true;
       }
       const status = normalizeCommitStatus(await this.services.endpoints.commitStatus(sessionId));

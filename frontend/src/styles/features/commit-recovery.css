@@ -58,15 +58,9 @@
   font-size: 0.85rem;
 }
 
-.commit-recovery-preference,
 .commit-recovery-steering,
 .commit-recovery-diff {
   margin-top: 12px;
-}
-
-.commit-recovery-preference {
-  color: var(--text-muted);
-  font-size: 0.85rem;
 }
 
 .commit-recovery-graph {

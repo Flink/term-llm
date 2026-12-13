@@ -59,9 +59,22 @@ export class CommitRecoveryWorkflow {
     this.host.services.storage.setItem(recoveryStorageKey(sessionId), operationId);
   }
 
+  savedOperation(sessionId: string): string {
+    return (
+      this.host.services.storage.getItem(recoveryStorageKey(sessionId)) ||
+      this.admissions.get(sessionId)?.request.source_id ||
+      ''
+    );
+  }
+
+  forget(sessionId: string): void {
+    this.admissions.delete(sessionId);
+    this.host.services.storage.removeItem(recoveryStorageKey(sessionId));
+  }
+
   async restore(sessionId: string, epoch: number): Promise<boolean> {
     const admission = this.admissions.get(sessionId);
-    const operationId = this.host.services.storage.getItem(recoveryStorageKey(sessionId)) || '';
+    const operationId = this.savedOperation(sessionId);
     if (!admission && !operationId) return false;
     await this.run(sessionId, epoch, operationId, admission);
     return true;
@@ -140,14 +153,21 @@ export class CommitRecoveryWorkflow {
         .then((created) => {
           const operationId = String(created.operation_id || '');
           if (!operationId) throw new Error('Server returned no recovery operation');
-          // Save even if the modal closed while the POST was in flight.
-          this.remember(sessionId, operationId);
-          this.admissions.delete(sessionId);
+          // Keep a closed modal resumable, but don't revive an earlier push
+          // after a new commit has superseded it.
+          if (this.admissions.get(sessionId) === admission) {
+            this.remember(sessionId, operationId);
+            this.admissions.delete(sessionId);
+          }
           return operationId;
         })
         .catch((error: unknown) => {
           admission.submitting = undefined;
-          if (error instanceof APIError && [400, 403, 404, 409, 415, 422].includes(error.status))
+          if (
+            this.admissions.get(sessionId) === admission &&
+            error instanceof APIError &&
+            [400, 403, 404, 409, 415, 422].includes(error.status)
+          )
             this.admissions.delete(sessionId);
           throw error;
         });
