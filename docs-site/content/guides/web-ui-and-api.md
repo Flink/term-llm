@@ -921,6 +921,8 @@ Publishing uses the same session-bound operation lifecycle. Fetch `GET /v1/sessi
 
 A confirmed non-fast-forward rejection may include `publish_result.recovery` even on a failed push. For `state: "behind"`, post `{"kind":"recovery","recovery":{"source_id":"<operation-id>","action":"rebase"}}` with a new idempotency key. This authorizes a single automatic push **only** for a clean replay. For conflicts, the operation returns a `review`, `question`, `manual`, or `blocked` snapshot instead. Use the latest operation ID as `source_id` for `revise` (with either an `instruction` string or `edits` mapping conflict IDs to replacement text), or `approve` on a completed review. Follow `superseded_by` to a newer snapshot when reconnecting. Only `publish_result.pushed` confirms a successful push. `DELETE .../commit-operations/{operation-id}` requests cancellation of isolated preparation, not an in-progress publication; poll for the final result.
 
+When `commit.gpgSign` is enabled, the server signs the replayed commits at publication. Use `publish_result.head_oid` for the final commit ID, which differs from the unsigned preview’s `candidate_oid`. A `signing_failure` may return the unchanged `review` for another explicit approval using the new operation ID.
+
 Push uses Git; PR creation also requires an authenticated `gh` installation on the server. The server executes normal repository hooks and signing programs as the `serve` OS user with non-interactive Git prompts. Review the trust model of repositories exposed to Web sessions.
 
 ## Steering API

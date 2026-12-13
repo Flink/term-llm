@@ -51,7 +51,7 @@ func (r recoveryRequest) accepts(src *gitcommit.Recovery) bool {
 	case "rebase":
 		return src.State == "behind"
 	case "approve":
-		return src.State == "review" && src.CandidateOID != "" && (src.Tests == "passed" || src.Tests == "not_run")
+		return src.CanApprove()
 	case "revise":
 		if src.State != "review" && src.State != "manual" && src.State != "question" {
 			return false

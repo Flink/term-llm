@@ -115,9 +115,6 @@ func (r *Repository) validateRecoveryUnlocked(ctx context.Context, src Recovery)
 		return plan, err
 	}
 	if src.CandidateOID != "" {
-		if err := r.checkRecoverySigningConfig(ctx); err != nil {
-			return plan, err
-		}
 		if err := r.verifyRecoveryCandidate(ctx, src); err != nil {
 			return plan, err
 		}
@@ -140,17 +137,22 @@ func (r *Repository) verifyRecoveryCheckout(ctx context.Context, src Recovery) (
 	if err != nil || plan.Branch != src.Branch || plan.HeadOID != src.HeadOID || plan.Remote != src.Remote || plan.Target != src.Target || recoveryPlanHash(plan) != src.PlanHash {
 		return plan, typed(ErrStale, "The checkout, branch, commit, or push destination changed; start recovery again", err)
 	}
+	if src.CandidateOID != "" {
+		if err := r.verifyRecoverySigningPolicy(ctx, src); err != nil {
+			return plan, err
+		}
+	}
 	if err := r.verifyRecoveryClean(ctx, src); err != nil {
 		return plan, err
 	}
 	return plan, nil
 }
 
-// PublishRecovery installs the already approved server-owned commit locally,
-// then attempts one ordinary, non-forced push of that exact OID.
+// PublishRecovery finalizes any required signatures on the approved trees,
+// installs the result locally, then attempts one non-forced push of that OID.
 func (r *Repository) PublishRecovery(ctx context.Context, src Recovery) (PublishResult, error) {
 	result := PublishResult{Branch: src.Target}
-	if (src.State != "review" && src.State != "clean") || src.CandidateOID == "" {
+	if !src.CanApprove() && (src.State != "clean" || src.CandidateOID == "") {
 		return result, typed(ErrUnsupportedOperation, "A completed recovery candidate is required before publishing", nil)
 	}
 	release, err := r.acquire(ctx)
@@ -161,6 +163,22 @@ func (r *Repository) PublishRecovery(ctx context.Context, src Recovery) (Publish
 	plan, err := r.validateRecoveryUnlocked(ctx, src)
 	if err != nil {
 		return result, err
+	}
+	if src.SigningPolicy != "" {
+		signed, err := r.signRecovery(ctx, src)
+		if err != nil {
+			// A locked or unavailable signer shouldn't discard reviewed edits.
+			// Retrying requires another approval and the same freshness checks.
+			if src.State == "review" && IsKind(err, ErrSigning) {
+				result.Recovery = &src
+			}
+			return result, err
+		}
+		src.CandidateOID = signed
+		// Signing may wait on an agent. Check both tips again before adoption.
+		if _, err := r.validateRecoveryUnlocked(ctx, src); err != nil {
+			return result, err
+		}
 	}
 	if err := r.adoptRecovery(ctx, src); err != nil {
 		if IsKind(err, ErrUncertain) {

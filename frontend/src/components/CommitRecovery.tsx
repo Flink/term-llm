@@ -63,7 +63,7 @@ export function CommitRecovery({ commit, state }: { commit: CommitStore; state: 
         <p>{recovery.summary || 'Push recovery is blocked. Check the checkout before retrying.'}</p>
         <div class="commit-actions">
           <button class="btn" type="button" onClick={() => commit.dismissRecovery()}>
-            Done
+            {state.result?.head_oid ? 'Back to commit' : 'Done'}
           </button>
         </div>
       </section>

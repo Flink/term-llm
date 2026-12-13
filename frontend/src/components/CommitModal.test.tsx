@@ -124,6 +124,49 @@ describe('CommitModal push recovery', () => {
     expect(store.endpoints.createCommitOperation).not.toHaveBeenCalled();
   });
 
+  it('returns from a saved blocked recovery to Push without repeating the commit', async () => {
+    const store = fixture();
+    localStorage.setItem(recoveryStorageKey('s1'), 'blocked');
+    store.endpoints.commitStatus = vi.fn(async () => ({
+      branch: 'main',
+      staged: [],
+      unstaged: [],
+      untracked: [],
+      fingerprint: { checkout_id: 'checkout', head_oid: 'committed' },
+    }));
+    store.endpoints.commitOperation = vi.fn(async () => ({
+      status: 'succeeded',
+      publish_result: { recovery: { ...recovered, state: 'blocked' } },
+    }));
+    const create = (store.endpoints.createCommitOperation = vi.fn());
+    await act(async () => {
+      await store.commitStore.open();
+    });
+    await userEvent.click(screen.getByRole('button', { name: 'Resume push' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Back to commit' }));
+    expect(screen.getByRole('button', { name: 'Push' })).toBeEnabled();
+    expect(store.commitStore.state.peek().result?.head_oid).toBe('committed');
+    expect(localStorage.getItem(recoveryStorageKey('s1'))).toBeNull();
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it('keeps the approved fix available when Git cannot sign it', async () => {
+    const store = fixture();
+    showRecovery(store);
+    store.endpoints.createCommitOperation = vi.fn(async () => ({ operation_id: 'attempt' }));
+    store.endpoints.commitOperation = vi.fn(async () => ({
+      status: 'failed',
+      error_kind: 'signing_failure',
+      error: 'Git could not sign. Nothing was pushed.',
+      publish_result: { recovery: recovered },
+    }));
+    await userEvent.click(screen.getByRole('button', { name: 'Approve & push' }));
+    expect(await screen.findByText(/Git could not sign/)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Approve & push' })).toBeEnabled();
+    expect(store.commitStore.state.peek().recoveryOperationId).toBe('attempt');
+    expect(store.endpoints.createCommitOperation).toHaveBeenCalledTimes(1);
+  });
+
   it('shows behind counts, explains automatic AI use, and dismisses without a mutation', async () => {
     const store = fixture();
     showRecovery(store, { ...recovered, state: 'behind' });

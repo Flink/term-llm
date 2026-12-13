@@ -276,7 +276,7 @@ export class CommitRecoveryWorkflow {
         ? `Rebased and pushed${result.branch ? ` to ${result.branch}` : ''}.`
         : '',
       error:
-        recovery || result.pushed
+        (recovery && operation.error_kind !== 'signing_failure') || result.pushed
           ? ''
           : String(operation.error || 'Recovery did not complete the push.'),
     });

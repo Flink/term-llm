@@ -39,7 +39,8 @@ func (r *Repository) prepareRecovery(ctx context.Context, src Recovery, result *
 	if !validRecoveryObjectID(src.HeadOID) || !validRecoveryObjectID(src.RemoteOID) {
 		return recoveryBlocked("Recovery needs pinned local and remote commits.")
 	}
-	if err := r.checkRecoverySigningConfig(ctx); err != nil {
+	result.SigningPolicy, err = r.recoverySigningPolicy(ctx)
+	if err != nil {
 		return err
 	}
 	dir, err := os.MkdirTemp("", "term-llm-recovery-*")
@@ -61,8 +62,12 @@ func (r *Repository) prepareRecovery(ctx context.Context, src Recovery, result *
 	if err != nil {
 		return err
 	}
-	if err := wt.checkRecoverySignatures(ctx, commits); err != nil {
-		return err
+	// The isolated preview never runs a signer. Don't strip signatures if
+	// the checkout has no policy authorizing us to sign their replacements.
+	if result.SigningPolicy == "" {
+		if err := wt.checkRecoverySignatures(ctx, commits); err != nil {
+			return err
+		}
 	}
 	resolution, err := newRecoveryResolution(src, result, opts)
 	if err != nil {
@@ -284,17 +289,6 @@ func (wt *recoveryWorktree) commits(ctx context.Context, head, remote string) ([
 		return nil, recoveryBlocked("No linear series of local commits can be replayed onto the remote branch.")
 	}
 	return commits, nil
-}
-
-func (r *Repository) checkRecoverySigningConfig(ctx context.Context) error {
-	out, err := r.git(ctx, recoveryReadEnv(), "config", "--bool", "--get", "commit.gpgSign")
-	if err != nil && !recoveryExitStatus(err, 1) {
-		return fmt.Errorf("read Git commit signing policy: %w", err)
-	}
-	if strings.TrimSpace(string(out)) == "true" {
-		return recoveryBlocked("This checkout is configured to sign commits. Rebase manually to sign the replayed commits.")
-	}
-	return nil
 }
 
 func (wt *recoveryWorktree) checkRecoverySignatures(ctx context.Context, commits []string) error {

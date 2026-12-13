@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/url"
 	"os/exec"
 	"strings"
@@ -50,10 +51,15 @@ func (r *Repository) runPublishCommand(ctx context.Context, program string, args
 }
 
 func (r *Repository) runPublishCommandWithEnv(ctx context.Context, extra map[string]string, program string, args ...string) ([]byte, error) {
+	return r.runPublishCommandInput(ctx, extra, nil, program, args...)
+}
+
+func (r *Repository) runPublishCommandInput(ctx context.Context, extra map[string]string, input io.Reader, program string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, program, args...)
 	cmd.Dir = r.root
+	cmd.Stdin = input
 	env := map[string]string{"GH_PROMPT_DISABLED": "1", "GH_PAGER": "cat"}
 	if program == "git" {
 		// Push porcelain's status summaries are localized by Git.

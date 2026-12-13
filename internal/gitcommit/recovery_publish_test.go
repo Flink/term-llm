@@ -89,7 +89,7 @@ func (f publishRecoveryFixture) candidateWithFile(t *testing.T, path string) Rec
 	gitTest(t, wt, "cherry-pick", src.HeadOID)
 	src.CandidateOID = gitTest(t, wt, "rev-parse", "HEAD")
 	gitTest(t, f.repo.root, "worktree", "remove", wt)
-	src.State = "review"
+	src.State, src.Tests = "review", "not_run"
 	return src
 }
 

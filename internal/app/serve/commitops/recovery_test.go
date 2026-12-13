@@ -174,6 +174,27 @@ func TestPushRecoveryApprovalAfterSteering(t *testing.T) {
 	}
 }
 
+func TestPushRecoveryRetainsReviewOnSigningFailure(t *testing.T) {
+	t.Parallel()
+	f := recoverySetup(t, true)
+	original := f.expect(f.initial, "behind")
+	commitAPIGit(t, f.dir, "config", "commit.gpgSign", "true")
+	commitAPIGit(t, f.dir, "config", "gpg.program", filepath.Join(t.TempDir(), "missing"))
+	first := f.recover("prepare", recoveryRequest{SourceID: f.initial.ID, Action: "rebase"})
+	proposal := f.expect(first, "review")
+	f.Component = New(f.h, nil)
+	failed := f.recover("approve", recoveryRequest{SourceID: first.ID, Action: "approve"})
+	retry := f.expect(failed, "review")
+	if failed.ErrorKind != gitcommit.ErrSigning || proposal.SigningPolicy == "" || retry.CandidateOID != proposal.CandidateOID || retry.SigningPolicy != proposal.SigningPolicy {
+		t.Fatal(commitTestJSON(failed))
+	}
+	commitAPIGit(t, f.dir, "config", "commit.gpgSign", "false")
+	stale := f.recover("retry", recoveryRequest{SourceID: failed.ID, Action: "approve"})
+	if stale.ErrorKind != gitcommit.ErrStale || f.tip(f.dir) != original.HeadOID || f.tip(f.remote) != original.RemoteOID {
+		t.Fatal(commitTestJSON(stale))
+	}
+}
+
 func TestPushRecoveryCancelOnlyDuringPreparation(t *testing.T) {
 	t.Parallel()
 	f := recoverySetup(t, true)

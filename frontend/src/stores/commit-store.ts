@@ -144,6 +144,10 @@ export class CommitStore {
     const state = this.state.peek();
     if (!state.publishResult?.recovery || state.publishBusy || state.publishPending) return;
     this.services.storage.removeItem(recoveryStorageKey(state.sessionId));
+    if (state.publishResult.recovery.state === 'blocked' && state.result?.head_oid) {
+      this.patch({ publishResult: null, recoveryOperationId: '', error: '', info: '' });
+      return;
+    }
     this.reset();
   }
 

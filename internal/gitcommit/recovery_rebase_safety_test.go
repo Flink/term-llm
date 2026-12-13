@@ -74,13 +74,13 @@ func TestPrepareRecoveryMergesRegularAddAddConflict(t *testing.T) {
 	}
 }
 
-func TestPrepareRecoveryBlocksRequiredCommitSigning(t *testing.T) {
+func TestPrepareRecoveryDefersRequiredSigningUntilPublish(t *testing.T) {
 	t.Parallel()
 	r := repoTest(t)
 	src := recoveryTestDivergence(t, r, []map[string]string{{"local": "local\n"}}, map[string]string{"remote": "remote\n"})
 	gitTest(t, r.root, "config", "commit.gpgSign", "yes")
 	got, err := r.PrepareRecovery(context.Background(), src, RecoveryOptions{})
-	if err != nil || got.State != "blocked" || got.CandidateOID != "" || !strings.Contains(got.Summary, "configured to sign") {
+	if err != nil || got.State != "clean" || got.CandidateOID == "" {
 		t.Fatalf("required signing: %+v, %v", got, err)
 	}
 	if policy := gitTest(t, r.root, "config", "--get", "commit.gpgSign"); policy != "yes" {

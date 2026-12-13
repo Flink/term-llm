@@ -15,6 +15,7 @@ type Recovery struct {
 	Ahead          int            `json:"ahead"`
 	Behind         int            `json:"behind"`
 	CandidateOID   string         `json:"candidate_oid,omitempty"`
+	SigningPolicy  string         `json:"signing_policy,omitempty"` // digest only, never key or signer settings
 	Summary        string         `json:"summary,omitempty"`
 	Losses         []string       `json:"losses,omitempty"`
 	Question       string         `json:"question,omitempty"`
@@ -22,6 +23,11 @@ type Recovery struct {
 	Hunks          []RecoveryHunk `json:"hunks,omitempty"`
 	Tests          string         `json:"tests,omitempty"` // passed, failed, not_run
 	TestMessage    string         `json:"test_message,omitempty"`
+}
+
+// CanApprove reports whether the reviewed candidate is eligible for publication.
+func (r Recovery) CanApprove() bool {
+	return r.State == "review" && r.CandidateOID != "" && (r.Tests == "passed" || r.Tests == "not_run")
 }
 
 type RecoveryHunk struct {
