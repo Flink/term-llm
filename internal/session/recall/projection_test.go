@@ -54,7 +54,9 @@ func TestRecallLocators(t *testing.T) {
 		t.Fatal("UTF-8 split")
 	}
 	a := Access{SessionID: "one"}
-	c := encodeCursor(a, Read, "offset")
+	pending := encodeCursor(a, Read, "offset")
+	pending.publish()
+	c := pending.token
 	var out string
 	if !decodeCursor(a, Read, c, &out) || out != "offset" || decodeCursor(a, Search, c, &out) || decodeCursor(Access{SessionID: "two"}, Read, c, &out) || decodeCursor(Access{SessionID: a.SessionID, StoreIdentity: "other"}, Read, c, &out) || decodeCursor(a, Read, c+"a", &out) {
 		t.Fatal("cursor binding")

@@ -1,10 +1,6 @@
 package recall
 
-import (
-	"container/list"
-	"sync"
-	"sync/atomic"
-)
+import "sync/atomic"
 
 // FTS5's BM25 uses global corpus statistics, even for a scoped MATCH. A new
 // tool result can change the scores (and order) of old messages, so neither a
@@ -31,39 +27,8 @@ type searchSnapshot struct {
 
 var searchSnapshotID atomic.Uint64
 
-var searchSnapshots struct {
-	sync.Mutex
-	order   list.List
-	entries map[uint64]*list.Element
-}
-
-func searchSaveSnapshot(s *searchSnapshot) {
-	c := &searchSnapshots
-	c.Lock()
-	defer c.Unlock()
-	if c.entries == nil {
-		c.entries = make(map[uint64]*list.Element)
-	}
-	if c.order.Len() == searchSnapshotLimit {
-		old := c.order.Back()
-		delete(c.entries, old.Value.(*searchSnapshot).id)
-		c.order.Remove(old)
-	}
-	c.entries[s.id] = c.order.PushFront(s)
-}
+var searchSnapshots = newPagingCache[uint64, *searchSnapshot](searchSnapshotLimit)
 
 func searchLoadSnapshot(id uint64, a Access) *searchSnapshot {
-	c := &searchSnapshots
-	c.Lock()
-	defer c.Unlock()
-	e := c.entries[id]
-	if e == nil {
-		return nil
-	}
-	s := e.Value.(*searchSnapshot)
-	if s.access != a {
-		return nil
-	}
-	c.order.MoveToFront(e)
-	return s
+	return searchSnapshots.getIf(id, func(s *searchSnapshot) bool { return s.access == a })
 }

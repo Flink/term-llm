@@ -11,6 +11,17 @@ type readChunk struct {
 	preview    string // nonempty only for an abbreviated prompt preview
 }
 
+type renderedRead struct {
+	data         json.RawMessage
+	older, newer pendingCursor
+}
+
+func (r *renderedRead) publish() json.RawMessage {
+	r.older.publish()
+	r.newer.publish()
+	return r.data
+}
+
 type readPager struct {
 	readWindow
 	access Access
@@ -23,7 +34,7 @@ func (w readWindow) page(a Access, req readRequest, budget int) json.RawMessage 
 	first, ok := w.firstChunk()
 	if !ok {
 		if b := p.render(nil, first.index); b != nil {
-			return b
+			return b.publish()
 		}
 		return json.RawMessage(BudgetError)
 	}
@@ -31,7 +42,7 @@ func (w readWindow) page(a Access, req readRequest, budget int) json.RawMessage 
 	if b == nil {
 		return json.RawMessage(BudgetError)
 	}
-	return p.extend(first, b)
+	return p.extend(first, b).publish()
 }
 
 func (w readWindow) firstChunk() (readChunk, bool) {
@@ -60,7 +71,7 @@ func (w readWindow) firstChunk() (readChunk, bool) {
 	return readChunk{index: i, end: w.entries[i].extent()}, true
 }
 
-func (p readPager) extend(first readChunk, b json.RawMessage) json.RawMessage {
+func (p readPager) extend(first readChunk, b *renderedRead) *renderedRead {
 	chunks := []readChunk{first}
 	older := (p.center || p.backward) && first.start == 0
 	newer := (p.center || !p.backward) && first.end == p.entries[first.index].extent()
@@ -75,7 +86,7 @@ func (p readPager) extend(first readChunk, b json.RawMessage) json.RawMessage {
 	return b
 }
 
-func (p readPager) add(cs []readChunk, previous json.RawMessage, older bool) ([]readChunk, json.RawMessage, bool) {
+func (p readPager) add(cs []readChunk, previous *renderedRead, older bool) ([]readChunk, *renderedRead, bool) {
 	i := cs[len(cs)-1].index + 1
 	if older {
 		i = cs[0].index - 1
@@ -98,7 +109,7 @@ func (p readPager) add(cs []readChunk, previous json.RawMessage, older bool) ([]
 
 // Fit the selected row before attempting neighbors, keeping the named passage
 // (or the edge from which paging resumes) even when the full row won't fit.
-func (p readPager) fit(c readChunk) (readChunk, json.RawMessage) {
+func (p readPager) fit(c readChunk) (readChunk, *renderedRead) {
 	if c.end-c.start <= p.budget {
 		if b := p.render([]readChunk{c}, 0); b != nil {
 			return c, b
@@ -109,7 +120,7 @@ func (p readPager) fit(c readChunk) (readChunk, json.RawMessage) {
 		return c, nil
 	}
 	lo, hi := p.fitRange(c)
-	var best json.RawMessage
+	var best *renderedRead
 	var bestChunk readChunk
 	for lo <= hi {
 		n := (lo + hi) / 2
@@ -171,7 +182,7 @@ func readRuneCeil(text string, offset int) int {
 	return offset
 }
 
-func (p readPager) render(chunks []readChunk, emptyPosition int) json.RawMessage {
+func (p readPager) render(chunks []readChunk, emptyPosition int) *renderedRead {
 	r := readReply{Scope: "current", SessionID: p.req.SessionID, View: p.req.View, Items: make([]readItem, 0, len(chunks)), Partial: p.partial}
 	if p.req.SessionID != "" {
 		r.Scope = "history"
@@ -182,12 +193,13 @@ func (p readPager) render(chunks []readChunk, emptyPosition int) json.RawMessage
 	for _, c := range chunks {
 		r.Items = append(r.Items, p.item(c))
 	}
-	r.Older, r.Newer = p.continuations(chunks, emptyPosition)
+	older, newer := p.continuations(chunks, emptyPosition)
+	r.Older, r.Newer = older.token, newer.token
 	b, err := json.Marshal(r)
 	if err != nil || len(b) > p.budget {
 		return nil
 	}
-	return b
+	return &renderedRead{data: b, older: older, newer: newer}
 }
 
 func (p readPager) item(c readChunk) readItem {
@@ -206,7 +218,7 @@ func (p readPager) item(c readChunk) readItem {
 	return i
 }
 
-func (p readPager) continuations(cs []readChunk, emptyPosition int) (older, newer string) {
+func (p readPager) continuations(cs []readChunk, emptyPosition int) (older, newer pendingCursor) {
 	if len(cs) == 0 {
 		if emptyPosition > 0 {
 			e := p.entries[emptyPosition-1]
@@ -227,7 +239,7 @@ func (p readPager) continuations(cs []readChunk, emptyPosition int) (older, newe
 	return older, newer
 }
 
-func (p readPager) cursor(e readEntry, offset int, backward bool) string {
+func (p readPager) cursor(e readEntry, offset int, backward bool) pendingCursor {
 	return encodeCursor(p.access, Read, readCursor{
 		SessionID: p.req.SessionID, Key: e.key, Offset: offset, Digest: e.digest,
 		View: p.req.View, Limit: p.req.Limit, Backward: backward,

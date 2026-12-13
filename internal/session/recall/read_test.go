@@ -215,6 +215,9 @@ func TestReadRecallLongPassagePagesBothDirections(t *testing.T) {
 	if len(p.Items) != 1 || !p.Items[0].CutBefore || !p.Items[0].CutAfter || !strings.Contains(p.Items[0].Text, match) || p.Older == "" || p.Newer == "" {
 		t.Fatalf("anchored passage: %+v", p)
 	}
+	if len(p.Older) > 24 || len(p.Newer) > 24 {
+		t.Fatalf("read cursors are %d and %d characters, want at most 24", len(p.Older), len(p.Newer))
+	}
 	older := followReadPassage(t, f, a, p.Older, budget, true)
 	newer := followReadPassage(t, f, a, p.Newer, budget, false)
 	if older[0] != "previous row" || newer[len(newer)-1] != "following row" {

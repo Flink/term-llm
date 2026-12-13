@@ -39,7 +39,7 @@ type searchPage struct {
 func searchRender(snap *searchSnapshot, cur searchCursor, items []searchResult, partial bool, budget int) json.RawMessage {
 	count := min(snap.config.limit, len(items))
 	for n := count; n >= min(count, 1); n-- {
-		page := searchMakePage(snap, cur, items, n, partial)
+		page, next := searchMakePage(snap, cur, items, n, partial)
 		if n < count && page.Next != "" {
 			page.LimitedBy = "bytes"
 		}
@@ -60,16 +60,19 @@ func searchRender(snap *searchSnapshot, cur searchCursor, items []searchResult, 
 			data, _ = json.Marshal(page)
 		}
 		if len(data) <= budget {
-			if page.Next != "" && cur.Position < 0 {
-				searchSaveSnapshot(snap)
+			// Even an existing snapshot may have been evicted during the scan.
+			if page.Next != "" {
+				searchSnapshots.put(snap.id, snap)
 			}
+			next.publish()
 			return data
 		}
 	}
 	return json.RawMessage(BudgetError)
 }
 
-func searchMakePage(snap *searchSnapshot, cur searchCursor, items []searchResult, n int, partial bool) searchPage {
+func searchMakePage(snap *searchSnapshot, cur searchCursor, items []searchResult, n int, partial bool) (searchPage, pendingCursor) {
+	var next pendingCursor
 	c := snap.config
 	page := searchPage{Scope: "current", SessionID: c.id, Partial: partial}
 	if c.history {
@@ -106,7 +109,8 @@ func searchMakePage(snap *searchSnapshot, cur searchCursor, items []searchResult
 				searchSetGroup(cur.Seen, snap.candidates[item.position].group)
 			}
 		}
-		page.Next, page.LimitedBy = encodeCursor(snap.access, Search, cur), "count"
+		next = encodeCursor(snap.access, Search, cur)
+		page.Next, page.LimitedBy = next.token, "count"
 	}
-	return page
+	return page, next
 }

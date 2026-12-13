@@ -45,9 +45,28 @@ func (r reference) matches(m row, text string) bool {
 	return r.ID == m.ID && r.Offset >= 0 && r.Offset < len(text) && utf8.RuneStart(text[r.Offset]) && r.Digest == digest(text)
 }
 
-// Cursors carry only paging state, not message bodies or authority. Authenticate
-// them per process, caller and tool so they can't smuggle unvalidated offsets
-// or arguments. After a restart callers reopen a durable ref or repeat a search.
+const (
+	cursorPrefix   = "c_"
+	cursorMACBytes = 16
+)
+
+// Send only the 128-bit MAC as the handle. Paging state (never message
+// bodies or authority) stays in process and expires on eviction or restart.
+var cursorStates = newPagingCache[string, []byte](4096)
+
+// Page fitting tries multiple continuations. Publish only the ones returned
+// to the caller so discarded candidates can't evict useful cursors.
+type pendingCursor struct {
+	token string
+	data  []byte
+}
+
+func (c pendingCursor) publish() {
+	if c.token != "" {
+		cursorStates.put(c.token, c.data)
+	}
+}
+
 var cursorKey = newCursorKey()
 
 func newCursorKey() []byte {
@@ -56,31 +75,28 @@ func newCursorKey() []byte {
 	return k
 }
 
-func cursorMAC(a Access, tool string, data []byte) []byte {
+func cursorToken(a Access, tool string, data []byte) string {
 	h := hmac.New(sha256.New, cursorKey)
 	prefix, _ := json.Marshal([]string{a.StoreIdentity, tool, a.SessionID})
 	h.Write(prefix)
 	h.Write(data)
-	return h.Sum(nil)[:16]
+	return cursorPrefix + encoding.EncodeToString(h.Sum(nil)[:cursorMACBytes])
 }
 
-func encodeCursor(a Access, tool string, state any) string {
+func encodeCursor(a Access, tool string, state any) pendingCursor {
 	data, err := json.Marshal(state)
 	if err != nil {
-		return ""
+		return pendingCursor{}
 	}
-	return "c_" + encoding.EncodeToString(append(data, cursorMAC(a, tool, data)...))
+	return pendingCursor{token: cursorToken(a, tool, data), data: data}
 }
 
 func decodeCursor(a Access, tool, token string, dst any) bool {
-	s, ok := strings.CutPrefix(token, "c_")
-	if !ok || len(s) > 16384 {
+	if len(token) != len(cursorPrefix)+encoding.EncodedLen(cursorMACBytes) || !strings.HasPrefix(token, cursorPrefix) {
 		return false
 	}
-	raw, err := encoding.DecodeString(s)
-	if err != nil || len(raw) <= 16 {
-		return false
-	}
-	data, mac := raw[:len(raw)-16], raw[len(raw)-16:]
-	return hmac.Equal(mac, cursorMAC(a, tool, data)) && json.Unmarshal(data, dst) == nil
+	data := cursorStates.getIf(token, func(data []byte) bool {
+		return hmac.Equal([]byte(token), []byte(cursorToken(a, tool, data)))
+	})
+	return data != nil && json.Unmarshal(data, dst) == nil
 }

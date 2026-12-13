@@ -236,6 +236,9 @@ func TestRecallSearchHistoryGroupsAndListings(t *testing.T) {
 	if len(list.Sessions) != 2 || list.Next == "" || list.Sessions[0].BestHit != nil || list.Sessions[0].SessionID != "one" || list.Sessions[1].SessionID != "three" {
 		t.Fatalf("recent listing = %+v", list)
 	}
+	if len(list.Next) > 24 {
+		t.Fatalf("search cursor is %d characters, want at most 24", len(list.Next))
+	}
 	tail := f.call(t, recall.Request{Cursor: list.Next})
 	if len(tail.Sessions) != 2 || tail.Next != "" || tail.Sessions[0].BestHit != nil || tail.Sessions[0].SessionID != "two" || tail.Sessions[0].Title != "" {
 		t.Fatalf("recent listing tail = %+v", tail)
