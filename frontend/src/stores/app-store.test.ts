@@ -1677,6 +1677,41 @@ describe('AppStore compatibility behavior', () => {
     expect(store.canStop.value).toBe(false);
   });
 
+  it('hides server stop controls while offline and restores them on reconnect', ({
+    onTestFinished,
+  }) => {
+    const store = new AppStore(config);
+    onTestFinished(() => store.dispose());
+    store.sessions.value = [{ ...session(), activeRun: true, activeResponseId: 'r1' }];
+    store.activeSessionId.value = 's1';
+    store.runs.value = {
+      s1: initialProjection({
+        responseId: 'r1',
+        sessionId: 's1',
+        epoch: 1,
+        status: 'streaming',
+        lastSequence: 1,
+        startedRev: 0,
+        reconnects: 0,
+      }),
+    };
+    store.networkState.value = 'online';
+    expect(store.canStop.value).toBe(true);
+
+    store.networkState.value = 'offline';
+    expect(store.streaming.value).toBe(false);
+    expect(store.canStop.value).toBe(false);
+
+    store.runEngine.stops.value = { s1: { phase: 'unconfirmed', responseId: 'r1' } };
+    expect(store.canStop.value).toBe(false);
+
+    store.networkState.value = 'online';
+    expect(store.canStop.value).toBe(true);
+
+    store.runEngine.stops.value = {};
+    expect(store.canStop.value).toBe(true);
+  });
+
   it('does not leave a model switch in progress after Stop', async () => {
     const store = new AppStore(config);
     store.sessions.value = [{ ...session(), activeResponseId: 'r1' }];

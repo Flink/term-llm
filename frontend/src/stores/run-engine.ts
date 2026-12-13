@@ -296,8 +296,11 @@ export class RunEngine {
     this.canStop = computed(() => {
       const session = sessionStore.activeSession.value;
       if (!session) return false;
+      const online = this.services.networkState.value !== 'offline';
       const stop = this.stops.value[session.id];
-      if (stop) return stop.phase === 'unconfirmed';
+      if (stop) return online && stop.phase === 'unconfirmed';
+      if (runningClientTools.value) return true;
+      if (!online) return false;
       const rush = this.activeRush.value;
       return Boolean(
         this.stoppableRush(
@@ -305,7 +308,6 @@ export class RunEngine {
           this.activeProjection.value?.run.responseId || session.activeResponseId,
           rush,
         ) ||
-        runningClientTools.value ||
         stoppableRun(this.activeProjection.value?.run) ||
         (session.activeRun && session.activeResponseId) ||
         this.backgroundStop.value[session.id],
