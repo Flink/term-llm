@@ -45,6 +45,13 @@ type recallRun struct {
 	sessionID string
 	requested recallTools
 	offered   atomic.Uint32
+	ended     atomic.Bool
+}
+
+func (r *recallRun) allows(ctx context.Context, bit recallTools) bool {
+	return r != nil && !r.ended.Load() && ctx.Err() == nil && r == recallRunFrom(ctx) &&
+		r.sessionID != "" && r.sessionID == core.SessionIDFromContext(ctx) &&
+		r.requested&bit != 0 && recallTools(r.offered.Load())&bit != 0
 }
 
 func scopeRecallRun(ctx context.Context, req core.Request, caps core.Capabilities) context.Context {
@@ -127,7 +134,7 @@ func (e *Engine) prepareRunProviderRequest(ctx context.Context, req core.Request
 	var offered recallTools
 	var current bool
 	req.Tools = projectRecallTools(req.Tools, func(name string, bit recallTools) (core.ToolSpec, bool) {
-		if run == nil || run.requested&bit == 0 || offered&bit != 0 || !e.IsToolAllowed(name) {
+		if run == nil || run.ended.Load() || run.requested&bit == 0 || offered&bit != 0 || !e.IsToolAllowed(name) {
 			return core.ToolSpec{}, false
 		}
 		tool, _ := e.tools.Get(name)
@@ -135,7 +142,7 @@ func (e *Engine) prepareRunProviderRequest(ctx context.Context, req core.Request
 		if !ok {
 			return core.ToolSpec{}, false
 		}
-		spec.AllowedCallers = nil // Direct calls only.
+		spec.AllowedCallers = nil // Never expose recall to provider-native programmatic calling.
 		offered |= bit
 		current = current || (bit == recallRead && recallReadHasToolsView(spec))
 		return spec, true
@@ -232,6 +239,7 @@ func (e *Engine) executeScopedToolCall(ctx context.Context, call core.ToolCall, 
 		sendToolExecEndFor(ctx, send, core.Event{Type: core.EventToolExecEnd, ParentToolCallID: nestedParent(ctx), ToolCallID: call.ID, ToolName: call.Name, ToolSuccess: false})
 		return toolCallOutcome{call: call, err: err}
 	}
+	ctx = e.prepareCodeRecallAdmission(ctx, call, tool)
 	return e.executeBoundToolCall(ctx, call, send, debug, debugRaw, tool, ok)
 }
 
@@ -248,7 +256,11 @@ func (e *Engine) recallExecutionContext(ctx context.Context, call core.ToolCall,
 	if bit == 0 {
 		return ctx, nil
 	}
-	if !e.recallCallAllowed(ctx, call, tool, bit) {
+	if dispatch, ok := tool.(nestedCodeRecallTool); ok && nestedExecution(ctx) && dispatch.cell.engine == e && dispatch.name == call.Name {
+		if !dispatch.cell.recall.allows(ctx, bit) || !e.IsToolAllowed(call.Name) || !directRecallCaller(call) {
+			return ctx, dispatch.cell.recallDenied()
+		}
+	} else if !e.recallCallAllowed(ctx, call, tool, bit) {
 		return ctx, fmt.Errorf("tool %q is unavailable", call.Name)
 	}
 	return core.ContextWithRecallOutputLimit(ctx, e.effectiveToolOutputLimit()), nil
@@ -256,14 +268,15 @@ func (e *Engine) recallExecutionContext(ctx context.Context, call core.ToolCall,
 
 func (e *Engine) recallCallAllowed(ctx context.Context, call core.ToolCall, tool core.Tool, bit recallTools) bool {
 	run := recallRunFrom(ctx)
-	if run == nil || recallTools(run.offered.Load())&bit == 0 || nestedExecution(ctx) || !e.IsToolAllowed(call.Name) {
-		return false
-	}
-	if call.Caller != "" && call.Caller != "direct" {
+	if nestedExecution(ctx) || !run.allows(ctx, bit) || !e.IsToolAllowed(call.Name) || !directRecallCaller(call) {
 		return false
 	}
 	_, ok := scopedRecallSpec(ctx, tool, run.sessionID, call.Name)
 	return ok
+}
+
+func directRecallCaller(call core.ToolCall) bool {
+	return call.Caller == "" || call.Caller == "direct"
 }
 
 // Recall is retrieved on demand. Keep the protocol pair in compacted history
@@ -272,7 +285,7 @@ func projectCompactionMessage(message core.Message) (core.Message, bool) {
 	var parts []core.Part
 	for i, part := range message.Parts {
 		result := part.ToolResult
-		if result == nil || recallToolBit(result.Name) == 0 {
+		if result == nil || (!result.RecallOutput && recallToolBit(result.Name) == 0) {
 			continue
 		}
 		if parts == nil {

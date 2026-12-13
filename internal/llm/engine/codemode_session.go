@@ -45,6 +45,7 @@ type codeModeAsyncCell struct {
 	stateOverwritten []string
 	ended            time.Time
 	observed         bool
+	recallTombstone  bool // terminal receipt without a capability or VM
 	cancel           context.CancelFunc
 	machine          *codemode.Cell
 	started          time.Time
@@ -96,8 +97,7 @@ func auditKey(o core.CodeModeCallOutcome) string {
 	return o.Status + "|" + o.Outcome + "|" + fmt.Sprint(o.IsError) + "|" + o.Error
 }
 
-func (a *codeModeAsyncCell) drainAuditLocked(terminal bool) (calls, unsettled []core.CodeModeCallOutcome) {
-	all := a.capability.Outcomes()
+func (a *codeModeAsyncCell) drainAuditLocked(all []core.CodeModeCallOutcome, terminal bool) (calls, unsettled []core.CodeModeCallOutcome) {
 	for _, outcome := range all {
 		key := auditKey(outcome)
 		if a.reported[outcome.ID] != key {
@@ -124,6 +124,10 @@ func (a *codeModeAsyncCell) emit(kind string, value json.RawMessage) error {
 		return nil
 	case "image":
 		a.mu.Lock()
+		if a.recallExpired() {
+			a.mu.Unlock()
+			return nil
+		}
 		over := a.images >= codemode.SessionLimits.Images || a.imageBytes >= codemode.SessionLimits.ImageBytes || len(value) > codemode.SessionLimits.ImageBytes
 		a.mu.Unlock()
 		if over {
@@ -140,7 +144,7 @@ func (a *codeModeAsyncCell) emit(kind string, value json.RawMessage) error {
 		}
 		a.mu.Lock()
 		defer a.mu.Unlock()
-		if a.abandoned {
+		if a.abandoned || a.recallExpired() {
 			return nil
 		}
 		if a.images >= codemode.SessionLimits.Images || a.imageBytes+bytes > codemode.SessionLimits.ImageBytes || !a.reserveImages(bytes) {
@@ -167,7 +171,7 @@ func (a *codeModeAsyncCell) emitText(text string) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.abandoned {
+	if a.abandoned || a.recallExpired() {
 		return
 	}
 	if a.textSeparator && !strings.HasPrefix(text, "\n") {
@@ -180,10 +184,13 @@ func (a *codeModeAsyncCell) emitText(text string) {
 
 func (a *codeModeAsyncCell) dropImage() {
 	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.recallExpired() {
+		return
+	}
 	a.truncated = true
 	a.omittedImages++
 	a.notifyLocked()
-	a.mu.Unlock()
 }
 
 func truncateUTF8(text string, max int) string {
@@ -210,13 +217,19 @@ func (a *codeModeAsyncCell) finish(result codemode.Result) {
 	committed := false
 	size := 0
 	a.mu.Lock()
-	if a.abandoned {
+	if a.recallExpired() {
+		status, errMsg = "failed", ""
+	} else if a.abandoned {
 		status = "cancelled"
 		errMsg = "cell abandoned by session teardown"
 		errCode = "cancelled"
 	} else if a.cancelRequested {
 		status = "cancelled"
 		errCode = "cancelled"
+	} else if status == "completed" && a.recallTainted() {
+		if recallHasStateWrites(result.State) {
+			status, errMsg, errCode = "failed", "recall_state_blocked: scripts that use session recall cannot write session state", "state_commit_failed"
+		}
 	} else if status == "completed" {
 		n, overwritten, err := a.sessions.store.Apply(a.sessionID, result.State, a.versions)
 		a.stateOverwritten = overwritten
@@ -241,6 +254,7 @@ func (a *codeModeAsyncCell) finish(result codemode.Result) {
 	a.errCode = errCode
 	a.stateCommitted = committed
 	a.stateBytes = size
+	a.machine = nil
 	a.done = true
 	a.ended = time.Now()
 	a.notifyLocked()
@@ -291,7 +305,11 @@ func (s *codeModeSessions) finished(a *codeModeAsyncCell) {
 		}
 		delete(owner.live, a.id)
 		if !a.abandonedLocked() {
-			owner.terminal = append(owner.terminal, a)
+			receipt := a
+			if a.recallExpired() {
+				receipt = a.expiredRecallReceipt()
+			}
+			owner.terminal = append(owner.terminal, receipt)
 			if len(owner.terminal) > codemode.MaxTerminalCells {
 				owner.evictTerminal()
 			}
@@ -327,89 +345,59 @@ func (a *codeModeAsyncCell) outputSettleDuration() time.Duration {
 func (a *codeModeAsyncCell) observe(ctx context.Context, yield time.Duration, waitForOutput bool, maxOutputTokens int) core.CodeModeCallResult {
 	maxOutputTokens = resolveOutputTokens(maxOutputTokens)
 	budget := codeModeOutputBudget{tokens: maxOutputTokens, chars: a.sessions.engine.effectiveToolOutputLimit(), callID: core.CallIDFromContext(ctx)}
-	if yield < 0 {
-		yield = 0
+	run := recallRunFrom(ctx)
+	yield = max(yield, 0)
+	observeNow := func() core.CodeModeCallResult {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.observationLocked(run, ctx.Err() == nil, yield, terminalStatus(a), budget)
 	}
 	if yield == 0 {
-		a.mu.Lock()
-		result := a.observationLocked(ctx.Err() == nil, yield, terminalStatus(a), budget)
-		a.mu.Unlock()
-		return result
+		return observeNow()
 	}
-	settleDelay := a.outputSettleDuration()
 	timer := time.NewTimer(yield)
 	defer timer.Stop()
 	var settle *time.Timer
-	var settleC <-chan time.Time
-	defer func() {
-		if settle != nil {
-			settle.Stop()
-		}
-	}()
-	resetSettle := func() {
-		if settle == nil {
-			settle = time.NewTimer(settleDelay)
-		} else {
-			if !settle.Stop() {
-				select {
-				case <-settle.C:
-				default:
-				}
-			}
-			settle.Reset(settleDelay)
-		}
-		settleC = settle.C
-	}
 	for {
 		a.mu.Lock()
-		done := a.done
+		done := a.done || a.recallUnavailable(run, a.recallTainted())
 		hasOutput := len(a.parts) > 0
 		changed := a.changed
 		a.mu.Unlock()
 		if done {
-			a.mu.Lock()
-			result := a.observationLocked(ctx.Err() == nil, yield, terminalStatus(a), budget)
-			a.mu.Unlock()
-			return result
+			return observeNow()
 		}
+		var settled <-chan time.Time
 		if waitForOutput && hasOutput {
 			// Coalesce a short output burst with imminent completion: a script
 			// that emits then returns should need only one call.
-			resetSettle()
-			select {
-			case <-changed:
-				continue
-			case <-settleC:
-				a.mu.Lock()
-				result := a.observationLocked(ctx.Err() == nil, yield, terminalStatus(a), budget)
-				a.mu.Unlock()
-				return result
-			case <-timer.C:
-				a.mu.Lock()
-				result := a.observationLocked(ctx.Err() == nil, yield, terminalStatus(a), budget)
-				a.mu.Unlock()
-				return result
-			case <-ctx.Done():
-				a.mu.Lock()
-				result := a.observationLocked(false, yield, "running", budget)
-				a.mu.Unlock()
-				return result
+			if settle == nil {
+				settle = time.NewTimer(a.outputSettleDuration())
+				defer settle.Stop()
+			} else {
+				settle.Reset(a.outputSettleDuration())
 			}
+			settled = settle.C
 		}
 		select {
 		case <-changed:
+		case <-settled:
+			return observeNow()
 		case <-timer.C:
+			if settled != nil {
+				return observeNow()
+			}
 			a.mu.Lock()
 			status := "yielded"
 			if len(a.parts) > 0 {
 				status = "running"
 			}
-			result := a.observationLocked(ctx.Err() == nil, yield, status, budget)
+			result := a.observationLocked(run, ctx.Err() == nil, yield, status, budget)
 			a.mu.Unlock()
 			return result
 		case <-ctx.Done():
 			a.mu.Lock()
-			result := a.observationLocked(false, yield, "running", budget)
+			result := a.observationLocked(run, false, yield, "running", budget)
 			a.mu.Unlock()
 			return result
 		}
@@ -474,14 +462,29 @@ func (a *codeModeAsyncCell) drainPartsLocked(maxBytes int) ([]core.ToolContentPa
 	return parts, media.artifacts, limited
 }
 
-func (a *codeModeAsyncCell) observationLocked(drain bool, yield time.Duration, status string, budget codeModeOutputBudget) core.CodeModeCallResult {
+func (a *codeModeAsyncCell) observationLocked(run *recallRun, drain bool, yield time.Duration, status string, budget codeModeOutputBudget) core.CodeModeCallResult {
+	if a.recallUnavailable(run, a.recallTainted()) {
+		return a.expiredRecallObservation(yield, budget.tokens)
+	}
+	// Parts are protected by a.mu, but the bridge can independently taint
+	// the cell and record an audit entry. Snapshot before deciding whether
+	// to consume either, so even an earlier wait cannot drain recall audit.
+	var audit []core.CodeModeCallOutcome
+	if drain {
+		audit = a.capability.Outcomes()
+	}
+	tainted := a.recallTainted()
+	if a.recallUnavailable(run, tainted) {
+		return a.expiredRecallObservation(yield, budget.tokens)
+	}
 	var calls, unsettled []core.CodeModeCallOutcome
 	if drain {
 		a.observed = a.done
-		calls, unsettled = a.drainAuditLocked(a.done)
+		calls, unsettled = a.drainAuditLocked(audit, a.done)
 	}
 	result := core.CodeModeCallResult{
 		CellID:               a.id,
+		RecallOutput:         tainted,
 		Status:               status,
 		Error:                a.err,
 		ErrorCode:            a.errCode,
@@ -508,6 +511,9 @@ func (a *codeModeAsyncCell) observationLocked(drain bool, yield time.Duration, s
 	if !a.done && status == "cancelling" {
 		result.IsError = false
 	}
+	if tainted && a.recallExpired() {
+		return a.expiredRecallObservation(yield, budget.tokens)
+	}
 	return result
 }
 
@@ -519,7 +525,7 @@ func (a *codeModeAsyncCell) awaitDone(ctx context.Context, wait time.Duration) {
 	defer timer.Stop()
 	for {
 		a.mu.Lock()
-		if a.done {
+		if a.done || a.recallUnavailable(recallRunFrom(ctx), a.recallTainted()) {
 			a.mu.Unlock()
 			return
 		}
@@ -537,8 +543,10 @@ func (a *codeModeAsyncCell) awaitDone(ctx context.Context, wait time.Duration) {
 
 func (a *codeModeAsyncCell) attachMachine(machine *codemode.Cell) {
 	a.mu.Lock()
-	a.machine = machine
-	cancel := a.cancelRequested || a.abandoned
+	if !a.done {
+		a.machine = machine
+	}
+	cancel := a.cancelRequested || a.abandoned || a.recallExpired()
 	a.mu.Unlock()
 	if cancel {
 		machine.Cancel()
@@ -547,15 +555,19 @@ func (a *codeModeAsyncCell) attachMachine(machine *codemode.Cell) {
 
 func (a *codeModeAsyncCell) requestCancel() {
 	a.mu.Lock()
-	a.cancelRequested = true
-	machine := a.machine
-	if a.cancel != nil {
-		a.cancel()
-	}
+	machine := a.requestCancelLocked()
 	a.mu.Unlock()
 	if machine != nil {
 		machine.Cancel()
 	}
+}
+
+func (a *codeModeAsyncCell) requestCancelLocked() *codemode.Cell {
+	a.cancelRequested = true
+	if a.cancel != nil {
+		a.cancel()
+	}
+	return a.machine
 }
 
 func (a *codeModeAsyncCell) abandon() {
@@ -735,10 +747,16 @@ func (s *codeModeSessions) cancel(ctx context.Context, cellID string) (core.Code
 		return unknownCell(cellID), nil
 	}
 	a.mu.Lock()
-	done := a.done
+	canCancel := !a.done && !a.recallUnavailable(recallRunFrom(ctx), a.recallTainted())
+	var machine *codemode.Cell
+	if canCancel {
+		machine = a.requestCancelLocked()
+	}
 	a.mu.Unlock()
-	if !done {
-		a.requestCancel()
+	if machine != nil {
+		machine.Cancel()
+	}
+	if canCancel {
 		a.awaitDone(ctx, codeModeCancelGrace)
 	}
 	return a.observe(ctx, 0, true, codemode.DefaultOutputTokens), nil
@@ -825,7 +843,7 @@ func (c *codeModeController) CancelCodeMode(ctx context.Context, cellID string) 
 }
 
 // ExecCodeMode starts a fresh engine-owned cell. The cell outlives this call's
-// request context; only cancel or session teardown stops it.
+// request context; cells that use session recall are scoped to the run.
 func (e *Engine) ExecCodeMode(ctx context.Context, code string, yield time.Duration, maxOutputTokens int) (core.CodeModeCallResult, error) {
 	if e == nil || e.codeModeSessions == nil {
 		return core.CodeModeCallResult{Status: "failed", Error: "code mode session manager unavailable", ErrorCode: "unavailable", IsError: true}, nil
@@ -891,7 +909,7 @@ func (e *Engine) ResetCodeModeSession(sessionID string) {
 }
 
 func (c *codeModeController) rebind(ctx context.Context, cellID string) {
-	if a := c.engine.codeModeSessions.lookup(cellID, core.SessionIDFromContext(ctx)); a != nil {
+	if a := c.engine.codeModeSessions.lookup(cellID, core.SessionIDFromContext(ctx)); a != nil && !a.recallUnavailable(recallRunFrom(ctx), a.recallTainted()) {
 		a.capability.bindSender(c.send)
 	}
 }

@@ -1,4 +1,4 @@
-// Package sessionrecall provides the two direct, turn-bound recall tools.
+// Package sessionrecall provides the two turn-bound session recall tools.
 package sessionrecall
 
 import (
@@ -38,10 +38,8 @@ func (t *Tool) ToolOrigin() core.ToolOrigin {
 }
 
 func (*Tool) CodeModeExposure() core.CodeModeExposure {
-	return core.CodeModeExposure{Reason: DirectOnly}
+	return core.CodeModeExposure{Allowed: true}
 }
-
-const DirectOnly = "turn_bound_recall"
 
 func (t *Tool) Spec() core.ToolSpec {
 	return t.schema(recall.Capabilities{Current: true, History: true})

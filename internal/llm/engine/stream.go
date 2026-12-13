@@ -181,6 +181,9 @@ func (e *Engine) startLoopStream(ctx context.Context, req core.Request, provider
 		ctx = core.ContextWithSessionID(ctx, req.SessionID)
 	}
 	stream := newSessionWorkStream(ctx, done, func(ctx context.Context, send corestream.Sender) error {
+		// Expire at worker exit, not when a script observation yields or a
+		// cancelling client stops receiving this stream.
+		defer e.endRecallRun(recallRunFrom(ctx))
 		if provider != nil {
 			return e.runPersistent(ctx, req, send, provider.PersistentLocalClock())
 		}

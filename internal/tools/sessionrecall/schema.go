@@ -21,6 +21,7 @@ func (t *Tool) schema(c recall.Capabilities) core.ToolSpec {
 	} else {
 		desc = readProperties(p, c)
 	}
+	desc += " In spawn_script: 16 recall calls per cell, store() writes fail, and unread output expires at turn end."
 	return core.ToolSpec{Name: t.name, Description: desc, Schema: map[string]any{"type": "object", "properties": p, "additionalProperties": false}}
 }
 

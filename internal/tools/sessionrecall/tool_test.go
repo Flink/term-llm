@@ -41,8 +41,8 @@ func TestSessionRecallAdmissionAndRecheck(t *testing.T) {
 	search := New(recall.Search)
 	read := New(recall.Read)
 	for _, tool := range []*Tool{search, read} {
-		if tool.CodeModeExposure().Allowed {
-			t.Fatalf("unsafe descriptor %s", tool.name)
+		if exposure := tool.CodeModeExposure(); !exposure.Allowed || exposure.Reason != "" {
+			t.Fatalf("%s exposure = %+v; scope is enforced by the engine", tool.name, exposure)
 		}
 		if _, ok := tool.RecallSpec(normal, "live"); ok {
 			t.Fatal("fresh session advertised recall")

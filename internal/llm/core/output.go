@@ -184,6 +184,7 @@ type SpawnAgentReceipt struct {
 type ToolOutput struct {
 	SpawnAgentReceipt      *SpawnAgentReceipt             `json:"-"` // Local display metadata, never provider content.
 	ChildCalls             []CodeModeCallOutcome          `json:"-"` // Bounded nested audit, not provider content.
+	RecallOutput           bool                           `json:"-"` // Internal compaction marker, not provider content.
 	Content                string                         // Text result (sent to LLM)
 	ContentParts           []ToolContentPart              `json:"content_parts,omitempty"` // Structured multimodal tool content for provider formatting
 	Diffs                  []DiffData                     // Structured diff data (for UI rendering)
@@ -210,6 +211,7 @@ func TextOutput(s string) ToolOutput {
 type ToolResult struct {
 	ChildCalls      []CodeModeCallOutcome `json:"child_calls,omitempty"`   // Audit/display only.
 	PreserveJSON    bool                  `json:"preserve_json,omitempty"` // Persisted format guard, never an executable grant.
+	RecallOutput    bool                  `json:"recall_output,omitempty"` // Omit this result's body from compaction inputs.
 	ID              string
 	Name            string
 	Content         string            // Clean text sent to LLM
@@ -639,6 +641,7 @@ func ToolResultMessageFromOutput(id, name string, output ToolOutput, thoughtSig 
 				Name:            name,
 				Content:         output.Content,
 				PreserveJSON:    output.PreserveJSON,
+				RecallOutput:    output.RecallOutput,
 				ChildCalls:      append([]CodeModeCallOutcome(nil), output.ChildCalls...),
 				ContentParts:    output.ContentParts,
 				Diffs:           output.Diffs,
