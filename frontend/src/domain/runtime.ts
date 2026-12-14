@@ -126,19 +126,39 @@ export function modelSpeedTiers(model: ModelOption | undefined): SpeedTier[] {
   return [...tiers.values()].sort((a, b) => rank(a.id) - rank(b.id));
 }
 
-export function resolveSpeedTier(tiers: SpeedTier[], preferred: string): string {
+function resolveSpeedTier(tiers: SpeedTier[], preferred: string): string {
   if (tiers.some(({ id }) => id === preferred)) return preferred;
   if (preferred === ULTRAFAST_TIER && tiers.some(({ id }) => id === FAST_TIER)) return FAST_TIER;
   return '';
 }
 
-export function selectableSpeedTiers(model: ModelOption | undefined): SpeedTier[] {
-  return modelSpeedTiers(model).filter(({ id }) => id === FAST_TIER || id === ULTRAFAST_TIER);
+const SPEED_TIERS = [FAST_TIER, ULTRAFAST_TIER];
+
+function selectableSpeedTiers(model: ModelOption | undefined): SpeedTier[] {
+  return modelSpeedTiers(model).filter(({ id }) => SPEED_TIERS.includes(id));
 }
 
-/** A configured provider tier is inherited, even when it is not a speed option. */
-export function configuredServiceTier(provider: ModelOption | undefined): string {
-  return normalizeServiceTier(provider?.service_tier);
+export function resolveRuntimeSpeed(
+  { info, suffixTier }: ReturnType<typeof resolveRuntimeModel>,
+  provider: ModelOption | undefined,
+  chatGPT: boolean,
+  preferred?: string,
+) {
+  const configured = normalizeServiceTier(provider?.service_tier);
+  if (configured && (!chatGPT || !SPEED_TIERS.includes(configured)))
+    return { tiers: [], speedTier: configured, fixedTier: true, requestTier: undefined };
+
+  let tiers = selectableSpeedTiers(info);
+  if (!info && configured) {
+    // Without discovery, allow stepping down from the configured speed, never above it.
+    const ids = configured === ULTRAFAST_TIER ? SPEED_TIERS : [FAST_TIER];
+    tiers = ids.map((id) => ({ id, name: speedTierName(id), description: '' }));
+  }
+  const speedTier = resolveSpeedTier(tiers, preferred ?? (configured || suffixTier || ''));
+  // Omit the server default, but send an explicit Standard ('') to clear it.
+  const inherit = configured && preferred === undefined;
+  const requestTier = !inherit && (tiers.length || (chatGPT && info)) ? speedTier : undefined;
+  return { tiers, speedTier, fixedTier: false, requestTier };
 }
 
 export function isChatGPTProvider(provider: ModelOption | undefined, fallbackID: string): boolean {
@@ -209,7 +229,6 @@ export function applyRuntimeToRequest(
   if (differs) body.model_swap = { mode: 'auto', fallback: 'handover' };
   if (supportsReasoningMode(target.info, selected.reasoningMode))
     body.reasoning = { mode: selected.reasoningMode === 'pro' ? 'pro' : 'standard' };
-  const tiers = selectableSpeedTiers(target.info);
-  if (target.info && (chatGPT || tiers.length) && !configuredServiceTier(providerInfo))
-    body.service_tier = resolveSpeedTier(tiers, selected.speedTier ?? target.suffixTier ?? '');
+  const { requestTier } = resolveRuntimeSpeed(target, providerInfo, chatGPT, selected.speedTier);
+  if (requestTier !== undefined) body.service_tier = requestTier;
 }

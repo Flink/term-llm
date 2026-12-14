@@ -1269,38 +1269,26 @@ describe('Preact-owned chat surfaces', () => {
     expect(createStore().runtime.preferredSpeedTier.value).toBe('');
   });
 
-  it('inherits provider-enforced fast mode without showing a toggle', async () => {
+  it('keeps a saved Fast override selectable when the ChatGPT catalog is unavailable', async () => {
+    localStorage.setItem(STORAGE_BASE_KEYS.selectedSpeedTier, 'priority');
     const store = createStore();
     store.selectedProvider.value = 'chatgpt';
-    store.selectedModel.value = 'gpt-5.6-sol';
-    store.providers.value = [
-      {
-        id: 'chatgpt',
-        name: 'chatgpt',
-        service_tier: 'priority',
-      },
-    ];
-    store.models.value = [
-      {
-        id: 'gpt-5.6-sol',
-        name: 'gpt-5.6-sol',
-        provider: 'chatgpt',
-        service_tiers: [{ id: 'priority', name: 'Fast', description: '2x speed, increased usage' }],
-      },
-    ];
+    store.selectedModel.value = 'sol';
+    store.providers.value = [{ id: 'chatgpt', name: 'ChatGPT', service_tier: 'ultrafast' }];
     render(
       <StoreContext.Provider value={store}>
         <Header />
       </StoreContext.Provider>,
     );
 
-    const trigger = screen.getByRole('button', {
-      name: 'Runtime settings: gpt-5.6-sol, fast',
-    });
-    expect(trigger.querySelector('.runtime-speed-badge')).toHaveTextContent('fast');
+    const trigger = screen.getByRole('button', { name: 'Runtime settings: sol, fast' });
     await userEvent.click(trigger);
-
-    expect(screen.queryByRole('switch', { name: 'Fast mode' })).not.toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'Fast' })).toBeChecked();
+    await userEvent.click(screen.getByRole('radio', { name: 'Standard' }));
+    expect(trigger).toHaveAccessibleName('Runtime settings: sol');
+    expect(createStore().runtime.preferredSpeedTier.value).toBe('');
+    await userEvent.click(screen.getByRole('radio', { name: 'Fast' }));
+    expect(trigger).toHaveAccessibleName('Runtime settings: sol, fast');
   });
 
   it('falls back from Ultrafast when changing models and restores the preferred speed', async () => {
