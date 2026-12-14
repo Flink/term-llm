@@ -38,6 +38,7 @@ type RouteSpec struct {
 	Enabled           bool
 	Account           string
 	MissingSecret     bool
+	ExchangeError     string
 	InsecureHTTP      bool
 	RouteFingerprint  string
 	IdentityKey       string
@@ -408,6 +409,7 @@ func Evaluate(tracker *Tracker, routes []RouteSpec, accounts map[string]AccountS
 type evalAccumulator struct {
 	missingSecret, signIn, migration, refreshing, insecure, disabled, enabled bool
 	hasFreshSuccess                                                           bool
+	exchangeError                                                             string
 	bestAuthMS, bestTransientMS                                               int64
 	bestAuthReason, bestTransientReason                                       string
 }
@@ -462,6 +464,8 @@ func (a evalAccumulator) resolveStatus() (string, string) {
 		return "red", "Migration needed"
 	case !a.enabled:
 		return "grey", "Disabled"
+	case a.exchangeError != "":
+		return "red", "Credential exchange failed: " + a.exchangeError
 	case a.bestAuthMS > 0:
 		return "red", a.bestAuthReason
 	case a.refreshing:
@@ -496,6 +500,9 @@ func evaluateAt(tracker *Tracker, routes []RouteSpec, accounts map[string]Accoun
 		}
 		acc.missingSecret = acc.missingSecret || r.MissingSecret
 		acc.insecure = acc.insecure || (r.Enabled && r.InsecureHTTP)
+		if r.Enabled && r.ExchangeError != "" && acc.exchangeError == "" {
+			acc.exchangeError = r.ExchangeError
+		}
 		if r.Enabled && hasEntry[i] {
 			acc.observeRuntime(r, entries[i], now)
 		}

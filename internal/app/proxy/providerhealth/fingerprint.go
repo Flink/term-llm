@@ -14,10 +14,12 @@ import (
 
 // HeaderRuleSpec is the subset of a route's SetHeaders entry that affects upstream auth/routing.
 type HeaderRuleSpec struct {
-	Secret    string
-	Prefix    string
-	Value     *string
-	HasSecret bool
+	Exchange            string
+	ExchangeFingerprint string
+	Secret              string
+	Prefix              string
+	Value               *string
+	HasSecret           bool
 }
 
 // DestinationSpec describes one compiled upstream destination of a route.
@@ -79,7 +81,11 @@ func RouteFingerprint(in RouteFingerprintInput) string {
 			if rule.Value != nil {
 				val, hasVal = *rule.Value, true
 			}
-			writeField(h, "rule", fmt.Sprintf("%s|%s|%s|%t|%s|%t", strings.ToLower(k), rule.Secret, rule.Prefix, hasVal, val, rule.HasSecret))
+			if rule.Exchange != "" || rule.ExchangeFingerprint != "" {
+				writeField(h, "rule", fmt.Sprintf("%s|%s|%s|%t|%s|%t|%s|%s", strings.ToLower(k), rule.Secret, rule.Prefix, hasVal, val, rule.HasSecret, rule.Exchange, rule.ExchangeFingerprint))
+			} else {
+				writeField(h, "rule", fmt.Sprintf("%s|%s|%s|%t|%s|%t", strings.ToLower(k), rule.Secret, rule.Prefix, hasVal, val, rule.HasSecret))
+			}
 		}
 		for _, k := range slices.Sorted(maps.Keys(d.Headers)) {
 			vals := slices.Clone(d.Headers[k])

@@ -7,11 +7,13 @@ import (
 	"sync"
 
 	"github.com/term-llm/term-llm/internal/app/proxy/ledger"
+	"github.com/term-llm/term-llm/internal/app/proxy/secretbox"
 )
 
 type store struct {
 	db                            *sql.DB
 	readDB                        *sql.DB
+	secretBox                     *secretbox.Box
 	settingsStmt, streamGrantStmt *sql.Stmt
 	authorizeStmt                 *sql.Stmt
 	startStmt                     *sql.Stmt

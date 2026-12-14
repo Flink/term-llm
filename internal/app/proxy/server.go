@@ -19,6 +19,7 @@ import (
 
 	"github.com/term-llm/term-llm/internal/app/proxy/adminauth"
 	"github.com/term-llm/term-llm/internal/app/proxy/copybuf"
+	"github.com/term-llm/term-llm/internal/app/proxy/exchange"
 	"github.com/term-llm/term-llm/internal/app/proxy/forwardhttp"
 	"github.com/term-llm/term-llm/internal/app/proxy/grantscope"
 	"github.com/term-llm/term-llm/internal/app/proxy/nativeusage/poll"
@@ -505,6 +506,7 @@ func (s *Service) dispatch(w http.ResponseWriter, r *http.Request, ar activeRout
 	var socket *countingSocket
 	var finishTurns func() bool
 	var custody *accountTransport
+	var exch *exchange.Transport
 	var upstreamAuth string
 	var refusedRedirect bool
 	var transportErr error
@@ -534,7 +536,7 @@ func (s *Service) dispatch(w http.ResponseWriter, r *http.Request, ar activeRout
 				outcome = "lifetime_exceeded"
 			}
 		}
-		if custody != nil && !custody.dispatched {
+		if (custody != nil && !custody.dispatched) || (exch != nil && !exch.Dispatched()) {
 			outcome = "not_dispatched"
 		}
 		if requestObserver != nil {
@@ -571,8 +573,13 @@ func (s *Service) dispatch(w http.ResponseWriter, r *http.Request, ar activeRout
 		baseTransport = websocketTransport(s.transport)
 		defer baseTransport.CloseIdleConnections()
 	}
-	headers := forwardhttp.WithClientValues(ar.headers, values)
-	transport := s.debugTransport(baseTransport, capture, r, ar.CallerAuth, headers, snap)
+	headers := exchange.OutboundHeaders(ar.headers, values, ar.exchangeHeader)
+	var outbound http.RoundTripper = baseTransport
+	if ar.exchange != nil {
+		exch = &exchange.Transport{Base: outbound, Source: ar.exchange, RouteOrigin: ar.origin, Header: ar.exchangeHeader}
+		outbound = exch
+	}
+	transport := s.debugTransport(outbound, capture, r, ar.CallerAuth, headers, snap)
 	if ar.Account != "" {
 		custody = &accountTransport{service: s, base: transport, route: ar}
 		transport = custody
@@ -623,7 +630,13 @@ func (s *Service) dispatch(w http.ResponseWriter, r *http.Request, ar activeRout
 				socket.stop = context.AfterFunc(ctx, func() { _ = socket.closeBody() })
 				resp.Body = socket
 			} else {
-				capture.wrapResponse(resp)
+				if exch != nil {
+					// A trusted API can echo the bearer in its response body.
+					// Never persist this stream, even in opt-in debugging.
+					capture.response(resp)
+				} else {
+					capture.wrapResponse(resp)
+				}
 				resp.Body = &forwardhttp.CookieFreeBody{ReadCloser: resp.Body, Response: resp, Relay: ar.Relay}
 			}
 			resp.Header.Set("X-Term-LLM-Proxy-Request-ID", rec.ID)
@@ -653,6 +666,11 @@ func (s *Service) dispatch(w http.ResponseWriter, r *http.Request, ar activeRout
 			if errors.Is(err, errAccountUnavailable) {
 				outcome = "upstream_auth"
 				http.Error(w, "trusted account unavailable; sign in or check configuration", 502)
+				return
+			}
+			if errors.Is(err, exchange.ErrUnavailable) {
+				outcome = "upstream_auth"
+				http.Error(w, "credential exchange unavailable; check exchange configuration", 502)
 				return
 			}
 			http.Error(w, "upstream connection failed; outcome may be unknown", 502)

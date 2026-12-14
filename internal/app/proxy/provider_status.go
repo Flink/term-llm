@@ -30,7 +30,11 @@ func routeHealthFingerprint(r activeRoute, secrets map[string]material) string {
 		rules := make(map[string]providerhealth.HeaderRuleSpec, len(d.SetHeaders))
 		for k, rule := range d.SetHeaders {
 			_, has := secrets[rule.Secret]
-			rules[k] = providerhealth.HeaderRuleSpec{Secret: rule.Secret, Prefix: rule.Prefix, Value: rule.Value, HasSecret: rule.Secret == "" || has}
+			var exchFP string
+			if rule.Exchange != "" && d.exchange != nil {
+				exchFP = d.exchange.HealthFingerprint()
+			}
+			rules[k] = providerhealth.HeaderRuleSpec{Exchange: rule.Exchange, ExchangeFingerprint: exchFP, Secret: rule.Secret, Prefix: rule.Prefix, Value: rule.Value, HasSecret: rule.Secret == "" || has}
 		}
 		targetURL := ""
 		if d.target != nil {
@@ -52,16 +56,20 @@ func providerRouteSpecs(id string, routes []activeRoute, secrets map[string]mate
 			continue
 		}
 		var missingSecret, insecure bool
+		var exchangeErr string
 		for _, dest := range r.destinations() {
 			for _, rule := range dest.SetHeaders {
 				if _, ok := secrets[rule.Secret]; rule.Secret != "" && !ok {
 					missingSecret = true
 				}
 			}
+			if dest.exchange != nil && exchangeErr == "" {
+				exchangeErr = dest.exchange.Status().LastError
+			}
 			insecure = insecure || (dest.target != nil && providerhealth.UnencryptedUpstream(dest.target.Scheme, dest.target.Hostname()))
 		}
 		fp := r.healthFingerprint
-		out = append(out, providerhealth.RouteSpec{Name: r.Name, Enabled: r.Enabled, Account: r.Account, MissingSecret: missingSecret, InsecureHTTP: insecure, RouteFingerprint: fp, IdentityKey: providerhealth.IdentityKey(fp, identities[r.Account]), AccountGeneration: accounts[r.Account].Generation})
+		out = append(out, providerhealth.RouteSpec{Name: r.Name, Enabled: r.Enabled, Account: r.Account, MissingSecret: missingSecret, ExchangeError: exchangeErr, InsecureHTTP: insecure, RouteFingerprint: fp, IdentityKey: providerhealth.IdentityKey(fp, identities[r.Account]), AccountGeneration: accounts[r.Account].Generation})
 	}
 	return out
 }
@@ -113,11 +121,11 @@ func (r activeRoute) usesProviderCredential() bool {
 	if len(r.ClientValues) > 0 {
 		return false
 	}
-	if r.Account != "" {
+	if r.Account != "" || r.exchange != nil {
 		return true
 	}
 	for _, rule := range r.SetHeaders {
-		if rule.Secret != "" {
+		if rule.Secret != "" || rule.Exchange != "" {
 			return true
 		}
 	}

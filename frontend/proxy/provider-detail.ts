@@ -63,6 +63,14 @@ function routeUsesSecret(route: ProxyRoute): boolean {
   );
 }
 
+function routeUsesExchange(route: ProxyRoute): boolean {
+  const rules = routeRules(route);
+  const destinations = rules.length ? rules : [route];
+  return destinations.some((dest) =>
+    Object.values(dest.set_headers).some((header) => !!header.exchange),
+  );
+}
+
 /** One-line summary beside the button; the confirm dialog has the details. */
 function deleteSummary(group: ProviderGroup, state: ProxyState): string {
   const routeNames = new Set(group.routes.map((route) => route.name));
@@ -90,6 +98,9 @@ function deleteProviderConsequences(group: ProviderGroup, state: ProxyState): st
   if (group.routes.some((route) => route.account)) {
     notes.push('Connected accounts stay until removed separately.');
   }
+  if (group.routes.some(routeUsesExchange)) {
+    notes.push('Credential exchanges stay until removed separately.');
+  }
   if (group.routes.some(routeUsesSecret)) {
     notes.push('Keys no other route uses are removed from Secrets.');
   }
@@ -108,14 +119,21 @@ export function credentialSummary(group: ProviderGroup, state: ProxyState): stri
   if (native) return `${native.shortName} shared sign-in`;
   const account = group.routes.find((route) => route.account)?.account;
   if (account) return `Account ${account}`;
+  const exchanges = new Set<string>();
   const keys = new Set<string>();
   for (const route of group.routes) {
     const rules = routeRules(route);
     for (const dest of rules.length ? rules : [route]) {
       for (const header of Object.values(dest.set_headers)) {
+        if (header.exchange) exchanges.add(header.exchange);
         if (header.secret !== undefined) keys.add(header.secret);
       }
     }
+  }
+  if (exchanges.size) {
+    const missingExchange = [...exchanges].some((name) => !state.exchanges?.[name]);
+    if (missingExchange) return 'Exchange missing';
+    return `Exchange ${[...exchanges].join(', ')}`;
   }
   if (!keys.size) return 'No upstream credential';
   const missing = [...keys].some(
@@ -313,9 +331,52 @@ export function providerDetail(group: ProviderGroup, deps: ProviderDetailDeps): 
       );
       if (route.client_values?.length)
         panel.append(el('p', `Per-client headers: ${route.client_values.join(', ')}`));
-      if (Object.keys(route.set_headers).length)
+      const headerEntries = Object.entries(route.set_headers);
+      const exchangeEntries = headerEntries.filter(([, rule]) => !!rule.exchange);
+      const otherHeaders = headerEntries.filter(([, rule]) => !rule.exchange);
+      for (const [headerName, rule] of exchangeEntries) {
+        const exchangeName = rule.exchange!;
+        const exchangeCfg = state.exchanges?.[exchangeName];
+        const status = state.exchange_status?.[exchangeName];
+        const detail = el(
+          'p',
+          'Upstream credential exchange: ',
+          el('code', exchangeName),
+          ' (',
+          el('code', `${headerName}: ${rule.prefix ?? ''}<token>`),
+          ')',
+        );
+        if (!exchangeCfg) {
+          const missing = el('span', ' (missing)');
+          missing.className = 'route-fact-missing';
+          detail.append(missing);
+        }
+        detail.append(
+          ' ',
+          button('View exchanges', () => context.navigate('Exchanges', `exchange:${exchangeName}`)),
+        );
+        panel.append(detail);
+        if (exchangeCfg) {
+          const issuer =
+            status?.issuer ||
+            exchangeCfg.claims.iss ||
+            (exchangeCfg.claims.iss_field ? `field ${exchangeCfg.claims.iss_field}` : '');
+          const summary = el(
+            'p',
+            `Allowed origin: ${exchangeCfg.allowed_origin}${issuer ? ` · Issuer: ${issuer}` : ''}`,
+          );
+          summary.className = 'secret-meta';
+          panel.append(summary);
+          if (status?.last_error) {
+            const err = el('p', `Last exchange error: ${status.last_error}`);
+            err.className = 'relay-exchange-error';
+            panel.append(err);
+          }
+        }
+      }
+      if (otherHeaders.length)
         panel.append(
-          el('p', `Fixed or key-backed headers: ${Object.keys(route.set_headers).join(', ')}`),
+          el('p', `Fixed or key-backed headers: ${otherHeaders.map(([name]) => name).join(', ')}`),
         );
     }
     routesSection.append(panel);

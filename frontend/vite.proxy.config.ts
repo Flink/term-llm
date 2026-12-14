@@ -20,7 +20,7 @@ export default defineConfig({
     emptyOutDir: false,
     manifest: false,
     sourcemap: false,
-    minify: 'esbuild',
+    minify: 'oxc',
     cssCodeSplit: false,
     rollupOptions: {
       input: resolve(import.meta.dirname, 'proxy/main.ts'),

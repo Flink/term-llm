@@ -1,7 +1,7 @@
 import { nativeProvider } from './native';
 import { accountDialog, accountStateLabel } from './accounts';
 import { bindDraftTestEvents, draftTestSection } from './draft-test';
-import { secretForm } from './security';
+import { isStructuredSecret, secretForm } from './security';
 import { presetUpstreamHint } from './route-presets';
 import { companionRouteName } from './route-companions';
 import type { ProviderGroup } from './provider-groups';
@@ -327,15 +327,15 @@ export function routeForm(
   let changedSharedSecret = false;
   const sharedSecretWarning = el('small');
   function refreshSharedSecret() {
-    sharedSecretSelect.replaceChildren(
-      ...select(
-        [
-          ['', 'Choose secret'],
-          ...state.secrets.map((secret): [string, string] => [secret.name, secret.name]),
-        ],
-        sharedSecret,
-      ).options,
-    );
+    const plainSecrets = state.secrets.filter((secret) => !isStructuredSecret(secret));
+    const sharedOptions: [string, string][] = [
+      ['', 'Choose secret'],
+      ...plainSecrets.map((secret): [string, string] => [secret.name, secret.name]),
+      ...(sharedSecret && !plainSecrets.some((secret) => secret.name === sharedSecret)
+        ? [[sharedSecret, `${sharedSecret} (unavailable)`] as [string, string]]
+        : []),
+    ];
+    sharedSecretSelect.replaceChildren(...select(sharedOptions, sharedSecret).options);
     sharedSecretSelect.value = sharedSecret;
     const names = new Set(
       keyRules.flatMap(({ source }) =>
@@ -545,7 +545,7 @@ export function routeForm(
       node.append(el('small', 'Select the provider API key above.'));
     }
     const update = () => {
-      const matching = state.secrets;
+      const matching = state.secrets.filter((s) => !isStructuredSecret(s));
       selected = secret.value || selected;
       secret.replaceChildren(
         ...[

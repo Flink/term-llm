@@ -18,6 +18,7 @@ import (
 	"github.com/term-llm/term-llm/internal/app/proxy/grantscope"
 	"github.com/term-llm/term-llm/internal/app/proxy/moneytimeline"
 	"github.com/term-llm/term-llm/internal/app/proxy/requesthistory"
+	"github.com/term-llm/term-llm/internal/app/proxy/secretbox"
 	"github.com/term-llm/term-llm/internal/fileprivacy"
 	"github.com/term-llm/term-llm/internal/sqliteutil"
 	_ "modernc.org/sqlite"
@@ -33,8 +34,8 @@ CREATE TABLE requests (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT
 CREATE INDEX requests_time ON requests(started,seq);
 CREATE INDEX requests_caller ON requests(caller,seq);
 CREATE INDEX requests_route ON requests(route,seq);
-` + requestFilterIndexesV10 + accountSchema + moneySchema + adminKeySchemaV6 + claudeSharedSchema + moneytimeline.RollupSchemaV12 + `
-PRAGMA user_version=13;`
+` + requestFilterIndexesV10 + accountSchema + moneySchema + adminKeySchemaV6 + claudeSharedSchema + moneytimeline.RollupSchemaV12 + secretbox.SchemaV14 + `
+PRAGMA user_version=14;`
 
 func openStore(dir string, fileConfig ...*Config) (*store, error) {
 	if err := fileprivacy.MkdirAll(dir); err != nil {
@@ -43,6 +44,10 @@ func openStore(dir string, fileConfig ...*Config) (*store, error) {
 	st, err := os.Stat(dir)
 	if err != nil || !st.IsDir() || fileprivacy.CheckDir(st) != nil {
 		return nil, fmt.Errorf("state directory must be private (0700)")
+	}
+	box := secretbox.New(dir)
+	if err := box.ValidateExisting(); err != nil {
+		return nil, fmt.Errorf("validate proxy secret custody key: %w", err)
 	}
 	path := filepath.Join(dir, "proxy.db")
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
@@ -60,7 +65,7 @@ func openStore(dir string, fileConfig ...*Config) (*store, error) {
 		return nil, fmt.Errorf("open proxy store: %w", err)
 	}
 	db.SetMaxOpenConns(1)
-	s := &store{db: db}
+	s := &store{db: db, secretBox: box}
 	if err = s.initialize(fileConfig...); err != nil {
 		return nil, errors.Join(fmt.Errorf("initialize proxy store: %w", err), s.close())
 	}
@@ -101,21 +106,16 @@ func (s *store) load() (Config, int64, map[string]material, error) {
 	return c, revision, secrets, err
 }
 func (s *store) materials() (map[string]material, error) {
-	rows, err := s.db.Query("SELECT name,value FROM secrets")
-	if err != nil {
-		return nil, err
+	return secretbox.LoadAll(s.db, s.secretBox)
+}
+func (s *store) commitSecretChange(next *snapshot, name string, m material, deleting, replace bool) error {
+	dropped, err := secretbox.Commit(s.db, s.secretBox, name, m, deleting, replace, next.revision, func(tx *sql.Tx) (int64, error) {
+		return reconcileGrants(tx, next)
+	})
+	if err == nil && dropped > 0 {
+		log.Printf("proxy: secret rotation removed %d incompatible route grants; regrant explicitly in Clients", dropped)
 	}
-	defer rows.Close()
-	out := map[string]material{}
-	for rows.Next() {
-		var name string
-		var m material
-		if err := rows.Scan(&name, &m.Value); err != nil {
-			return nil, err
-		}
-		out[name] = m
-	}
-	return out, rows.Err()
+	return err
 }
 func reconcileGrants(tx *sql.Tx, snap *snapshot) (int64, error) {
 	// Rewrite only known DNS-independent approvals before removing stale grants.

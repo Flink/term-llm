@@ -32,15 +32,25 @@ export function input(value = '', type = 'text'): HTMLInputElement {
   node.value = value;
   return node;
 }
-const passwordConcealers = new WeakMap<HTMLInputElement, () => void>();
-export function clearPassword(input: HTMLInputElement): void {
-  input.value = '';
-  passwordConcealers.get(input)?.();
+const passwordConcealers = new WeakMap<HTMLInputElement | HTMLTextAreaElement, () => void>();
+export function clearPassword(control: HTMLInputElement | HTMLTextAreaElement): void {
+  control.value = '';
+  passwordConcealers.get(control)?.();
 }
-function passwordControl(input: HTMLInputElement, label: string): HTMLElement {
-  input.setAttribute('spellcheck', 'false');
-  input.setAttribute('autocorrect', 'off');
-  input.setAttribute('autocapitalize', 'off');
+export function maskedTextarea(rows = 6): HTMLTextAreaElement {
+  const node = el('textarea');
+  node.rows = rows;
+  node.dataset.secretMask = 'true';
+  return node;
+}
+function secretToggle(
+  control: HTMLInputElement | HTMLTextAreaElement,
+  label: string,
+  applyVisible: (visible: boolean) => void,
+): HTMLButtonElement {
+  control.setAttribute('spellcheck', 'false');
+  control.setAttribute('autocorrect', 'off');
+  control.setAttribute('autocapitalize', 'off');
   const ns = 'http://www.w3.org/2000/svg';
   const icon = document.createElementNS(ns, 'svg');
   icon.setAttribute('viewBox', '0 0 24 24');
@@ -52,26 +62,43 @@ function passwordControl(input: HTMLInputElement, label: string): HTMLElement {
   icon.setAttribute('stroke-linejoin', 'round');
   const shape = document.createElementNS(ns, 'path');
   icon.append(shape);
-  const toggle = button('', () => setVisible(input.type === 'password'));
-  toggle.setAttribute('aria-controls', input.id);
+  let visible = false;
+  const toggle = button('', () => setVisible(!visible));
+  toggle.setAttribute('aria-controls', control.id);
   toggle.append(icon);
-  function setVisible(visible: boolean) {
-    // Keep the original input, including its value and native form behavior.
-    input.type = visible ? 'text' : 'password';
-    const action = `${visible ? 'Hide' : 'Show'} ${label.toLowerCase()}`;
+  function setVisible(next: boolean) {
+    visible = next;
+    applyVisible(next);
+    const action = `${next ? 'Hide' : 'Show'} ${label.toLowerCase()}`;
     toggle.setAttribute('aria-label', action);
     toggle.title = action;
     shape.setAttribute(
       'd',
-      visible
+      next
         ? 'M2 10c2.6 3.3 6 5 10 5s7.4-1.7 10-5M5.6 13l-2 2.8M12 15v3.5M18.4 13l2 2.8'
         : 'M2 12s4-6 10-6 10 6 10 6-4 6-10 6S2 12 2 12Zm10-2.6a2.6 2.6 0 1 0 0 5.2 2.6 2.6 0 0 0 0-5.2Z',
     );
   }
   setVisible(false);
-  passwordConcealers.set(input, () => setVisible(false));
+  passwordConcealers.set(control, () => setVisible(false));
+  return toggle;
+}
+function passwordControl(input: HTMLInputElement, label: string): HTMLElement {
+  const toggle = secretToggle(input, label, (visible) => {
+    // Keep the original input, including its value and native form behavior.
+    input.type = visible ? 'text' : 'password';
+  });
   const wrapper = el('div', input, toggle);
   wrapper.className = 'password-control';
+  return wrapper;
+}
+function maskedTextareaControl(textarea: HTMLTextAreaElement, label: string): HTMLElement {
+  const toggle = secretToggle(textarea, label, (visible) => {
+    textarea.dataset.masked = visible ? 'false' : 'true';
+    textarea.classList.toggle('secret-masked', !visible);
+  });
+  const wrapper = el('div', textarea, toggle);
+  wrapper.className = 'password-control password-control-multiline';
   return wrapper;
 }
 let fieldSequence = 0;
@@ -83,7 +110,9 @@ export function field(label: string, control: HTMLElement, hint = ''): HTMLDivEl
   const body =
     control instanceof HTMLInputElement && control.type === 'password'
       ? passwordControl(control, label)
-      : control;
+      : control instanceof HTMLTextAreaElement && control.dataset.secretMask === 'true'
+        ? maskedTextareaControl(control, label)
+        : control;
   const wrapper = el('div', caption, body);
   wrapper.className = 'field';
   if (hint) {
@@ -134,23 +163,23 @@ export function download(name: string, content: string, type: string): void {
   link.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+export type ProxyTab =
+  | 'Home'
+  | 'Routes'
+  | 'Secrets'
+  | 'Exchanges'
+  | 'Clients'
+  | 'Requests'
+  | 'Usage'
+  | 'Debug'
+  | 'Passkeys'
+  | 'Admin';
 export interface UIContext {
   run: (action: () => Promise<unknown>, source?: HTMLElement) => Promise<boolean>;
   refresh: (focusKey?: string, preserveView?: boolean) => Promise<ProxyState | undefined>;
   announce: (message: string) => void;
   toast: (message: string, kind: 'success' | 'error') => void;
-  navigate: (
-    tab:
-      | 'Home'
-      | 'Routes'
-      | 'Secrets'
-      | 'Clients'
-      | 'Requests'
-      | 'Usage'
-      | 'Debug'
-      | 'Passkeys'
-      | 'Admin',
-  ) => void;
+  navigate: (tab: ProxyTab, focusKey?: string) => void;
   protectToken: (shown: boolean, pending?: boolean) => void;
   /** A one-time client token is being issued or is still on screen. */
   hasProtectedToken?: () => boolean;

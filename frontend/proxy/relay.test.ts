@@ -12,9 +12,13 @@ import {
   ProxyClient,
   type ProxyAdminRoute,
   type ProxyCaller,
+  type ProxyExchange,
+  type ProxyPreset,
   type ProxyState,
 } from '../src/api/proxy-client';
 import type { UIContext } from './dom';
+import { providerForm } from './provider-form';
+import { routeForm } from './route-form';
 import { routesView } from './routes';
 import { callersView } from './security';
 
@@ -434,4 +438,323 @@ it('shows testing unavailable for a relay whose allow list permits no GET reques
   const testPanel = openTab(root, 'Test');
   expect(testPanel).toHaveTextContent('does not allow GET requests');
   expect(queryByRole(testPanel, 'button', { name: 'Send GET' })).toBeNull();
+});
+
+const bqExchange: ProxyExchange = {
+  type: 'oauth2_jwt_bearer',
+  secret: 'analytics-sa',
+  token_url: 'https://oauth2.googleapis.com/token',
+  allowed_origin: 'https://bigquery.googleapis.com',
+  signing: { algorithm: 'RS256', key_field: 'private_key', kid: { field: 'private_key_id' } },
+  assertion_lifetime_seconds: 300,
+  claims: {
+    iss_field: 'client_email',
+    aud: 'https://oauth2.googleapis.com/token',
+    scope: 'https://www.googleapis.com/auth/bigquery.readonly',
+  },
+};
+
+const crmExchange: ProxyExchange = {
+  type: 'oauth2_jwt_bearer',
+  secret: 'salesforce-pem',
+  token_url: 'https://login.salesforce.com/services/oauth2/token',
+  allowed_origin: 'https://acme.my.salesforce.com',
+  signing: { algorithm: 'RS256' },
+  assertion_lifetime_seconds: 180,
+  claims: {
+    iss: 'crm-client',
+    aud: 'https://login.salesforce.com',
+    sub: 'integration@example.com',
+  },
+};
+
+it('creates a relay backed by a matching credential exchange with fixed Authorization Bearer and rejects origin mismatch', async () => {
+  const { root, api, context } = setup({
+    ...state,
+    secrets: [
+      { name: 'plain-key', source: 'stored', routes: null, format: 'text' },
+      { name: 'analytics-sa', source: 'stored', routes: null, format: 'json' },
+      { name: 'salesforce-pem', source: 'stored', routes: null, format: 'pem' },
+    ],
+    exchanges: { 'analytics-reader': bqExchange, 'crm-sync': crmExchange },
+    exchange_status: {
+      'analytics-reader': {
+        issuer: 'reader@project.iam.gserviceaccount.com',
+        cached: true,
+      },
+    },
+  });
+  const create = vi.spyOn(api, 'createProvider').mockResolvedValue({ revision: 5 });
+
+  click(root, 'Add provider');
+  click(getByRole(root, 'region', { name: 'Relay' }), 'Relay to an HTTPS API');
+
+  fill(root, 'Relay name', 'bigquery');
+  fill(root, 'Upstream base URL', 'https://bigquery.googleapis.com:443/bigquery/v2');
+  fill(root, 'Allow entries', 'POST =/queries');
+
+  // Structured JSON/PEM secrets must be excluded from static Stored secret selector.
+  fireEvent.change(getByLabelText(root, 'Upstream key source'), { target: { value: 'existing' } });
+  const secretSelect = getByLabelText(root, 'Stored secret') as HTMLSelectElement;
+  expect([...secretSelect.options].map((o) => o.value)).toEqual(['', 'plain-key']);
+
+  // Switching to credential exchange fixes Authorization: Bearer and filters by matching origin.
+  fireEvent.change(getByLabelText(root, 'Upstream key source'), { target: { value: 'exchange' } });
+  const headerInput = getByLabelText(root, 'Upstream key header') as HTMLInputElement;
+  const prefixInput = getByLabelText(root, 'Upstream key prefix') as HTMLInputElement;
+  expect(headerInput).toHaveValue('Authorization');
+  expect(prefixInput).toHaveValue('Bearer ');
+  expect(headerInput).toHaveAttribute('readonly');
+  expect(prefixInput).toHaveAttribute('readonly');
+
+  const exchangeSelect = getByLabelText(root, 'Credential exchange') as HTMLSelectElement;
+  expect([...exchangeSelect.options].map((o) => o.value)).toEqual(['', 'analytics-reader']);
+
+  fireEvent.change(exchangeSelect, { target: { value: 'analytics-reader' } });
+  expect(root.textContent).toContain('Authorization: Bearer <exchange: analytics-reader>');
+  expect(root.textContent).toContain('reader@project.iam.gserviceaccount.com');
+
+  // Changing upstream URL to a mismatched origin displays an inline error and blocks submit.
+  fill(root, 'Upstream base URL', 'https://other.example.test/api');
+  expect(root.textContent).toContain('Origin mismatch: exchange analytics-reader allows');
+  submit(root, 'Create relay');
+  await waitFor(() =>
+    expect(getByRole(root, 'alert')).toHaveTextContent(
+      'Origin mismatch: exchange analytics-reader',
+    ),
+  );
+  expect(create).not.toHaveBeenCalled();
+
+  // Restoring matching origin succeeds and writes Authorization: { exchange, prefix: 'Bearer ' }.
+  fill(root, 'Upstream base URL', 'https://bigquery.googleapis.com/bigquery/v2');
+  submit(root, 'Create relay');
+  await waitFor(() =>
+    expect(create).toHaveBeenCalledWith(4, {
+      family: 'relay',
+      name: 'bigquery',
+      label: 'bigquery',
+      route: {
+        local_prefix: '/bigquery/',
+        upstream: 'https://bigquery.googleapis.com/bigquery/v2',
+        enabled: true,
+        caller_auth: { header: 'Authorization', prefix: 'Bearer ' },
+        set_headers: {
+          Authorization: { exchange: 'analytics-reader', prefix: 'Bearer ' },
+        },
+        allow: ['POST =/queries'],
+        client_values: undefined,
+        rate_limit_per_minute: undefined,
+      },
+    }),
+  );
+  await waitFor(() => expect(context.refresh).toHaveBeenCalledWith('route:bigquery'));
+});
+
+it('displays and preserves exchange references on relay detail and edit', async () => {
+  const exchangeRoute: ProxyAdminRoute = {
+    ...route,
+    name: 'bigquery',
+    provider: 'bigquery',
+    upstream: 'https://bigquery.googleapis.com/bigquery/v2',
+    local_prefix: '/bigquery/',
+    caller_auth: { header: 'Authorization', prefix: 'Bearer ' },
+    set_headers: {
+      Authorization: { exchange: 'analytics-reader', prefix: 'Bearer ' },
+      'X-Tenant': { value: 'ops' },
+    },
+    client_values: undefined,
+  };
+  const snapshot: ProxyState = {
+    ...state,
+    routes: [exchangeRoute],
+    providers: [
+      {
+        id: 'bigquery',
+        label: 'BigQuery',
+        family: 'relay',
+        routes: ['bigquery'],
+        status: 'green',
+        reason: '',
+        testable: false,
+      },
+    ],
+    exchanges: { 'analytics-reader': bqExchange },
+    exchange_status: {
+      'analytics-reader': {
+        issuer: 'reader@project.iam.gserviceaccount.com',
+        cached: false,
+        last_error: 'token endpoint returned HTTP 400',
+      },
+    },
+  };
+  const { root, api, context } = setup(snapshot);
+  const config = vi.spyOn(api, 'config').mockResolvedValue();
+
+  // Header credentialSummary reflects the exchange rather than "No upstream credential".
+  expect(root.querySelector('.provider-detail-meta')).toHaveTextContent(
+    'Exchange analytics-reader',
+  );
+
+  // Delete confirmation explains exchanges stay until removed separately.
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  const settings = openTab(root, 'Settings');
+  click(settings, 'Delete provider bigquery');
+  expect(confirm.mock.calls[0]?.[0]).toContain(
+    'Credential exchanges stay until removed separately.',
+  );
+
+  // Connection tab shows exchange details and navigates to Exchanges.
+  const connection = openTab(root, 'Connection');
+  expect(connection).toHaveTextContent(
+    'Upstream credential exchange: analytics-reader (Authorization: Bearer <token>)',
+  );
+  expect(connection).toHaveTextContent('reader@project.iam.gserviceaccount.com');
+  expect(connection).toHaveTextContent('token endpoint returned HTTP 400');
+  expect(connection).toHaveTextContent('Fixed or key-backed headers: X-Tenant');
+
+  click(connection, 'View exchanges');
+  expect(context.navigate).toHaveBeenCalledWith('Exchanges', 'exchange:analytics-reader');
+
+  // Editing preserves exchange reference and keeps Authorization: Bearer fixed.
+  click(connection, 'Edit bigquery');
+  expect(getByLabelText(connection, 'Upstream key source')).toHaveValue('exchange');
+  expect(getByLabelText(connection, 'Credential exchange')).toHaveValue('analytics-reader');
+  expect(getByLabelText(connection, 'Upstream key header')).toHaveValue('Authorization');
+  expect(getByLabelText(connection, 'Upstream key prefix')).toHaveValue('Bearer ');
+
+  fill(connection, 'Rate limit per client per minute', '60');
+  submit(connection, 'Save relay');
+  await waitFor(() =>
+    expect(config).toHaveBeenCalledWith(snapshot, [
+      {
+        ...exchangeRoute,
+        rate_limit_per_minute: 60,
+        set_headers: {
+          Authorization: { exchange: 'analytics-reader', prefix: 'Bearer ' },
+          'X-Tenant': { value: 'ops' },
+        },
+      },
+    ]),
+  );
+});
+
+it('excludes structured JSON and PEM secrets from static header selectors in providerForm and routeForm', () => {
+  const api = new ProxyClient(vi.fn());
+  const context: UIContext = {
+    run: async (action) => {
+      await action();
+      return true;
+    },
+    refresh: vi.fn().mockResolvedValue(undefined),
+    announce: vi.fn(),
+    toast: vi.fn(),
+    navigate: vi.fn(),
+    protectToken: vi.fn(),
+  };
+  const mixedState: ProxyState = {
+    ...state,
+    secrets: [
+      { name: 'openai', source: 'stored', routes: null, format: 'json' },
+      { name: 'pem-key', source: 'stored', routes: null, format: 'pem' },
+      { name: 'plain-api-key', source: 'stored', routes: null, format: 'text' },
+      { name: 'legacy-key', source: 'stored', routes: null },
+    ],
+  };
+  const preset: ProxyPreset = {
+    id: 'openai',
+    label: 'OpenAI',
+    upstream: 'https://api.openai.com/v1',
+    auth: { header: 'Authorization', prefix: 'Bearer ' },
+    family: 'inference',
+  };
+
+  // providerForm must NOT auto-select structured secret matching preset.id and must omit json/pem.
+  const pf = providerForm(preset, mixedState, api, context, vi.fn());
+  document.body.append(pf);
+  expect(getByLabelText(pf, 'Credential source')).toHaveValue('new');
+  fireEvent.change(getByLabelText(pf, 'Credential source'), { target: { value: 'existing' } });
+  const providerSecret = getByLabelText(pf, 'Secret name') as HTMLSelectElement;
+  expect([...providerSecret.options].map((o) => o.value)).toEqual([
+    '',
+    'plain-api-key',
+    'legacy-key',
+  ]);
+  pf.remove();
+
+  // routeForm single substitution must omit json/pem secrets.
+  const rf = routeForm(mixedState, api, context, vi.fn(), undefined, preset);
+  document.body.append(rf);
+  const routeSecret = getByLabelText(rf, 'Secret name') as HTMLSelectElement;
+  expect([...routeSecret.options].map((o) => o.value)).toEqual(['', 'plain-api-key', 'legacy-key']);
+  rf.remove();
+
+  // routeForm shared subpath rule selector must omit json/pem secrets.
+  const unifiedPreset: ProxyPreset = {
+    ...preset,
+    id: 'exa',
+    label: 'Exa',
+    rules: [
+      {
+        path_prefix: '/search/',
+        upstream: 'https://api.exa.ai/',
+        auth: { header: 'x-api-key', prefix: '' },
+      },
+    ],
+  };
+  const urf = routeForm(mixedState, api, context, vi.fn(), undefined, unifiedPreset);
+  document.body.append(urf);
+  const sharedSecret = getByLabelText(urf, 'Secret name') as HTMLSelectElement;
+  expect([...sharedSecret.options].map((o) => o.value)).toEqual([
+    '',
+    'plain-api-key',
+    'legacy-key',
+  ]);
+  urf.remove();
+});
+
+it('creates an exchange inline without losing the relay draft or submitting a stale revision', async () => {
+  const initial: ProxyState = {
+    ...state,
+    secrets: [
+      {
+        name: 'analytics-sa',
+        source: 'stored',
+        routes: [],
+        format: 'json',
+        key_fields: ['private_key'],
+        public_fields: ['client_email', 'private_key_id'],
+      },
+    ],
+  };
+  const { root, api, context } = setup(initial);
+  const save = vi.spyOn(api, 'saveExchange').mockResolvedValue(undefined);
+  const create = vi.spyOn(api, 'createProvider').mockResolvedValue({ revision: 6 });
+  vi.mocked(context.refresh).mockResolvedValueOnce({
+    ...initial,
+    revision: 5,
+    exchanges: { reader: bqExchange },
+  });
+  click(root, 'Add provider');
+  click(getByRole(root, 'region', { name: 'Relay' }), 'Relay to an HTTPS API');
+  fill(root, 'Relay name', 'bigquery');
+  fill(root, 'Upstream base URL', 'https://bigquery.googleapis.com/bigquery/v2');
+  fill(root, 'Allow entries', 'POST =/queries');
+  fireEvent.change(getByLabelText(root, 'Upstream key source'), { target: { value: 'exchange' } });
+  click(root, 'New exchange');
+  const dialog = getByRole(root, 'dialog');
+  fireEvent.click(getByRole(dialog, 'button', { name: /Google service account/ }));
+  fill(dialog, 'Exchange name', 'reader');
+  expect(getByLabelText(dialog, 'Allowed upstream origin')).toHaveValue(bqExchange.allowed_origin);
+  submit(dialog, 'Create exchange');
+  await waitFor(() => expect(getByLabelText(root, 'Credential exchange')).toHaveValue('reader'));
+  expect(save).toHaveBeenCalledWith(
+    4,
+    'reader',
+    expect.objectContaining({ allowed_origin: bqExchange.allowed_origin }),
+  );
+  expect(create).not.toHaveBeenCalled();
+  submit(root, 'Create relay');
+  await waitFor(() =>
+    expect(create).toHaveBeenCalledWith(5, expect.objectContaining({ name: 'bigquery' })),
+  );
 });

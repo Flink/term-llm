@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/term-llm/term-llm/internal/app/proxy/providerplan"
+	"github.com/term-llm/term-llm/internal/app/proxy/secretbox"
 )
 
 type providerCreateInput = providerplan.Create
@@ -189,10 +190,11 @@ func (s *store) saveProviderEdit(ctx context.Context, next *snapshot, add string
 	}
 	defer tx.Rollback()
 	if add != "" {
-		if _, err = tx.ExecContext(ctx, "INSERT INTO secrets (name,value) VALUES (?,?)", add, next.secrets[add].Value); err != nil {
+		if err = secretbox.WriteTextTx(tx, add, next.secrets[add].Value, false); err != nil {
 			return err
 		}
 	}
+	// Provider removal owns only plain text keys, never signing secrets.
 	for _, name := range remove {
 		if _, err = tx.ExecContext(ctx, "DELETE FROM secrets WHERE name=?", name); err != nil {
 			return err

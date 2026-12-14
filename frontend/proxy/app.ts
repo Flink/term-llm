@@ -15,11 +15,13 @@ import {
   field,
   input,
   submit,
+  type ProxyTab,
   type UIContext,
 } from './dom';
 import { routesView } from './routes';
 import { adminView } from './admin';
-import { callersView, secretsView } from './security';
+import { credentialsView } from './credentials';
+import { callersView } from './security';
 import { requestsView } from './requests';
 import { homeView } from './home';
 import { invalidateCalendarSpend } from './timeline-calendar-data';
@@ -29,12 +31,12 @@ import { usageView } from './usage';
 import { toastRegion } from './toast';
 import { signInShell } from './signin';
 
-type Tab =
-  'Home' | 'Routes' | 'Secrets' | 'Clients' | 'Requests' | 'Usage' | 'Debug' | 'Passkeys' | 'Admin';
+type Tab = ProxyTab;
 const tabs: Tab[] = [
   'Home',
   'Routes',
   'Secrets',
+  'Exchanges',
   'Clients',
   'Requests',
   'Usage',
@@ -44,8 +46,9 @@ const tabs: Tab[] = [
 ];
 function tabFromURL(): Tab {
   const value = new URL(window.location.href).searchParams.get('tab');
-  // Preserve bookmarks from before the user-facing Clients rename.
+  // Preserve bookmarks from before the user-facing Clients and Credentials renames.
   if (value === 'callers') return 'Clients';
+  if (value === 'credentials') return 'Secrets';
   return tabs.find((name) => name.toLowerCase() === value) ?? 'Home';
 }
 export function mountProxy(
@@ -171,14 +174,14 @@ export function mountProxy(
       tokenProtected = shown;
       tokenPending = pending;
     },
-    navigate(next) {
+    navigate(next, focusKey) {
       if (next === tab || !confirmLeave()) return;
       tokenProtected = false;
       tab = next;
       writeTab(true);
       showStatus();
-      render();
-      focus();
+      render(focusKey);
+      focus(focusKey);
     },
     async refresh(key, preserveView = false) {
       const current = ++epoch;
@@ -369,17 +372,21 @@ export function mountProxy(
     const snapshot = state;
     const nav = el('nav');
     nav.setAttribute('aria-label', 'Proxy administration');
-    const tabs: Tab[] = ['Home', 'Routes', 'Secrets', 'Clients', 'Requests'];
-    if (snapshot.has_native_usage) tabs.push('Usage');
-    tabs.push('Debug');
+    const navTabs: Tab[] = ['Home', 'Routes', 'Secrets', 'Clients', 'Requests'];
+    if (snapshot.has_native_usage) navTabs.push('Usage');
+    navTabs.push('Debug');
     // The operator header cannot manage passkeys or end a gateway's sign-in.
-    if (snapshot.auth === 'passkey' && !snapshot.bearer) tabs.push('Passkeys');
-    tabs.push('Admin');
-    if (!tabs.includes(tab)) tab = 'Home';
+    if (snapshot.auth === 'passkey' && !snapshot.bearer) navTabs.push('Passkeys');
+    navTabs.push('Admin');
+    if (tab !== 'Exchanges' && !navTabs.includes(tab)) tab = 'Home';
     writeTab();
-    for (const name of tabs) {
-      const item = button(name === 'Routes' ? 'Providers' : name, () => context.navigate(name));
-      if (name === tab) item.setAttribute('aria-current', 'page');
+    for (const name of navTabs) {
+      const label = name === 'Routes' ? 'Providers' : name === 'Secrets' ? 'Credentials' : name;
+      const current = name === tab || (name === 'Secrets' && tab === 'Exchanges');
+      const item = button(label, () => {
+        if (!current) context.navigate(name);
+      });
+      if (current) item.setAttribute('aria-current', 'page');
       nav.append(item);
     }
     const refresh = button('Refresh', () => {
@@ -436,7 +443,8 @@ export function mountProxy(
           currentURL = window.location.href;
         }),
       Routes: () => routesView(snapshot, api, context, focusKey),
-      Secrets: () => secretsView(snapshot, api, context),
+      Secrets: () => credentialsView('secrets', snapshot, api, context, focusKey),
+      Exchanges: () => credentialsView('exchanges', snapshot, api, context, focusKey),
       Clients: () => callersView(snapshot, api, context),
       Requests: () => {
         requests = requestsView(snapshot, api, context);

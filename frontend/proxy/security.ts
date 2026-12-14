@@ -11,7 +11,13 @@ import {
   sortCallers,
   type ProviderApprovalState,
 } from './client-list';
-import type { ProxyCaller, ProxyClient, ProxyRoute, ProxyState } from '../src/api/proxy-client';
+import type {
+  ProxyCaller,
+  ProxyClient,
+  ProxyRoute,
+  ProxySecret,
+  ProxyState,
+} from '../src/api/proxy-client';
 import { selectCopyField } from './clipboard';
 import { providerApproval, providerGroups, providerName } from './provider-groups';
 import { slugPattern } from './provider-name';
@@ -20,6 +26,7 @@ import { relaySubmit } from './relay-fields';
 import { authLabel, joinLocalPrefix, routeRules } from './route-rules';
 import {
   actions,
+  badge,
   button,
   card,
   clearPassword,
@@ -30,59 +37,320 @@ import {
   field,
   input,
   keyedCard,
+  maskedTextarea,
+  select,
   shellQuote,
   submit,
   type UIContext,
 } from './dom';
 
+export type SecretFormat = NonNullable<ProxySecret['format']>;
+
+const MAX_STRUCTURED_SECRET_BYTES = 16 * 1024;
+const secretFormatLabels: Record<SecretFormat, string> = {
+  text: 'Plain text (API key / token)',
+  json: 'JSON signing key (service account)',
+  pem: 'PEM signing key (RSA private key)',
+};
+const secretFormatBadges: Record<SecretFormat, string> = {
+  text: 'Plain text',
+  json: 'JSON signing key',
+  pem: 'PEM signing key',
+};
+
+export function secretFormat(secret: Pick<ProxySecret, 'format'>): SecretFormat {
+  return secret.format === 'json' || secret.format === 'pem' ? secret.format : 'text';
+}
+
+export { isStructuredSecret } from './exchange-model';
+
+export interface SecretFormOptions {
+  existing?: Pick<ProxySecret, 'name' | 'format' | 'routes' | 'exchanges'>;
+  name?: string;
+  /** Formats allowed for a new secret. Defaults to ['text'] for legacy callers. */
+  formats?: readonly SecretFormat[];
+  /** Initial format when creating a new secret. */
+  defaultFormat?: SecretFormat;
+  stored?: (name: string, format: SecretFormat) => Promise<void>;
+  cancel: () => void;
+}
+
+function formatFileBytes(bytes: number): string {
+  return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KiB`;
+}
+
+// Errors deliberately omit pasted/file content and JSON parser exception messages.
+function validateStructuredCredential(format: 'json' | 'pem', raw: string): void {
+  if (!raw.trim()) throw new Error('Provide a signing key before storing.');
+  if (raw.includes('\0') || new TextEncoder().encode(raw).length > MAX_STRUCTURED_SECRET_BYTES) {
+    throw new Error('Signing secrets must be 16 KiB or smaller and cannot contain NUL bytes.');
+  }
+  if (format === 'json') {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new Error('Expected a valid JSON object containing an RSA signing key.');
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Expected a valid JSON object containing an RSA signing key.');
+    }
+    const hasKey = Object.values(parsed as Record<string, unknown>).some(
+      (entry) => typeof entry === 'string' && entry.includes('-----BEGIN'),
+    );
+    if (!hasKey) {
+      throw new Error('Expected a JSON object containing an unencrypted RSA private key field.');
+    }
+    return;
+  }
+  const trimmed = raw.trim();
+  if (trimmed.includes('ENCRYPTED') || trimmed.includes('Proc-Type:')) {
+    throw new Error(
+      'Passphrase-encrypted PEM keys are not supported. Provide an unencrypted RSA private key.',
+    );
+  }
+  if (
+    !trimmed.startsWith('-----BEGIN ') ||
+    !trimmed.includes('-----END ') ||
+    !trimmed.includes('PRIVATE KEY-----')
+  ) {
+    throw new Error('Expected an unencrypted RSA private key in PEM format.');
+  }
+}
+
+function rotationWarningText(
+  existing: Pick<ProxySecret, 'name' | 'format' | 'routes' | 'exchanges'>,
+  format: SecretFormat,
+): string {
+  const exchanges = existing.exchanges ?? [];
+  if (exchanges.length) {
+    const noun = exchanges.length === 1 ? 'exchange' : 'exchanges';
+    const jsonNote =
+      format === 'json'
+        ? ' Changing public identity fields requires fresh client approval on linked relays, and removing referenced fields will be rejected.'
+        : '';
+    return `Used by ${noun} ${exchanges.join(', ')}. Replacing this signing secret invalidates cached access tokens immediately; dispatched requests may continue using previous tokens.${jsonNote}`;
+  }
+  const routes = existing.routes ?? [];
+  if (routes.length) {
+    return `Used by ${routes.join(', ')}. Same-name rotation keeps client grants; dispatched requests may still use the old value.`;
+  }
+  return '';
+}
+
+function rotationConfirmMessage(
+  existing: Pick<ProxySecret, 'name' | 'format' | 'routes' | 'exchanges'>,
+  format: SecretFormat,
+): string {
+  const exchanges = existing.exchanges ?? [];
+  if (exchanges.length) {
+    const jsonNote = format === 'json' ? '; identity field changes require client re-approval' : '';
+    return `Replace signing secret ${existing.name}? Its old value cannot be recovered. Cached tokens for ${exchanges.join(', ')} will be invalidated${jsonNote}. Dispatched requests may still use previously issued tokens.`;
+  }
+  return `Replace secret ${existing.name}? Its old value cannot be recovered. Same-name rotation keeps client grants. Dispatched requests may still use the old value.`;
+}
+
 export function secretForm(
   state: ProxyState,
   api: ProxyClient,
   context: UIContext,
-  options: {
-    existing?: { name: string };
-    name?: string;
-    stored?: (name: string) => Promise<void>;
-    cancel: () => void;
-  },
+  options: SecretFormOptions,
 ): HTMLFormElement {
   const existing = options.existing;
+  const existingFormat: SecretFormat | undefined = existing ? secretFormat(existing) : undefined;
+  const allowedFormats: readonly SecretFormat[] = existing
+    ? [existingFormat!]
+    : options.formats?.length
+      ? options.formats
+      : ['text'];
+  const initialFormat: SecretFormat =
+    existingFormat ??
+    (options.defaultFormat && allowedFormats.includes(options.defaultFormat)
+      ? options.defaultFormat
+      : allowedFormats[0]);
+
   const name = input(existing?.name ?? options.name);
   name.required = true;
   name.readOnly = !!existing;
   name.pattern = slugPattern;
   name.maxLength = 64;
-  const value = input('', 'password');
-  value.required = true;
-  value.autofocus = !!options.name;
-  const form = el(
-    'form',
-    field('Secret name', name),
-    field('New secret value', value, 'Write-only: the stored value cannot be viewed.'),
+
+  const formatSelect = select(
+    allowedFormats.map((fmt) => [fmt, secretFormatLabels[fmt]]),
+    initialFormat,
   );
+  formatSelect.disabled = !!existing;
+  const showFormatPicker = allowedFormats.length > 1 || (!!existing && existingFormat !== 'text');
+
+  const inputMethod = select(
+    [
+      ['file', 'Private file'],
+      ['paste', 'Paste secret'],
+    ],
+    'file',
+  );
+  const methodField = field('Input method', inputMethod);
+
+  const textValue = input('', 'password');
+  textValue.autofocus = !!options.name && initialFormat === 'text';
+  const textField = field(
+    'New secret value',
+    textValue,
+    'Write-only: the stored value cannot be viewed.',
+  );
+
+  const fileInput = input('', 'file');
+  const fileStatus = el('div');
+  fileStatus.className = 'secret-file-status';
+  const fileField = field(
+    'Key file',
+    fileInput,
+    'Read locally in your browser up to 16 KiB and sent write-only. Never saved in browser storage.',
+  );
+  fileField.classList.add('secret-file-picker');
+  fileField.append(fileStatus);
+
+  const pasteValue = maskedTextarea(6);
+  pasteValue.maxLength = MAX_STRUCTURED_SECRET_BYTES;
+  const pasteField = field(
+    'Pasted secret',
+    pasteValue,
+    'Masked by default and write-only. Never saved in browser storage.',
+  );
+
+  const formatNote = el('p');
+  formatNote.className = 'secret-format-note';
+
+  function currentFormat(): SecretFormat {
+    return (formatSelect.value as SecretFormat) || initialFormat;
+  }
+
+  function clearFile() {
+    fileInput.value = '';
+    fileStatus.replaceChildren();
+  }
+
+  function clearAllCredentials() {
+    clearPassword(textValue);
+    clearPassword(pasteValue);
+    clearFile();
+  }
+
+  fileInput.addEventListener('change', () => {
+    const selected = fileInput.files?.[0];
+    if (!selected) {
+      fileStatus.replaceChildren();
+      return;
+    }
+    const sizeText = formatFileBytes(selected.size);
+    const overLimit = selected.size > MAX_STRUCTURED_SECRET_BYTES;
+    const summary = el(
+      'span',
+      overLimit
+        ? `${selected.name} · ${sizeText} — exceeds 16 KiB limit`
+        : `${selected.name} · ${sizeText} — ready to store write-only`,
+    );
+    fileStatus.replaceChildren(summary, button('Clear file', clearFile));
+  });
+
+  function syncInputs() {
+    const format = currentFormat();
+    const structured = format !== 'text';
+    const useFile = structured && inputMethod.value === 'file';
+    const usePaste = structured && inputMethod.value === 'paste';
+    methodField.hidden = !structured;
+    textField.hidden = structured;
+    textValue.required = !structured;
+    fileField.hidden = !useFile;
+    pasteField.hidden = !usePaste;
+    pasteValue.required = usePaste;
+    fileInput.accept =
+      format === 'json' ? '.json,application/json' : '.pem,.key,application/x-pem-file,text/plain';
+    pasteValue.placeholder =
+      format === 'json'
+        ? '{"type":"service_account","client_email":"...","private_key":"-----BEGIN PRIVATE KEY-----..."}'
+        : '-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----';
+    formatNote.hidden = !structured;
+    formatNote.textContent =
+      format === 'json'
+        ? 'JSON signing keys are for credential exchanges only and cannot be used directly in route headers. Only safe public fields (client_email, client_id, issuer, project_id, private_key_id, kid) can be referenced in claims.'
+        : format === 'pem'
+          ? 'PEM signing keys are for credential exchanges only and cannot be used directly in route headers. Supply an unencrypted RSA private key (2048–8192 bits).'
+          : '';
+  }
+
+  formatSelect.addEventListener('change', () => {
+    clearAllCredentials();
+    syncInputs();
+  });
+  inputMethod.addEventListener('change', () => {
+    clearPassword(pasteValue);
+    clearFile();
+    syncInputs();
+  });
+  syncInputs();
+
+  const form = el('form');
+  if (showFormatPicker) {
+    const row = el('div', field('Secret name', name), field('Secret format', formatSelect));
+    row.className = 'secret-form-grid';
+    form.append(row);
+  } else {
+    form.append(field('Secret name', name));
+  }
+  if (existing) {
+    const warning = rotationWarningText(existing, initialFormat);
+    if (warning) {
+      const note = el('p', warning);
+      note.className = existing.exchanges?.length ? 'warning' : 'secret-format-note';
+      form.append(note);
+    }
+  }
+  form.append(formatNote, methodField, textField, fileField, pasteField);
+
   submit(
     form,
     context,
     async () => {
-      if (!existing && state.secrets.some((s) => s.name === name.value.trim()))
+      const trimmedName = name.value.trim();
+      const format = currentFormat();
+      if (!existing && state.secrets.some((s) => s.name === trimmedName))
         throw new Error(
           'A secret with this name already exists. Use its Replace action to rotate it explicitly.',
         );
-      if (
-        existing &&
-        !window.confirm(
-          `Replace secret ${existing.name}? Its old value cannot be recovered. Same-name rotation keeps client grants. Dispatched requests may still use the old value.`,
-        )
-      )
-        return;
-      const credential = value.value;
-      clearPassword(value);
-      await api.secret(name.value.trim(), credential, !!existing);
-      if (options.stored) await options.stored(name.value.trim());
+      let credential: string;
+      if (format === 'text') {
+        credential = textValue.value;
+      } else if (inputMethod.value === 'file') {
+        const selected = fileInput.files?.[0];
+        if (!selected) throw new Error('Choose a key file, or switch to Paste secret.');
+        if (selected.size > MAX_STRUCTURED_SECRET_BYTES) {
+          throw new Error('Signing secrets must be 16 KiB or smaller.');
+        }
+        try {
+          credential = await selected.text();
+        } catch {
+          throw new Error(
+            'Could not read the selected file. Choose it again or paste the secret instead.',
+          );
+        }
+        validateStructuredCredential(format, credential);
+      } else {
+        credential = pasteValue.value;
+        validateStructuredCredential(format, credential);
+      }
+      if (existing && !window.confirm(rotationConfirmMessage(existing, format))) return;
+      clearAllCredentials();
+      if (format === 'text' && (!existing || existingFormat === 'text')) {
+        await api.secret(trimmedName, credential, !!existing);
+      } else {
+        await api.secret(trimmedName, credential, !!existing, format);
+      }
+      if (options.stored) await options.stored(trimmedName, format);
       else {
-        await context.refresh(`secret:${name.value.trim()}`);
+        await context.refresh(`secret:${trimmedName}`);
         context.announce(
-          `${existing ? 'Replaced' : 'Stored'} secret ${name.value.trim()}. The value cannot be read back.`,
+          `${existing ? 'Replaced' : 'Stored'} secret ${trimmedName}. The value cannot be read back.`,
         );
       }
     },
@@ -90,78 +358,167 @@ export function secretForm(
   );
   form.append(
     button('Cancel', () => {
-      clearPassword(value);
+      clearAllCredentials();
       options.cancel();
     }),
   );
   return form;
 }
 
-export function secretsView(state: ProxyState, api: ProxyClient, context: UIContext): HTMLElement {
-  const view = el(
-    'div',
-    card(
-      'Secrets',
-      el(
-        'p',
-        'Write-only credentials referenced by name. Routes can share a secret. File-sourced secrets are read-only.',
+function fieldCodeList(names: string[], emptyText: string): HTMLElement | string {
+  if (!names.length) return emptyText;
+  const list = el('div', ...names.map((item) => el('code', item)));
+  list.className = 'secret-field-list';
+  return list;
+}
+
+function secretCard(
+  secret: ProxySecret,
+  api: ProxyClient,
+  context: UIContext,
+  onReplace: (row: HTMLElement) => void,
+): HTMLElement {
+  const format = secretFormat(secret);
+  const routes = secret.routes ?? [];
+  const exchanges = secret.exchanges ?? [];
+  const usedByRoutes = routes.length > 0;
+  const usedByExchanges = exchanges.length > 0;
+  const used = usedByRoutes || usedByExchanges;
+
+  const heading = el('h2', secret.name);
+  heading.tabIndex = -1;
+  const title = el('div', heading, badge(secretFormatBadges[format]));
+  title.className = 'secret-card-title';
+  if (secret.source === 'file') title.append(badge('Read-only'));
+
+  const usageParts: string[] = [];
+  if (usedByRoutes) usageParts.push(`used by ${routes.join(', ')}`);
+  if (usedByExchanges) {
+    usageParts.push(
+      `used by ${exchanges.length === 1 ? 'exchange' : 'exchanges'} ${exchanges.join(', ')}`,
+    );
+  }
+  if (!usageParts.length) {
+    usageParts.push(format === 'text' ? 'not used by any route' : 'not used by any exchange');
+  }
+  const meta = el('p', `${secret.source} · ${usageParts.join(' · ')}`);
+  meta.className = 'secret-meta';
+
+  const row = el('section');
+  row.className = 'secret-card';
+  row.dataset.focus = `secret:${secret.name}`;
+  const header = el('div', title);
+  header.className = 'secret-card-header';
+  row.append(header, meta);
+
+  if (format === 'json' || format === 'pem') {
+    const facts = el('dl');
+    facts.className = 'route-facts secret-facts';
+    if (format === 'json') {
+      facts.append(
+        el('dt', 'Signing key fields'),
+        el('dd', fieldCodeList(secret.key_fields ?? [], 'None detected')),
+        el('dt', 'Claimable public fields'),
+        el('dd', fieldCodeList(secret.public_fields ?? [], 'None detected')),
+      );
+    } else {
+      facts.append(el('dt', 'Signing key'), el('dd', 'Unencrypted RSA private key (write-only)'));
+    }
+    if (usedByExchanges) {
+      facts.append(el('dt', 'Used by exchanges'), el('dd', fieldCodeList(exchanges, 'None')));
+    }
+    row.append(facts);
+  }
+
+  const rowActions = actions();
+  if (usedByExchanges || format !== 'text') {
+    rowActions.append(
+      button(usedByExchanges ? 'View exchanges' : 'Open exchanges', () =>
+        context.navigate('Exchanges'),
       ),
-    ),
+    );
+  }
+  if (secret.source === 'stored') {
+    const remove = confirmAction(
+      `Delete secret ${secret.name}`,
+      async () => {
+        await api.deleteSecret(secret.name);
+        await context.refresh();
+        context.announce(`Deleted secret ${secret.name}. Its value cannot be recovered.`);
+      },
+      context,
+      `Delete secret ${secret.name}? Its value cannot be recovered. Referenced secrets cannot be deleted.`,
+    );
+    remove.disabled = used;
+    if (used) {
+      remove.title =
+        usedByRoutes && usedByExchanges
+          ? 'Remove route and exchange references before deleting this secret.'
+          : usedByExchanges
+            ? 'Remove exchange references before deleting this secret.'
+            : 'Remove route references before deleting this secret.';
+    }
+    rowActions.append(
+      button(`Replace ${secret.name}`, () => onReplace(row)),
+      remove,
+    );
+  }
+  if (rowActions.childElementCount) row.append(rowActions);
+  return row;
+}
+
+export function secretsView(state: ProxyState, api: ProxyClient, context: UIContext): HTMLElement {
+  const heading = el('h2', 'Secrets');
+  heading.tabIndex = -1;
+  const introCopy = el(
+    'p',
+    'Write-only credentials referenced by name. Plain text keys work in routes and relays; JSON and PEM keys are for exchanges only. File-sourced secrets are read-only.',
   );
-  view.firstElementChild?.classList.add('page-intro');
   const editor = el('div');
-  function edit(existing?: { name: string }) {
+  function edit(existing?: ProxySecret) {
     const form = secretForm(state, api, context, {
       existing,
+      formats: existing ? undefined : ['text', 'json', 'pem'],
+      defaultFormat: 'text',
       cancel: () => {
         editor.replaceChildren();
         view.querySelector('h2')?.focus();
       },
     });
     editor.replaceChildren(card(existing ? 'Replace secret' : 'Store secret', form));
-    form.querySelector<HTMLInputElement>(existing ? 'input[type=password]' : 'input')?.focus();
+    const firstEditable = existing
+      ? secretFormat(existing) === 'text'
+        ? form.querySelector<HTMLElement>('input[type=password]')
+        : form.querySelector<HTMLElement>('input[type=file]')
+      : form.querySelector<HTMLElement>('input');
+    firstEditable?.focus();
   }
-  view.append(
-    button('Add secret', () => {
-      view.insertBefore(editor, view.children[2] ?? null);
-      edit();
-    }),
-    editor,
-  );
-  for (const secret of state.secrets) {
-    const used = !!secret.routes?.length;
-    const row = keyedCard(
-      `secret:${secret.name}`,
-      secret.name,
-      el(
-        'p',
-        `${secret.source} · ${used ? `used by ${secret.routes!.join(', ')}` : 'not used by any route'}`,
-      ),
+  const addButton = button('Add secret', () => {
+    view.insertBefore(editor, view.children[1] ?? null);
+    edit();
+  });
+  addButton.className = 'primary';
+  const introActions = el('div', addButton);
+  introActions.className = 'providers-intro-actions';
+  const intro = el('section', el('div', heading, introCopy), introActions);
+  intro.className = 'page-intro providers-intro';
+
+  const view = el('div', intro, editor);
+  if (!state.secrets.length) {
+    const empty = el(
+      'p',
+      'No secrets stored yet. Add a plain text API key for routes or a JSON/PEM signing key for credential exchanges.',
     );
-    if (secret.source === 'stored') {
-      const remove = confirmAction(
-        `Delete secret ${secret.name}`,
-        async () => {
-          await api.deleteSecret(secret.name);
-          await context.refresh();
-          context.announce(`Deleted secret ${secret.name}. Its value cannot be recovered.`);
-        },
-        context,
-        `Delete secret ${secret.name}? Its value cannot be recovered. Referenced secrets cannot be deleted.`,
-      );
-      remove.disabled = used;
-      if (used) remove.title = 'Remove route references before deleting this secret.';
-      row.append(
-        actions(
-          button(`Replace ${secret.name}`, () => {
-            row.append(editor);
-            edit(secret);
-          }),
-          remove,
-        ),
-      );
-    }
-    view.append(row);
+    empty.className = 'secret-empty';
+    view.append(empty);
+  }
+  for (const secret of state.secrets) {
+    view.append(
+      secretCard(secret, api, context, (row) => {
+        row.append(editor);
+        edit(secret);
+      }),
+    );
   }
   return view;
 }

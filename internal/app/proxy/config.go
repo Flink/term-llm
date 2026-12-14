@@ -10,9 +10,11 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/term-llm/term-llm/internal/app/proxy/exchange"
 	"github.com/term-llm/term-llm/internal/app/proxy/forwardhttp"
 	"github.com/term-llm/term-llm/internal/app/proxy/grantscope"
 	"github.com/term-llm/term-llm/internal/app/proxy/providerplan"
+	"github.com/term-llm/term-llm/internal/app/proxy/secretbox"
 	"github.com/term-llm/term-llm/internal/fileprivacy"
 	"gopkg.in/yaml.v3"
 )
@@ -26,21 +28,21 @@ type HeaderRule = providerplan.HeaderRule
 type RouteRule = providerplan.RouteRule
 type Route = providerplan.Route
 type Provider = providerplan.Provider
-type SecretRef struct {
-	File   string `json:"file,omitempty" yaml:"file,omitempty"`
-	Stored string `json:"stored,omitempty" yaml:"stored,omitempty"`
-}
+type SecretRef = secretbox.Ref
 type Config struct {
-	Accounts            map[string]AccountRef `json:"accounts,omitempty" yaml:"accounts,omitempty"`
-	Money               MoneySettings         `json:"money,omitempty" yaml:"money,omitempty"`
-	Routes              []Route               `json:"routes" yaml:"routes"`
-	Providers           map[string]Provider   `json:"providers" yaml:"providers"`
-	Defaults            map[string]string     `json:"defaults,omitempty" yaml:"defaults,omitempty"`
-	Secrets             map[string]SecretRef  `json:"secrets" yaml:"secrets,omitempty"`
-	StripRequestHeaders []string              `json:"strip_request_headers,omitzero" yaml:"strip_request_headers"`
+	Exchanges           map[string]exchange.Config `json:"exchanges,omitempty" yaml:"exchanges,omitempty"`
+	Accounts            map[string]AccountRef      `json:"accounts,omitempty" yaml:"accounts,omitempty"`
+	Money               MoneySettings              `json:"money,omitempty" yaml:"money,omitempty"`
+	Routes              []Route                    `json:"routes" yaml:"routes"`
+	Providers           map[string]Provider        `json:"providers" yaml:"providers"`
+	Defaults            map[string]string          `json:"defaults,omitempty" yaml:"defaults,omitempty"`
+	Secrets             map[string]SecretRef       `json:"secrets" yaml:"secrets,omitempty"`
+	StripRequestHeaders []string                   `json:"strip_request_headers,omitzero" yaml:"strip_request_headers"`
 }
-type material struct{ Value string }
+type material = secretbox.Entry
 type activeRoute struct {
+	exchange          *exchange.Source
+	exchangeHeader    string
 	healthFingerprint string
 	Route
 	target             *url.URL
@@ -53,6 +55,7 @@ type activeRoute struct {
 	credentialHeaders  []string
 }
 type snapshot struct {
+	exchanges           map[string]*exchange.Source
 	config              Config
 	revision            int64
 	routes              []activeRoute
@@ -148,50 +151,7 @@ func fileConfig(path string) (Config, error) {
 	return c, err
 }
 func resolveSecrets(c Config, stored map[string]material, adminFile string, fileMode bool, protected ...string) (map[string]material, error) {
-	out := make(map[string]material)
-	protected = append(protected, adminFile)
-	for name, ref := range c.Secrets {
-		if !slug.MatchString(name) {
-			return nil, fmt.Errorf("invalid secret name")
-		}
-		if (ref.File == "") == (ref.Stored == "") {
-			return nil, fmt.Errorf("secret %s needs exactly one source", name)
-		}
-		if ref.Stored != "" && ref.Stored != name {
-			return nil, fmt.Errorf("stored secret reference must match its declared name")
-		}
-		if ref.File != "" {
-			if !fileMode {
-				return nil, fmt.Errorf("file secret references are operator-only")
-			}
-			info, e := os.Stat(ref.File)
-			if e != nil || forbiddenSecretFile(ref.File, info, protected) {
-				return nil, fmt.Errorf("secret file unavailable or forbidden")
-			}
-			b, e := privateFile(ref.File, 16<<10)
-			if e != nil {
-				return nil, e
-			}
-			value := strings.TrimRight(string(b), "\r\n")
-			if value == "" {
-				return nil, fmt.Errorf("credential file must contain a nonempty secret")
-			}
-			out[name] = material{Value: value}
-		} else {
-			v, ok := stored[ref.Stored]
-			if !ok {
-				continue
-			}
-			out[name] = v
-		}
-	}
-	// UI-managed stored secrets are implicitly declared and never exported as values.
-	if !fileMode {
-		for name, v := range stored {
-			out[name] = v
-		}
-	}
-	return out, nil
+	return secretbox.Resolve(c.Secrets, stored, adminFile, fileMode, protected, slug.MatchString, privateFile, exchange.ValidateSecret)
 }
 func compile(c Config, revision int64, secrets map[string]material) (*snapshot, error) {
 	return compileWithDiscovery(c, revision, secrets, nil)
@@ -222,7 +182,11 @@ func compileWithDiscovery(c Config, revision int64, secrets map[string]material,
 	}
 	c.StripRequestHeaders = append([]string{}, c.StripRequestHeaders...)
 	discovery := upstreamDiscovery{previous: previous}
-	s := &snapshot{config: c, revision: revision, secrets: secrets, stripRequestHeaders: filter}
+	sources, err := compileExchanges(c, secrets)
+	if err != nil {
+		return nil, err
+	}
+	s := &snapshot{config: c, revision: revision, secrets: secrets, stripRequestHeaders: filter, exchanges: sources}
 	for i := range s.config.Routes {
 		r := &s.config.Routes[i]
 		if err := validatePrefix(*r, s.routes); err != nil {
@@ -231,6 +195,9 @@ func compileWithDiscovery(c Config, revision int64, secrets map[string]material,
 		r.Relay = c.Providers[r.Provider].Family == relayFamily
 		ar, err := compileRoute(r, secrets, &discovery)
 		if err != nil {
+			return nil, fmt.Errorf("route %s: %w", r.Name, err)
+		}
+		if err := bindExchange(&ar, s.exchanges); err != nil {
 			return nil, fmt.Errorf("route %s: %w", r.Name, err)
 		}
 		client := c.Providers[r.Provider].Client // static provider headers; route substitutions win
@@ -263,6 +230,14 @@ func validatePrefix(r Route, routes []activeRoute) error {
 }
 
 func compileHeaders(r Route, secrets map[string]material) (http.Header, error) {
+	for _, rule := range r.SetHeaders {
+		if rule.Exchange != "" && !r.Relay {
+			return nil, fmt.Errorf("credential exchanges require an HTTPS relay")
+		}
+		if m, ok := secrets[rule.Secret]; ok && m.Format != "" && m.Format != "text" {
+			return nil, fmt.Errorf("signing secrets cannot be sent as headers")
+		}
+	}
 	return forwardhttp.CompileHeaders(r.SetHeaders, r.Enabled, slug.MatchString, func(name string) (string, bool) {
 		m, ok := secrets[name]
 		return m.Value, ok

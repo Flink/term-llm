@@ -8,10 +8,11 @@ import (
 
 	"github.com/term-llm/term-llm/internal/app/proxy/legacyconfig"
 	"github.com/term-llm/term-llm/internal/app/proxy/moneytimeline"
+	"github.com/term-llm/term-llm/internal/app/proxy/secretbox"
 	"github.com/term-llm/term-llm/internal/sqliteutil"
 )
 
-const schemaVersion = 13
+const schemaVersion = 14
 
 // SQLite secondary indexes already carry the rowid (seq) as a tie-breaker.
 const requestFilterIndexesV10 = `
@@ -83,6 +84,7 @@ var migrations = []sqliteutil.Migration{{
 	{Version: 11, Description: "shorten built-in provider display labels", Up: migrateProviderLabelsV11},
 	{Version: 12, Description: "index timeline evidence in dirty UTC slots", Up: migrateMoneyRollupV12},
 	{Version: 13, Description: "store relay header values with their grants", Up: migrateRelayValuesV13},
+	{Version: 14, Description: "encrypted custody table for structured signing secrets", Up: migrateStructuredSecretsV14},
 }
 
 func migrateAdminKeys(tx sqliteutil.Executor) error {
@@ -340,5 +342,10 @@ func migrateRelayValuesV13(tx sqliteutil.Executor) error {
 		return err
 	}
 	_, err = tx.Exec("ALTER TABLE grants ADD COLUMN client_values TEXT NOT NULL DEFAULT '{}'")
+	return err
+}
+
+func migrateStructuredSecretsV14(tx sqliteutil.Executor) error {
+	_, err := tx.Exec(secretbox.SchemaV14)
 	return err
 }

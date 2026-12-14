@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/term-llm/term-llm/internal/app/proxy/adminauth"
+	"github.com/term-llm/term-llm/internal/app/proxy/exchange"
+	"github.com/term-llm/term-llm/internal/app/proxy/secretbox"
 	"github.com/term-llm/term-llm/internal/serveui"
 	"gopkg.in/yaml.v3"
 )
@@ -233,7 +235,7 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request) {
 	jsonReply(w, 200, map[string]string{"csrf": sess.csrf})
 }
 func (s *Service) adminAPI(w http.ResponseWriter, r *http.Request, path string, sess session) {
-	if s.payloadDebugAPI(w, r, path) {
+	if s.exchangeAPI(w, r, path) || s.payloadDebugAPI(w, r, path) {
 		return
 	}
 	if s.moneyAPI(w, r, path) || s.nativeUsageAPI(w, r, path) || s.relayPreviewAPI(w, r, path) {
@@ -290,7 +292,7 @@ func (s *Service) adminAPI(w http.ResponseWriter, r *http.Request, path string, 
 				money = *in.Money
 			}
 			// Leave StripRequestHeaders nil to preserve the active list in commitConfig.
-			s.commitConfig(w, Config{Routes: in.Routes, Providers: in.Providers, Defaults: in.Defaults, Secrets: in.Secrets, Money: money}, in.Revision, in.ProviderConfigYAML)
+			s.commitConfig(w, Config{Routes: in.Routes, Providers: in.Providers, Defaults: in.Defaults, Secrets: in.Secrets, Money: money}, in.Revision, in.ProviderConfigYAML, true)
 		}
 	case path == "import" && r.Method == "POST":
 		var in struct {
@@ -375,9 +377,13 @@ func (s *Service) state(w http.ResponseWriter, sess session) {
 		return
 	}
 	type secretInfo struct {
-		Name   string   `json:"name"`
-		Source string   `json:"source"`
-		Routes []string `json:"routes"`
+		Name         string   `json:"name"`
+		Source       string   `json:"source"`
+		Format       string   `json:"format,omitempty"`
+		KeyFields    []string `json:"key_fields,omitempty"`
+		PublicFields []string `json:"public_fields,omitempty"`
+		Routes       []string `json:"routes"`
+		Exchanges    []string `json:"exchanges,omitempty"`
 	}
 	stored, err := s.store.materials()
 	if err != nil {
@@ -386,13 +392,22 @@ func (s *Service) state(w http.ResponseWriter, sess session) {
 	}
 	maps.Copy(stored, s.snap.secrets)
 	used := routeSecretReferences(s.snap.config.Routes)
+	usedEx := map[string][]string{}
+	for _, exName := range slices.Sorted(maps.Keys(s.snap.config.Exchanges)) {
+		if sec := s.snap.config.Exchanges[exName].Secret; sec != "" {
+			usedEx[sec] = append(usedEx[sec], exName)
+		}
+	}
 	secrets := make([]secretInfo, 0, len(stored))
 	for _, name := range slices.Sorted(maps.Keys(stored)) {
 		source := "stored"
 		if s.snap.config.Secrets[name].File != "" {
 			source = "file"
 		}
-		secrets = append(secrets, secretInfo{name, source, used[name]})
+		m := stored[name]
+		format, _ := secretbox.NormalizeFormat(m.Format)
+		keyFields, publicFields := exchange.Fields(format, m.Value)
+		secrets = append(secrets, secretInfo{name, source, format, keyFields, publicFields, used[name], usedEx[name]})
 	}
 	mode := "ui"
 	if s.opts.ConfigFile != "" {
@@ -410,10 +425,10 @@ func (s *Service) state(w http.ResponseWriter, sess session) {
 		return
 	}
 	providers, routes := s.snap.adminProvidersWithHealth(accounts, identities, s.health)
-	jsonReply(w, 200, map[string]any{"has_requests": hasRequests, "has_native_usage": s.nativeUsage.HasSources(), "accounts": accounts, "money": money, "mode": mode, "auth": s.opts.Auth, "bearer": sess.bearer, "revision": s.snap.revision, "routes": routes, "providers": providers, "defaults": s.snap.config.Defaults, "strip_request_headers": s.snap.config.StripRequestHeaders, "secrets": secrets, "callers": callers, "admin_keys": adminKeys, "csrf": sess.csrf, "retention_days": s.opts.RetentionDays, "presets": routePresets})
+	jsonReply(w, 200, map[string]any{"has_requests": hasRequests, "has_native_usage": s.nativeUsage.HasSources(), "accounts": accounts, "money": money, "mode": mode, "auth": s.opts.Auth, "bearer": sess.bearer, "revision": s.snap.revision, "routes": routes, "providers": providers, "defaults": s.snap.config.Defaults, "strip_request_headers": s.snap.config.StripRequestHeaders, "secrets": secrets, "exchanges": s.snap.config.Exchanges, "exchange_status": s.snap.exchangeStatus(), "callers": callers, "admin_keys": adminKeys, "csrf": sess.csrf, "retention_days": s.opts.RetentionDays, "presets": routePresets})
 }
 func (s *Service) updateConfig(w http.ResponseWriter, c Config, revision int64) {
-	s.commitConfig(w, c, revision, nil)
+	s.commitConfig(w, c, revision, nil, false)
 }
 
 // The caller holds s.mu while checking and committing a config mutation.
@@ -429,7 +444,7 @@ func (s *Service) checkConfigEdit(w http.ResponseWriter, revision int64) bool {
 	return false
 }
 
-func (s *Service) commitConfig(w http.ResponseWriter, c Config, revision int64, providerUpdates map[string]string) {
+func (s *Service) commitConfig(w http.ResponseWriter, c Config, revision int64, providerUpdates map[string]string, preserveExchanges bool) {
 	if len(c.Accounts) > 0 {
 		fail(w, 400, "Account bootstrap references are operator-file-only")
 		return
@@ -438,6 +453,10 @@ func (s *Service) commitConfig(w http.ResponseWriter, c Config, revision int64, 
 	defer s.mu.Unlock()
 	if !s.checkConfigEdit(w, revision) {
 		return
+	}
+	// The route editor does not own exchange definitions; YAML import replaces them.
+	if preserveExchanges {
+		c.Exchanges = s.snap.config.Exchanges
 	}
 	// Omission preserves the current policy; a present empty YAML list clears it.
 	if c.StripRequestHeaders == nil {
@@ -601,6 +620,7 @@ func (s *Service) requestOutcomes(records []Record) {
 type secretInput struct {
 	Name    string `json:"name"`
 	Value   string `json:"value,omitempty"`
+	Format  string `json:"format,omitempty"`
 	Replace bool   `json:"replace,omitempty"`
 }
 
@@ -624,7 +644,8 @@ func (s *Service) changeSecret(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "File secrets can only be changed by the operator")
 		return
 	}
-	if status, err := s.prepareSecretChange(in, r.Method == "DELETE", stored); err != nil {
+	deleting := r.Method == "DELETE"
+	if status, err := s.prepareSecretChange(in, deleting, stored); err != nil {
 		fail(w, status, err.Error())
 		return
 	}
@@ -638,29 +659,7 @@ func (s *Service) changeSecret(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, err.Error())
 		return
 	}
-	tx, err := s.store.db.Begin()
-	if err != nil {
-		fail(w, 503, "Could not begin secret update")
-		return
-	}
-	defer tx.Rollback()
-	if r.Method == "DELETE" {
-		_, err = tx.Exec("DELETE FROM secrets WHERE name=?", in.Name)
-	} else {
-		m := stored[in.Name]
-		if in.Replace {
-			_, err = tx.Exec("UPDATE secrets SET value=? WHERE name=?", m.Value, in.Name)
-		} else {
-			_, err = tx.Exec("INSERT INTO secrets (name,value) VALUES(?,?)", in.Name, m.Value)
-		}
-	}
-	if err == nil {
-		_, err = tx.Exec("UPDATE configuration SET revision=? WHERE id=1", next.revision)
-	}
-	if err == nil {
-		err = tx.Commit()
-	}
-	if err != nil {
+	if err := s.store.commitSecretChange(next, in.Name, stored[in.Name], deleting, in.Replace); err != nil {
 		fail(w, 503, "Could not commit secret update; active credentials unchanged")
 		return
 	}
@@ -674,36 +673,28 @@ func (s *Service) prepareSecretChange(in secretInput, deleting bool, stored map[
 		for _, parent := range s.snap.routes {
 			for _, route := range parent.destinations() {
 				for _, rule := range route.SetHeaders {
-					ref := s.snap.config.Secrets[rule.Secret]
-					if rule.Secret == in.Name || ref.Stored == in.Name {
+					if rule.Secret == in.Name || s.snap.config.Secrets[rule.Secret].Stored == in.Name {
 						return 409, inputError("Secret is referenced by a route; remove its header rule first")
 					}
 				}
 			}
 		}
+		for _, ex := range s.snap.config.Exchanges {
+			if ex.Secret == in.Name || s.snap.config.Secrets[ex.Secret].Stored == in.Name {
+				return 409, inputError("Secret is referenced by an exchange; update or delete the exchange first")
+			}
+		}
 		delete(stored, in.Name)
-	} else {
-		_, exists := stored[in.Name]
-		if exists && !in.Replace {
-			return 409, inputError("Secret name already exists; use Replace to rotate its value explicitly")
-		}
-		if !exists && in.Replace {
-			return 409, inputError("Secret no longer exists; refresh before replacing it")
-		}
-		if !validSecretValue(in.Value) {
-			return 400, inputError("Enter a nonempty single-line secret (maximum 16 KiB)")
-		}
-		if len(stored) >= 256 && stored[in.Name].Value == "" {
-			return 409, inputError("Secret limit reached")
-		}
-		stored[in.Name] = material{Value: in.Value}
+		return 0, nil
+	}
+	status, err := secretbox.PrepareWrite(in.Name, in.Value, in.Format, in.Replace, stored, exchange.ValidateSecret)
+	if err != nil {
+		return status, inputError(err.Error())
 	}
 	return 0, nil
 }
 
-func validSecretValue(value string) bool {
-	return value != "" && len(value) <= 16<<10 && !strings.ContainsAny(value, "\r\n\x00")
-}
+var validSecretValue = secretbox.ValidTextValue
 
 // Stored-secret edits do not implicitly reload operator-owned file credentials.
 // Their already validated bytes remain active until explicit Reload.

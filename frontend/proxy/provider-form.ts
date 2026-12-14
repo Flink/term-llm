@@ -20,6 +20,7 @@ import {
 } from './dom';
 import { requireProviderName, slugPattern } from './provider-name';
 import { presetUpstreamHint } from './route-presets';
+import { isStructuredSecret } from './security';
 
 export function providerForm(
   preset: ProxyPreset,
@@ -80,9 +81,10 @@ export function providerForm(
     optionalKey ? '' : 'new',
   );
   // Option values are separate from the write mode and may be any stored slug.
+  const plainSecrets = state.secrets.filter((s) => !isStructuredSecret(s));
   const secret = select(
-    [['', 'Choose a secret'], ...state.secrets.map((s): [string, string] => [s.name, s.name])],
-    state.secrets.some((s) => s.name === preset.id) ? preset.id : '',
+    [['', 'Choose a secret'], ...plainSecrets.map((s): [string, string] => [s.name, s.name])],
+    plainSecrets.some((s) => s.name === preset.id) ? preset.id : '',
   );
   if (kind) {
     account.required = true;
@@ -101,7 +103,7 @@ export function providerForm(
         }),
       );
   } else if (usesKey) {
-    if (!optionalKey && state.secrets.some((s) => s.name === preset.id)) source.value = 'existing';
+    if (!optionalKey && plainSecrets.some((s) => s.name === preset.id)) source.value = 'existing';
     const keyField = field('API key', value, 'Stored once under the provider name.');
     const secretField = field('Secret name', secret);
     const update = () => {

@@ -17,6 +17,7 @@ import {
   type UIContext,
 } from './dom';
 import { bindDraftTestEvents, draftTestSection } from './draft-test';
+import { exchangeCreator } from './exchange-form';
 import { requireProviderName, slugPattern } from './provider-name';
 import {
   credentialHeaders,
@@ -26,6 +27,7 @@ import {
   validHeaderName,
   validHeaderValue,
 } from './relay-fields';
+import { isStructuredSecret } from './security';
 
 const lines = (text: string) =>
   text
@@ -60,6 +62,16 @@ function validRelayUpstream(value: string): boolean {
     return !!url.hostname && url.port !== '0';
   } catch {
     return false;
+  }
+}
+
+function httpsOrigin(value: string): string | undefined {
+  const trimmed = value.trim();
+  if (!validRelayUpstream(trimmed)) return undefined;
+  try {
+    return new URL(trimmed).origin;
+  } catch {
+    return undefined;
   }
 }
 
@@ -183,39 +195,230 @@ function upstreamKey(
   state: ProxyState,
   saved: [string, ProxyHeaderRule] | undefined,
   editing: boolean,
+  upstreamInput: HTMLInputElement,
+  context: UIContext,
+  api: ProxyClient,
 ) {
+  const initialExchange = saved?.[1].exchange ?? '';
   const [name, rule] = saved ?? ['Authorization', { prefix: 'Bearer ' }];
-  const header = input(name);
-  const prefix = input(rule.prefix ?? '');
+  let savedHeaderName = initialExchange ? 'Authorization' : name;
+  let savedHeaderPrefix = initialExchange ? 'Bearer ' : (rule.prefix ?? '');
+  let selectedExchange = initialExchange;
+  let wasExchange = !!initialExchange;
+
+  const header = input(savedHeaderName);
+  const prefix = input(savedHeaderPrefix);
   const password = input('', 'password');
   const source = select(
     [
       ...(editing ? [] : [['new', 'Enter a new API key'] as [string, string]]),
       ['existing', 'Use a stored secret'],
+      ['exchange', 'Use a credential exchange'],
       ['none', 'No upstream key'],
     ],
-    editing ? (saved ? 'existing' : 'none') : 'new',
+    editing ? (initialExchange ? 'exchange' : saved ? 'existing' : 'none') : 'new',
   );
-  const choices = state.secrets.map(({ name }): [string, string] => [name, name]);
-  if (rule.secret && !choices.some(([name]) => name === rule.secret))
+  const plainSecrets = state.secrets.filter((s) => !isStructuredSecret(s));
+  const choices = plainSecrets.map(({ name: secretName }): [string, string] => [
+    secretName,
+    secretName,
+  ]);
+  if (rule.secret && !choices.some(([secretName]) => secretName === rule.secret))
     choices.push([rule.secret, `${rule.secret} (unavailable)`]);
   const secret = select([['', 'Choose a secret'], ...choices], rule.secret ?? '');
   const secretField = field(
     'Stored secret',
     secret,
-    editing ? 'Add or rotate write-only keys on the Secrets page.' : '',
+    editing
+      ? 'Plain text keys only. Add or rotate write-only keys on Credentials → Secrets.'
+      : 'Plain text keys only. Signing keys are used through credential exchanges.',
   );
+  const exchange = select([['', 'Choose an exchange']]);
+  const exchangeField = field(
+    'Credential exchange',
+    exchange,
+    'Mints short-lived Bearer tokens for relays matching the exchange’s allowed origin.',
+  );
+  const exchangeFeedback = el('div');
+  const exchangeNote = el('p', 'Credential exchanges always send Authorization: Bearer.');
+  exchangeNote.className = 'secret-format-note';
   const passwordField = field('Upstream key value', password, 'Stored as a write-only secret.');
   const headerFields = grid(
     field('Upstream key header', header),
     field('Upstream key prefix', prefix),
   );
+
+  function createExchange() {
+    const origin = httpsOrigin(upstreamInput.value);
+    const form = exchange.form;
+    if (!origin || !form) return;
+    const dialog = el('dialog');
+    dialog.className = 'relay-exchange-dialog';
+    dialog.setAttribute('aria-label', 'New credential exchange');
+    dialog.addEventListener('close', () => dialog.remove());
+    dialog.addEventListener('cancel', (event) => {
+      if (dialog.querySelector('[aria-busy="true"]')) event.preventDefault();
+    });
+    const saved = async (name: string) => {
+      const next = await context.refresh(undefined, true);
+      if (!dialog.isConnected) return;
+      dialog.close();
+      // Only adopt our own write, never rebase this form over a concurrent edit.
+      if (!next?.exchanges?.[name] || next.revision !== state.revision + 1) {
+        throw new Error(
+          'Exchange saved, but configuration changed. Refresh before saving the relay.',
+        );
+      }
+      state.revision = next.revision;
+      state.exchanges = next.exchanges;
+      state.exchange_status = next.exchange_status;
+      selectedExchange = name;
+      syncExchange();
+      exchange.dispatchEvent(new Event('change', { bubbles: true }));
+      exchange.focus();
+      context.announce(`Created exchange ${name}. Save the relay to use it.`);
+    };
+    dialog.append(exchangeCreator(state, api, context, saved, () => dialog.close(), origin));
+    // The creator has its own submit handler; keep the two forms siblings.
+    form.after(dialog);
+    dialog.showModal();
+  }
+
+  function syncExchange() {
+    const allExchanges = Object.entries(state.exchanges ?? {}).sort(([a], [b]) =>
+      a.localeCompare(b),
+    );
+    const relayOrigin = httpsOrigin(upstreamInput.value);
+    const matching = relayOrigin
+      ? allExchanges.filter(([, cfg]) => httpsOrigin(cfg.allowed_origin) === relayOrigin)
+      : allExchanges;
+    const options: [string, string][] = [
+      [
+        '',
+        relayOrigin && !matching.length ? 'No exchanges match this origin' : 'Choose an exchange',
+      ],
+      ...matching.map(([exName, cfg]): [string, string] => [
+        exName,
+        relayOrigin ? exName : `${exName} (${cfg.allowed_origin})`,
+      ]),
+    ];
+    if (selectedExchange && !matching.some(([exName]) => exName === selectedExchange)) {
+      const existingCfg = state.exchanges?.[selectedExchange];
+      options.push([
+        selectedExchange,
+        existingCfg
+          ? `${selectedExchange} (origin mismatch: ${existingCfg.allowed_origin})`
+          : `${selectedExchange} (unavailable)`,
+      ]);
+    }
+    exchange.replaceChildren(...select(options, selectedExchange).options);
+    exchange.value = selectedExchange;
+    exchangeFeedback.replaceChildren();
+    if (source.value !== 'exchange') return;
+
+    const openExchanges = button('Open Exchanges', () => context.navigate('Exchanges'));
+    if (relayOrigin && state.mode !== 'file' && state.secrets.some(isStructuredSecret)) {
+      exchangeFeedback.append(actions(button('New exchange', createExchange)));
+    }
+    if (selectedExchange) {
+      const cfg = state.exchanges?.[selectedExchange];
+      if (!cfg) {
+        const msg = el(
+          'p',
+          `Credential exchange ${selectedExchange} is not configured. Choose another exchange or change the upstream key source.`,
+        );
+        msg.className = 'relay-exchange-error';
+        exchangeFeedback.append(msg, actions(openExchanges));
+        return;
+      }
+      const exOrigin = httpsOrigin(cfg.allowed_origin);
+      if (relayOrigin && exOrigin && relayOrigin !== exOrigin) {
+        const msg = el(
+          'p',
+          `Origin mismatch: exchange ${selectedExchange} allows ${cfg.allowed_origin}, not ${relayOrigin}.`,
+        );
+        msg.className = 'relay-exchange-error';
+        exchangeFeedback.append(msg, actions(openExchanges));
+        return;
+      }
+      const status = state.exchange_status?.[selectedExchange];
+      const issuer =
+        status?.issuer ||
+        cfg.claims.iss ||
+        (cfg.claims.iss_field ? `field ${cfg.claims.iss_field}` : '');
+      const summary = el(
+        'div',
+        el(
+          'p',
+          'Header sent upstream: ',
+          el('code', `Authorization: Bearer <exchange: ${selectedExchange}>`),
+        ),
+        el('p', `Allowed origin: ${cfg.allowed_origin}${issuer ? ` · Issuer: ${issuer}` : ''}`),
+      );
+      summary.className = 'relay-exchange-summary';
+      if (status?.last_error) {
+        const err = el('p', `Last exchange error: ${status.last_error}`);
+        err.className = 'relay-exchange-error';
+        summary.append(err);
+      }
+      summary.append(actions(openExchanges));
+      exchangeFeedback.append(summary);
+      return;
+    }
+    if (!allExchanges.length) {
+      const msg = el(
+        'p',
+        'No credential exchanges are configured yet. Create one under Credentials → Exchanges.',
+      );
+      msg.className = 'secret-format-note';
+      exchangeFeedback.append(msg, actions(openExchanges));
+    } else if (relayOrigin && !matching.length) {
+      const msg = el(
+        'p',
+        `No credential exchanges match ${relayOrigin}. Create an exchange for this origin under Credentials → Exchanges.`,
+      );
+      msg.className = 'relay-exchange-error';
+      exchangeFeedback.append(msg, actions(openExchanges));
+    } else if (!relayOrigin) {
+      const msg = el(
+        'p',
+        'Enter an HTTPS upstream base URL to filter exchanges by allowed origin.',
+      );
+      msg.className = 'secret-format-note';
+      exchangeFeedback.append(msg);
+    }
+  }
+
   function sync() {
+    const useExchange = source.value === 'exchange';
+    if (useExchange && !wasExchange) {
+      savedHeaderName = header.value;
+      savedHeaderPrefix = prefix.value;
+      header.value = 'Authorization';
+      prefix.value = 'Bearer ';
+      wasExchange = true;
+    } else if (!useExchange && wasExchange) {
+      header.value = savedHeaderName;
+      prefix.value = savedHeaderPrefix;
+      wasExchange = false;
+    }
+    header.readOnly = useExchange;
+    prefix.readOnly = useExchange;
     headerFields.hidden = source.value === 'none';
+    exchangeNote.hidden = !useExchange;
     secretField.hidden = source.value !== 'existing';
+    exchangeField.hidden = !useExchange;
+    exchangeFeedback.hidden = !useExchange;
     passwordField.hidden = source.value !== 'new';
     if (passwordField.hidden) clearPassword(password);
+    syncExchange();
   }
+  exchange.addEventListener('change', () => {
+    selectedExchange = exchange.value;
+    syncExchange();
+  });
+  upstreamInput.addEventListener('input', syncExchange);
+  upstreamInput.addEventListener('change', syncExchange);
   source.addEventListener('change', sync);
   sync();
   return {
@@ -224,11 +427,15 @@ function upstreamKey(
     prefix,
     password,
     secret,
+    exchange,
     fields: group(
       'Upstream authentication',
       field('Upstream key source', source),
       headerFields,
+      exchangeNote,
       secretField,
+      exchangeField,
+      exchangeFeedback,
       passwordField,
     ),
   };
@@ -253,8 +460,11 @@ export function relayForm(
   const [enabledLabel, enabled] = check('Relay enabled', route?.enabled ?? true);
   const token = tokenFields(route);
   const headers = Object.entries(route?.set_headers ?? {});
-  const [primary, ...preserved] = headers.filter(([, rule]) => rule.secret !== undefined);
-  const key = upstreamKey(state, primary, !!route);
+  const exchangeHeader = headers.find(([, rule]) => !!rule.exchange);
+  const secretHeaders = headers.filter(([, rule]) => rule.secret !== undefined);
+  const primary = exchangeHeader ?? secretHeaders[0];
+  const preserved = exchangeHeader ? secretHeaders : secretHeaders.slice(1);
+  const key = upstreamKey(state, primary, !!route, upstream, context, api);
   if (preserved.length)
     key.fields.append(
       el(
@@ -386,7 +596,22 @@ export function relayForm(
       managed.add(lower);
       substitutions.set(header, rule);
     }
-    if (key.source.value !== 'none') {
+    if (key.source.value === 'exchange') {
+      const exchangeName = key.exchange.value;
+      if (!exchangeName) throw new RelayFieldError('Choose a credential exchange.');
+      const exchangeCfg = state.exchanges?.[exchangeName];
+      if (!exchangeCfg) {
+        throw new RelayFieldError(`Credential exchange ${exchangeName} is not configured.`);
+      }
+      const relayOrigin = httpsOrigin(upstream.value.trim());
+      const exchangeOrigin = httpsOrigin(exchangeCfg.allowed_origin);
+      if (!relayOrigin || !exchangeOrigin || relayOrigin !== exchangeOrigin) {
+        throw new RelayFieldError(
+          `Origin mismatch: exchange ${exchangeName} allows ${exchangeCfg.allowed_origin}, which does not match ${relayOrigin ?? upstream.value.trim()}.`,
+        );
+      }
+      setHeader('Authorization', { exchange: exchangeName, prefix: 'Bearer ' });
+    } else if (key.source.value !== 'none') {
       if (key.source.value === 'new') {
         value = key.password.value;
         if (

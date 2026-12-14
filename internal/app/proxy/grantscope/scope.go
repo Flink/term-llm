@@ -15,6 +15,7 @@ type HeaderRule struct {
 }
 
 type Scope struct {
+	Exchange         string `json:",omitempty"`
 	Rules            []HeaderRule
 	Account          string   `json:",omitempty"`
 	WebSocket        bool     `json:",omitempty"`

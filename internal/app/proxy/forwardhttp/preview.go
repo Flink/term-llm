@@ -35,6 +35,9 @@ func (h RelayHeaders) Preview(target, u *url.URL, method string, allow []string,
 	out := Preview{MatchedEntry: pathpolicy.MatchedEntry(allow, method, u.EscapedPath()), ManagedHeaders: make(map[string]string)}
 	for name, rule := range fixed {
 		value := "[redacted]"
+		if rule.Exchange != "" {
+			value = rule.Prefix + "<exchange: " + rule.Exchange + ">"
+		}
 		if rule.Value != nil && !credentialHeader(name) && !strings.EqualFold(name, h.Auth) {
 			value = mask(*rule.Value)
 		}

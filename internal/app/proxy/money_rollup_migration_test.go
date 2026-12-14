@@ -9,6 +9,8 @@ import (
 	"github.com/term-llm/term-llm/internal/sqliteutil"
 )
 
+const removeProxyV14 = `DROP TABLE structured_secrets; `
+
 const removeProxyV13 = `ALTER TABLE grants DROP COLUMN client_values; `
 
 const removeProxyV12 = `DROP TRIGGER money_rollup_insert; DROP TRIGGER money_rollup_update; DROP TRIGGER money_rollup_delete; DROP TABLE money_rollup; DROP TABLE money_rollup_dirty; `

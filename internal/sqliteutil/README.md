@@ -138,3 +138,10 @@ Unknown unversioned schemas fail closed with a structural description and recove
   keep their authority and default to an empty JSON object; no values are
   backfilled. The v12 binary rejects v13 for read-write use. Stop older writers
   before upgrading and restore a protected v12 backup to downgrade.
+
+- Proxy v14 adds `structured_secrets` for AEAD-encrypted JSON/PEM signing secrets
+  using a dedicated private key file in the state directory. Legacy text rows in
+  `secrets` are untouched, and structured secrets are never written to `secrets`
+  so they cannot be exposed or used as static secrets on downgrade. The v13 binary
+  rejects v14 for read-write use. Stop older writers before upgrading and restore
+  a protected v13 backup to downgrade.

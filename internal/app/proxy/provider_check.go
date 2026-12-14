@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/term-llm/term-llm/internal/app/proxy/exchange"
 	"github.com/term-llm/term-llm/internal/app/proxy/forwardhttp"
 	"github.com/term-llm/term-llm/internal/app/proxy/grantscope"
 	"github.com/term-llm/term-llm/internal/app/proxy/providercheck"
@@ -144,7 +145,18 @@ func (s *Service) checkGET(r *http.Request, snap *snapshot, name string, in chec
 		if limit := ar.RateLimitPerMinute; limit != nil && s.relayRates.RetryAfter(in.ClientID, ar.Name, *limit, time.Now()) > 0 {
 			return providercheck.Result{Local: true, Message: "Not sent: relay rate limit exceeded"}
 		}
-		result := providercheck.Get(r.Context(), providercheck.Target{Route: ar.Name, URL: forwardhttp.DestinationURL(ar.target, path, u), Header: forwardhttp.WithClientValues(ar.headers, values), Transport: s.transport})
+		var transport http.RoundTripper = s.transport
+		var exch *exchange.Transport
+		if ar.exchange != nil {
+			exch = &exchange.Transport{Base: transport, Source: ar.exchange, RouteOrigin: ar.origin, Header: ar.exchangeHeader}
+			transport = exch
+		}
+		result := providercheck.Get(r.Context(), providercheck.Target{Route: ar.Name, URL: forwardhttp.DestinationURL(ar.target, path, u), Header: exchange.OutboundHeaders(ar.headers, values, ar.exchangeHeader), Transport: transport})
+		if msg, outcomeOnly, forceLocal, failed := exch.CheckError(result.Local); failed {
+			result.Message, result.OutcomeOnly = msg, outcomeOnly
+			result.Local = result.Local || forceLocal
+			return result
+		}
 		// A miss on an operator-selected path, including a forbidden resource,
 		// isn't evidence that an otherwise healthy provider is down.
 		result.OutcomeOnly = result.Status >= 300 && result.Status < 500 && result.Status != http.StatusTooManyRequests

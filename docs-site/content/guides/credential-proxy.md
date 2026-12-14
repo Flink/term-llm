@@ -272,6 +272,93 @@ request bodies, so they cannot distinguish actions sent to the same GraphQL or
 RPC endpoint. The proxy does not rewrite absolute upstream URLs in responses;
 following one bypasses the proxy.
 
+### Credential exchanges for relays
+
+When an API requires a short-lived bearer token, configure the proxy to sign
+and exchange a JWT instead of giving the client a private key. This implements
+the [OAuth 2.0 JWT bearer authorization grant](https://www.rfc-editor.org/rfc/rfc7523#section-2.1),
+not JWT client authentication. Google service account and Salesforce templates
+prefill the same generic settings as **Custom JWT bearer**.
+
+1. In **Credentials → Secrets**, choose **Add secret**. Select JSON or PEM and
+   supply a private file or paste the signing credential. Use an unencrypted
+   RSA key (PKCS#8 or PKCS#1, 2048–8192 bits). For JSON the PEM must be a
+   top-level string. Plain-text API keys and signing secrets are not interchangeable.
+2. In **Credentials → Exchanges**, add an exchange. Select the signing secret,
+   trusted HTTPS token endpoint and **one** allowed upstream origin (scheme,
+   host and optional port, no path). Review the audience and issuer under
+   **Signing & JWT claims**. A subject may impersonate a user. Only configure
+   it when the issuer requires it. Choose whether scope belongs in the signed
+   claims or in the token request form, not both.
+3. **Test exchange** contacts the token endpoint with a signed assertion and
+   discards the returned token. It does not exercise API permissions. Saving
+   alone does not make a request. Only use trusted endpoints: the issuer
+   receives a signed assertion and the relay destination receives the token.
+4. Under **Providers**, add an HTTPS relay or edit its **Connection**. Choose
+   **Use a credential exchange**, select an exchange or choose **New exchange**
+   to create one for the current origin, and restrict the methods
+   and paths. Approve clients under **Access**. Clients keep sending their own
+   proxy tokens, not upstream credentials.
+
+For example, an operator file could bind a reporting identity to a BigQuery
+relay. Replace `my-project` with your query execution project:
+
+```yaml
+secrets:
+  analytics-sa: {format: json, file: /run/secrets/service-account.json}
+exchanges:
+  analytics-reader:
+    type: oauth2_jwt_bearer
+    secret: analytics-sa
+    token_url: https://oauth2.googleapis.com/token
+    allowed_origin: https://bigquery.googleapis.com
+    signing:
+      algorithm: RS256
+      key_field: private_key
+      kid: {field: private_key_id}
+    assertion_lifetime_seconds: 300
+    claims:
+      iss_field: client_email
+      aud: https://oauth2.googleapis.com/token
+      scope: https://www.googleapis.com/auth/bigquery.readonly
+providers:
+  bigquery: {family: relay}
+routes:
+  - name: bigquery
+    provider: bigquery
+    local_prefix: /bigquery/
+    upstream: https://bigquery.googleapis.com/bigquery/v2/projects/my-project
+    caller_auth: {header: Authorization, prefix: "Bearer "}
+    set_headers:
+      Authorization: {exchange: analytics-reader, prefix: "Bearer "}
+    allow:
+      - POST =/queries
+      - GET /queries/*
+```
+
+For Admin import, store the JSON secret first and use
+`analytics-sa: {format: json, stored: analytics-sa}`. For PEM, omit `key_field`
+and `kid`, and use a literal `iss` rather than `iss_field`. Only `client_email`,
+`client_id`, `issuer`, `project_id`, `private_key_id` and `kid` are available
+as public metadata fields. Treat claim settings as public configuration. The
+assertion lifetime (default 300 seconds, maximum 3600) is independent of the
+issued access token. Tokens are cached in memory per exchange and refreshed on
+demand before expiry, at most an hour after issue (five minutes if no expiry
+was supplied). A 401 invalidates the rejected token without replaying the request.
+Repeated rejections within five seconds pause minting for five seconds. If an
+early refresh fails, an unexpired token remains usable until its actual expiry.
+A relay dry run never mints a token.
+
+Only allow trusted API paths. Response bodies are forwarded unchanged, so do
+not allow endpoints that echo authorization headers or issue credentials.
+Payload debugging skips response bodies on exchange-backed relays.
+
+Changing signing references, claims, scopes, endpoints or the resolved issuer
+requires fresh approvals on affected relays. Changing only the assertion lifetime
+does not. Rotating only the key for the same identity clears the
+cache but retains approvals. The relay cannot inspect SQL or enforce a billing
+limit. Restrict dataset access with IAM and set appropriate project quotas.
+
 ### Discourse example
 
 Discourse accepts an `Api-Key` and an `Api-Username`. This operator YAML uses
@@ -303,7 +390,7 @@ secrets:
     file: /run/secrets/forum-key
 ```
 
-For **Admin** YAML import, store the key under **Secrets** first and use
+For **Admin** YAML import, store the key under **Credentials → Secrets** first and use
 `forum-key: {stored: forum-key}` under `secrets` instead of a file reference.
 Clients call `https://proxy.example.com/forum/t/123` with their proxy token in
 `Api-Key` (no prefix), not the upstream key.
@@ -1124,7 +1211,7 @@ WebSocket request-setting correlation and token-rate measurements are not suppor
 
 ## Configuration
 
-A secret is a name and a value, not bound to an upstream origin. Routes can
+A plain-text secret is a name and a value, not bound to an upstream origin. Routes can
 reference it by name, including from different hosts. Referenced secrets cannot
 be deleted. Values are write-only in the admin UI, but anyone who can edit routes
 can send any available key to an upstream they choose. Restrict route editing to
@@ -1485,6 +1572,25 @@ are refused; payload capture has a separate explicit opt-in below.
 Defaults: 64 concurrent requests, 64 MiB body, 15-minute request deadline, 30-day request
 history. CLI flags override these. Retention is batched; monitor disk. Shutdown
 stops admission, drains for 20 seconds, then cancels remaining work.
+
+### Structured signing secrets (schema v14)
+
+JSON and PEM signing secrets stored through the UI are encrypted separately
+from ordinary text keys, which remain plaintext. Protect and back up
+`secret-custody.key` in the state directory along with the database. Losing
+this file prevents recovery of the signing secrets. Anyone with both files
+can decrypt them. Restore the matching key as a private regular file (`0600`,
+state directory `0700`). Missing or corrupt keys, duplicate names across custody
+tables or ciphertext that fails authentication stop startup rather than silently
+replacing credentials. Restore a consistent backup before restarting. If no
+matching backup exists, provision a fresh state directory, re-import a reviewed
+configuration, reissue signing keys and clients, and approve access again.
+
+For operator YAML you can declare `{format: json, stored: analytics-sa}` before
+provisioning `analytics-sa` through the UI. Until the signing secret is stored,
+its exchange is unavailable; other routes remain usable. Approve clients after
+provisioning. Operator-supplied secret files are still managed externally.
+Older binaries cannot open the upgraded store; back up before upgrading.
 
 ### Upgrade to stored providers (schema v9)
 

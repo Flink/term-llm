@@ -17,9 +17,10 @@ import (
 )
 
 type HeaderRule struct {
-	Secret string  `json:"secret,omitempty" yaml:"secret,omitempty"`
-	Prefix string  `json:"prefix,omitempty" yaml:"prefix,omitempty"`
-	Value  *string `json:"value,omitempty" yaml:"value,omitempty"`
+	Exchange string  `json:"exchange,omitempty" yaml:"exchange,omitempty"`
+	Secret   string  `json:"secret,omitempty" yaml:"secret,omitempty"`
+	Prefix   string  `json:"prefix,omitempty" yaml:"prefix,omitempty"`
+	Value    *string `json:"value,omitempty" yaml:"value,omitempty"`
 }
 
 // Origin normalizes an HTTP(S) upstream origin, including the effective port.
@@ -65,6 +66,15 @@ func CompileHeaders(rules map[string]HeaderRule, enabled bool, knownSecret func(
 	sort.Strings(keys)
 	for _, key := range keys {
 		rule := rules[key]
+		if rule.Exchange != "" {
+			// Reserve the managed header for stripping, duplicate checks and trailer handling.
+			// The dispatch transport, not this compiled snapshot, supplies the real token.
+			if !strings.EqualFold(key, "Authorization") || rule.Prefix != "Bearer " || !knownSecret(rule.Exchange) || rule.Secret != "" || rule.Value != nil || headers.Values(key) != nil {
+				return nil, fmt.Errorf("an exchange requires a unique Authorization header with Bearer prefix and no other credential")
+			}
+			headers.Set(key, "")
+			continue
+		}
 		if rule.Secret != "" && !knownSecret(rule.Secret) {
 			return nil, fmt.Errorf("substitution secret reference must be a name of at most 64 letters, numbers, - or _")
 		}

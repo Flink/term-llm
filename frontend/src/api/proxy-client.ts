@@ -38,6 +38,7 @@ export interface ProxyAuth {
   prefix: string;
 }
 export interface ProxyHeaderRule {
+  exchange?: string;
   secret?: string;
   prefix?: string;
   value?: string;
@@ -106,7 +107,27 @@ export interface ProxyNativeConnection {
 }
 /** Shared sign-in arms an existing client or creates one with this name. */
 export type ProxyNativeSignInClient = { caller: string } | { name: string };
+export interface ProxyExchange {
+  type: 'oauth2_jwt_bearer';
+  secret: string;
+  token_url: string;
+  allowed_origin: string;
+  signing: { algorithm: 'RS256'; key_field?: string; kid?: { field: string } };
+  assertion_lifetime_seconds?: number;
+  scope?: string;
+  claims: { iss?: string; iss_field?: string; aud: string; sub?: string; scope?: string };
+}
+export interface ProxyExchangeStatus {
+  issuer: string;
+  cached: boolean;
+  expires_at?: number;
+  last_error?: string;
+}
 export interface ProxySecret {
+  format?: 'text' | 'json' | 'pem';
+  key_fields?: string[];
+  public_fields?: string[];
+  exchanges?: string[];
   name: string;
   source: 'stored' | 'file';
   routes: string[] | null;
@@ -336,6 +357,8 @@ export interface ProxyState {
   strip_request_headers?: string[];
   routes: ProxyAdminRoute[];
   secrets: ProxySecret[];
+  exchanges?: Record<string, ProxyExchange>;
+  exchange_status?: Record<string, ProxyExchangeStatus>;
   callers: ProxyCaller[];
   admin_keys: ProxyAdminKey[];
   csrf: string;
@@ -975,8 +998,22 @@ export class ProxyClient {
   reload(): Promise<void> {
     return this.request('reload', 'POST');
   }
-  secret(name: string, value: string, replace = false): Promise<void> {
-    return this.request('secrets', 'PUT', { name, value, ...(replace ? { replace } : {}) });
+  saveExchange(revision: number, name: string, exchange: ProxyExchange): Promise<void> {
+    return this.request('exchanges', 'PUT', { revision, name, exchange });
+  }
+  deleteExchange(revision: number, name: string): Promise<void> {
+    return this.request('exchanges', 'DELETE', { revision, name });
+  }
+  testExchange(exchange: ProxyExchange): Promise<{ ok: boolean; error?: string }> {
+    return this.request('exchanges/test', 'POST', { exchange });
+  }
+  secret(
+    name: string,
+    value: string,
+    replace = false,
+    format?: ProxySecret['format'],
+  ): Promise<void> {
+    return this.request('secrets', 'PUT', { name, value, format, ...(replace ? { replace } : {}) });
   }
   deleteSecret(name: string): Promise<void> {
     return this.request('secrets', 'DELETE', { name });

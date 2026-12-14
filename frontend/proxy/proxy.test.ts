@@ -191,17 +191,19 @@ describe('proxy navigation', () => {
   });
   it('uses Back and Forward without adding duplicate entries for the selected tab', async () => {
     const { root } = setup();
-    await click(root, 'Secrets');
+    await click(root, 'Credentials');
     await click(root, 'Clients');
     const length = window.history.length;
     await click(root, 'Clients');
     expect(window.history.length).toBe(length);
     window.history.back();
-    await waitFor(() => activeTab(root, 'Secrets'));
+    await waitFor(() => activeTab(root, 'Credentials'));
+    activeTab(root, 'Secrets');
     window.history.back();
     await waitFor(() => activeTab(root, 'Providers'));
     window.history.forward();
-    await waitFor(() => activeTab(root, 'Secrets'));
+    await waitFor(() => activeTab(root, 'Credentials'));
+    activeTab(root, 'Secrets');
   });
   it('protects a one-time client token during Back navigation without adding history entries', async () => {
     const { root, api } = setup(state({ routes: [route] }));
@@ -498,7 +500,7 @@ describe('proxy admin DOM', () => {
     expect(queryByRole(root, 'button', { name: 'Download routes.yaml' })).not.toBeNull();
     expect(queryByRole(root, 'button', { name: 'Replace routes from YAML' })).toBeNull();
     expect(root.textContent).toContain('Edit that file and use Reload file');
-    await click(root, 'Secrets');
+    await click(root, 'Credentials');
     expect(queryByRole(root, 'button', { name: 'Replace key' })).toBeNull();
     expect(root.textContent).toContain('file · not used by any route');
   });
@@ -752,7 +754,7 @@ describe('proxy configuration and credential operations', () => {
       }),
     );
     const secret = vi.spyOn(api, 'secret').mockResolvedValue();
-    await click(root, 'Secrets');
+    await click(root, 'Credentials');
     expect(getByRole(root, 'button', { name: 'Delete secret key' })).toBeDisabled();
     await click(root, 'Replace key');
     expect(queryByLabelText(root, /Bound origin|Use route origin/)).toBeNull();
@@ -1182,7 +1184,7 @@ describe('acceptance refinements', () => {
     await click(dialog, 'Store secret');
     await waitFor(() => expect(root.querySelector('dialog')).toBeNull());
     expect(root.querySelector('header')?.textContent).not.toMatch(/managed|Revision/);
-    await click(root, 'Secrets');
+    await click(root, 'Credentials');
     expect(getByRole(root, 'heading', { name: 'openai-key' })).toBeVisible();
   });
   it('cancels the key dialog without losing the route or storing the key', async () => {
@@ -1290,7 +1292,7 @@ describe('acceptance refinements', () => {
       state({ secrets: [{ name: 'key', routes: null, source: 'stored' }] }),
     );
     const write = vi.spyOn(api, 'secret').mockResolvedValue();
-    await click(root, 'Secrets');
+    await click(root, 'Credentials');
     await click(root, 'Add secret');
     fireEvent.input(getByLabelText(root, 'Secret name'), { target: { value: 'key' } });
     fireEvent.input(getByLabelText(root, 'New secret value'), { target: { value: 'not-sent' } });
@@ -1359,7 +1361,7 @@ describe('acceptance refinements', () => {
     expect(document.activeElement).toBe(root.querySelector('[data-focus="route:Example"]'));
     expect(document.activeElement?.textContent).toBe('/example/');
     expect(getByRole(root, 'tab', { selected: true })).toHaveTextContent('Connection');
-    await click(root, 'Secrets');
+    await click(root, 'Credentials');
     expect(root.textContent).not.toContain('Saved route Example');
   });
   it('displays full local paths, friendly outcomes, units and inline selected-row details', async () => {
@@ -1526,7 +1528,7 @@ it('keeps reload off Home while security and operator controls remain accessible
   await waitFor(() => expect(getByRole(root, 'heading', { name: 'Cost' })).toBeVisible());
   expect(queryByRole(root, 'button', { name: 'Reload file' })).toBeNull();
   expect(getByRole(root, 'button', { name: 'Sign out' })).toBeTruthy();
-  expect(getByRole(root, 'button', { name: 'Secrets' })).toBeTruthy();
+  expect(getByRole(root, 'button', { name: 'Credentials' })).toBeTruthy();
   await click(root, 'Providers');
   expect(getByRole(root, 'button', { name: 'Reload file' })).toBeTruthy();
 });

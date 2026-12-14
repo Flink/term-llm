@@ -1,0 +1,414 @@
+.exchange-flex,
+.exchange-inline,
+.exchange-tile,
+.exchange-source,
+.exchange-connector,
+.exchange-trail {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.exchange-flex {
+  justify-content: space-between;
+}
+
+.exchange-inline,
+.exchange-inline-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.exchange-inline-btn {
+  white-space: nowrap;
+}
+
+.exchanges-view svg,
+.exchange-creator svg,
+.exchange-impact-dialog svg {
+  flex: none;
+  vertical-align: middle;
+}
+
+.exchange-aside-note {
+  margin: 0.85rem 0.6rem;
+  color: var(--muted);
+  font-size: 0.78rem;
+  line-height: 1.5;
+}
+
+.exchange-detail-title {
+  margin-bottom: 0.9rem;
+}
+
+.exchange-detail-title .provider-detail-meta {
+  margin: 0.2rem 0 0;
+}
+
+.provider-status.exchange-status-ok {
+  background: color-mix(in srgb, var(--ok) 11%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--ok) 28%, var(--border));
+  color: var(--ok);
+}
+
+.exchange-detail-body {
+  font-size: 0.85rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.exchange-detail-body .provider-section {
+  padding: 0.9rem 0;
+}
+
+.exchange-detail-body .provider-section:last-child {
+  padding-bottom: 0;
+}
+
+.exchange-detail-body .provider-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-bottom: 0.65rem;
+}
+
+.exchange-detail-body .provider-section-header h3 {
+  margin: 0;
+}
+
+.exchange-flow {
+  display: grid;
+  grid-template-columns: 1fr 28px 1fr 28px 1fr;
+  align-items: center;
+  gap: 0;
+  margin: 0.9rem 0 0.8rem;
+  padding: 1rem 0.85rem;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+
+.exchange-tile {
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.15rem;
+  min-width: 0;
+  text-align: center;
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+
+.exchange-tile strong {
+  display: block;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.exchange-tile small {
+  display: block;
+  font-size: 0.75rem;
+}
+
+.exchange-tile .exchange-glyph {
+  margin-bottom: 0.35rem;
+}
+
+.exchange-glyph {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 35px;
+  height: 35px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--muted);
+  box-shadow: var(--shadow-card);
+}
+
+.exchange-glyph-good {
+  background: color-mix(in srgb, var(--ok) 12%, var(--surface));
+  border-color: color-mix(in srgb, var(--ok) 32%, var(--border));
+  color: var(--ok);
+}
+
+.exchange-glyph-bad {
+  background: color-mix(in srgb, var(--down) 9%, var(--surface));
+  border-color: color-mix(in srgb, var(--down) 32%, var(--border));
+  color: var(--down);
+}
+
+.exchange-connector {
+  justify-content: center;
+  color: var(--muted);
+}
+
+.exchange-source {
+  flex-wrap: nowrap;
+  gap: 0.65rem;
+  min-width: 0;
+}
+
+.exchange-source > div {
+  min-width: 0;
+}
+
+.exchange-source b {
+  font-weight: 600;
+}
+
+.exchange-source small {
+  display: block;
+  font-size: 0.78rem;
+}
+
+.exchange-used-row + .exchange-used-row {
+  margin-top: 0.65rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--border);
+}
+
+button.exchange-link-btn,
+button.exchange-link-btn:hover {
+  min-height: 22px;
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font-size: 0.81rem;
+  font-weight: 550;
+  text-decoration: underline;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 3px;
+}
+
+button.exchange-link-btn:hover {
+  text-decoration-color: currentcolor;
+}
+
+.exchange-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 1rem;
+  padding-top: 0.8rem;
+  border-top: 1px solid var(--border);
+}
+
+.exchange-foot .actions {
+  margin: 0;
+}
+
+.exchange-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 0.75rem;
+}
+
+.exchange-grid .field {
+  margin: 0.35rem 0;
+}
+
+.exchange-form input[readonly] {
+  background: var(--surface-2);
+  color: var(--muted);
+}
+
+.field textarea.exchange-scope-input {
+  min-height: 3.2rem;
+  line-height: 1.35;
+  font-family: inherit;
+}
+
+.exchange-secret-meta {
+  margin: 0.15rem 0 0.5rem;
+}
+
+details.exchange-advanced {
+  margin-top: 0.85rem;
+  padding: 0.3rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+details.exchange-advanced > summary {
+  color: var(--text);
+  font-size: 0.82rem;
+}
+
+.exchange-box {
+  margin: 0.65rem 0;
+  padding: 0.75rem 0.9rem;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+
+.exchange-box strong {
+  font-size: 0.84rem;
+}
+
+.exchange-box .provider-note {
+  margin-top: 0.3rem;
+}
+
+.exchange-trace-error {
+  background: var(--state-error-bg);
+  border-color: var(--state-error-border);
+}
+
+.exchange-trace-line {
+  display: flex;
+  align-items: start;
+  gap: 0.7rem;
+  padding: 0.6rem 0;
+  font-size: 0.83rem;
+}
+
+.exchange-trace-line + .exchange-trace-line {
+  border-top: 1px solid var(--border);
+}
+
+.exchange-trace-line svg {
+  margin-top: 2px;
+  color: var(--ok);
+}
+
+.exchange-trace-line small {
+  display: block;
+  margin-top: 2px;
+}
+
+.exchange-trace-line-failed svg,
+.exchange-trace-line-failed b {
+  color: var(--down);
+}
+
+.exchange-notice {
+  margin: 0.65rem 0;
+  padding: 0.55rem 0.8rem;
+  background: color-mix(in srgb, var(--ok) 9%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--ok) 28%, var(--border));
+  border-radius: var(--radius-md);
+  color: var(--ok);
+  font-size: 0.82rem;
+}
+
+.exchange-error {
+  margin: 0.5rem 0;
+  color: var(--down);
+  font-size: 0.83rem;
+}
+
+.exchange-tag {
+  color: var(--muted);
+  font-size: 0.76rem;
+  font-weight: 400;
+}
+
+.exchange-wizard {
+  max-width: 780px;
+  margin: 1rem auto;
+}
+
+.exchange-wizard > section {
+  padding: 1.2rem 1.35rem;
+}
+
+.exchange-trail {
+  margin-bottom: 0.75rem;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.exchange-trail strong {
+  color: var(--text);
+}
+
+button.exchange-picker-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  width: 100%;
+  margin: 0.6rem 0;
+  padding: 0.85rem 0.95rem;
+  background: var(--surface);
+  font-size: 0.87rem;
+  text-align: left;
+}
+
+button.exchange-picker-btn small {
+  font-weight: 400;
+}
+
+dialog.relay-exchange-dialog {
+  width: min(42rem, 94vw);
+}
+
+dialog.exchange-impact-dialog {
+  width: min(440px, 92vw);
+  padding: 1.25rem;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 10px 60px rgb(0 0 0 / 15%);
+  font-size: 0.87rem;
+  overflow-wrap: anywhere;
+}
+
+dialog.exchange-impact-dialog::backdrop {
+  background: var(--overlay);
+}
+
+@media (width <= 52rem) {
+  .exchange-aside-note {
+    display: none;
+  }
+}
+
+@media (width <= 40rem) {
+  .exchange-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .exchange-flow {
+    grid-template-columns: 1fr;
+    gap: 0.25rem;
+    padding: 0.75rem 0.9rem;
+  }
+
+  .exchange-tile {
+    flex-flow: row nowrap;
+    justify-content: start;
+    gap: 0.65rem;
+    text-align: left;
+  }
+
+  .exchange-tile .exchange-glyph {
+    margin: 0;
+  }
+
+  .exchange-connector {
+    justify-content: start;
+    margin-left: 0.5rem;
+  }
+
+  .exchange-connector svg {
+    transform: rotate(90deg);
+    width: 17px;
+    height: 17px;
+  }
+
+  .exchange-wizard > section {
+    padding: 0.9rem;
+  }
+}
