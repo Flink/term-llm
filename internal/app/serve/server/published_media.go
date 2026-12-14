@@ -3,6 +3,7 @@ package server
 import (
 	"archive/zip"
 	"bytes"
+	_ "embed"
 	"io"
 	"mime"
 	"net/http"
@@ -19,6 +20,11 @@ import (
 const PassiveFileCSP = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"
 
 const InteractiveHTMLCSP = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; media-src data:; font-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+
+//go:embed preview_snapshot.js
+var previewSnapshotJS string
+
+var previewScript = "<script>" + previewSnapshotJS + "</script>"
 
 // ServePublishedMedia serves an authorized GET or HEAD from the publication store.
 func ServePublishedMedia(w http.ResponseWriter, r *http.Request, dir string) {
@@ -39,7 +45,8 @@ func ServePublishedMedia(w http.ResponseWriter, r *http.Request, dir string) {
 	h.Set("Content-Security-Policy", PassiveFileCSP)
 	h.Set("Cache-Control", "private, max-age=86400")
 	h.Add("Vary", "Authorization, Cookie")
-	downloads := r.URL.Query()["download"]
+	query := r.URL.Query()
+	downloads := query["download"]
 	var download string
 	if len(downloads) == 1 {
 		download = downloads[0]
@@ -67,7 +74,27 @@ func ServePublishedMedia(w http.ResponseWriter, r *http.Request, dir string) {
 		}
 	}
 	h.Set("Content-Disposition", disposition)
+	if mediaType == "text/html" && !query.Has("download") && len(query["preview"]) == 1 && query.Get("preview") == "1" {
+		serveHTMLPreview(w, r, f, opened.Size())
+		return
+	}
 	http.ServeContent(w, r, name, opened.ModTime(), f)
+}
+
+func serveHTMLPreview(w http.ResponseWriter, r *http.Request, source io.Reader, size int64) {
+	if size <= 0 || size > mediatype.HTMLFormat().MaxBytes {
+		http.NotFound(w, r)
+		return
+	}
+	// The file's validators and ranges don't describe the embedded script.
+	w.Header().Set("Content-Length", strconv.FormatInt(size+int64(len(previewScript)), 10))
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodGet {
+		if _, err := io.CopyN(w, source, size); err != nil {
+			return
+		}
+		_, _ = io.WriteString(w, previewScript)
+	}
 }
 
 func serveHTMLZip(w http.ResponseWriter, r *http.Request, source io.Reader, size int64) {

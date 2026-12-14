@@ -388,7 +388,7 @@ test('fullscreen HTML preview preserves the iframe document and restores focus',
 }) => {
   const reference = '0123456789abcdef0123456789abcdef';
   const url = '/ui/media/fedcba9876543210fedcba9876543210.html';
-  await page.route(`**${url}`, (route) =>
+  await page.route(`**${url}?preview=1`, (route) =>
     route.fulfill({ contentType: 'text/html', body: '<label>Draft <input></label>' }),
   );
   const tool = { tool_call_id: 'show', tool_name: 'show_media' };
@@ -462,7 +462,7 @@ test('fullscreen HTML preview preserves the iframe document and restores focus',
       sibling.dataset.reportDelivered = 'true';
     };
     window.addEventListener('message', onReport);
-    sibling.src = url;
+    sibling.src = `${url}?preview=1`;
     document.body.append(sibling);
   }, url);
   await page

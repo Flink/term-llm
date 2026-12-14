@@ -88,6 +88,22 @@ describe('one-shot cooperative preview snapshot', () => {
     expect(removeFrame).toHaveBeenCalledWith('load', expect.any(Function));
   });
 
+  it('asks the built-in renderer only for an unanswered request, with the same challenge and limits', async () => {
+    vi.useFakeTimers();
+    const { frame, post, reply, response } = iframe();
+    const capture = captureFrame(frame, 'demo.html', signal());
+    const [request] = post.mock.calls[0];
+    await vi.advanceTimersByTimeAsync(250);
+    expect(post).toHaveBeenNthCalledWith(2, { ...request, type: 'term-llm:render-viewport' }, '*');
+    reply(response());
+    await expect(capture).resolves.toMatchObject({ name: 'demo-marked.png' });
+    const cooperative = captureFrame(frame, 'demo.html', signal());
+    reply(response());
+    await cooperative;
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(post).toHaveBeenCalledTimes(3);
+  });
+
   it.each([
     ['bytes over the cap', () => new ArrayBuffer(1048577)],
     ['a URL', () => 'https://forged.example/preview.png'],

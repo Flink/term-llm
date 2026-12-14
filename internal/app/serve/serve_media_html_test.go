@@ -5,11 +5,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/llm/core"
+	"github.com/term-llm/term-llm/internal/mediatype"
 )
 
 func TestHTMLMediaDelivery(t *testing.T) {
@@ -64,6 +66,51 @@ func TestHTMLMediaDelivery(t *testing.T) {
 			t.Fatal("published document changed")
 		}
 	}
+	script, err := os.ReadFile("server/preview_snapshot.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview := body + "<script>" + string(script) + "</script>"
+	request := func(method, path string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, nil)
+		req.Header.Set("Authorization", "Bearer tkn-123")
+		if path == url+"?preview=1" {
+			req.Header.Set("If-Modified-Since", "Fri, 31 Dec 9999 23:59:59 GMT")
+			req.Header.Set("Range", "bytes=0-14")
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		return rec
+	}
+	if rec := mediaDownloadRequest(mux, "GET", url+"?preview=1", false, ""); rec.Code != 401 {
+		t.Fatalf("unauthorized preview: %d", rec.Code)
+	}
+	for _, method := range []string{"GET", "HEAD"} {
+		rec := request(method, url+"?preview=1")
+		h := rec.Header()
+		if rec.Code != 200 || h.Get("Content-Length") != strconv.Itoa(len(preview)) || h.Get("Last-Modified") != "" ||
+			h.Get("Content-Type") != "text/html; charset=utf-8" || h.Get("Cache-Control") != "private, no-store" ||
+			h.Get("Content-Security-Policy") != interactiveHTMLCSP {
+			t.Fatalf("%s preview: %d %v", method, rec.Code, h)
+		}
+		if method == "GET" && rec.Body.String() != preview || method == "HEAD" && rec.Body.Len() != 0 {
+			t.Fatalf("%s: unexpected preview body (%d bytes)", method, rec.Body.Len())
+		}
+	}
+	assertHTMLZip(t, request("GET", url+"?preview=1&download=zip").Body.Bytes(), body)
+	for _, query := range []string{"?preview=1&download=", "?preview=0", "?preview=1&preview=0"} {
+		if rec := request("GET", url+query); rec.Code != 200 || rec.Body.String() != body {
+			t.Fatalf("%s: published document changed", query)
+		}
+	}
+	textName := strings.TrimSuffix(filepath.Base(stored), ".html") + ".txt"
+	if err := os.WriteFile(filepath.Join(dir, textName), []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if rec := request("GET", "/chat/media/"+textName+"?preview=1"); rec.Code != 200 || rec.Body.String() != body || rec.Header().Get("Content-Security-Policy") != passiveFileCSP {
+		t.Fatalf("preview altered plain text: %d %v", rec.Code, rec.Header())
+	}
 	for _, prefix := range []string{"files", "images"} {
 		req := httptest.NewRequest("GET", "/chat/"+prefix+"/"+filepath.Base(stored), nil)
 		req.Header.Set("Authorization", "Bearer tkn-123")
@@ -78,6 +125,11 @@ func TestHTMLMediaDelivery(t *testing.T) {
 	hub.handler().ServeHTTP(rec, httptest.NewRequest("GET", "/node/alpha"+strings.TrimPrefix(url, "/chat"), nil))
 	if rec.Code != 200 || rec.Body.String() != body || rec.Header().Get("Content-Security-Policy") != interactiveHTMLCSP {
 		t.Fatalf("Hub rewrote artifact: %d %v %s", rec.Code, rec.Header(), rec.Body.String())
+	}
+	rec = httptest.NewRecorder()
+	hub.handler().ServeHTTP(rec, httptest.NewRequest("GET", "/node/alpha"+strings.TrimPrefix(url, "/chat")+"?preview=1", nil))
+	if rec.Code != 200 || rec.Body.String() != preview || rec.Header().Get("Content-Security-Policy") != interactiveHTMLCSP || rec.Header().Get("Cache-Control") != "private, no-store" {
+		t.Fatalf("Hub altered preview: %d %v", rec.Code, rec.Header())
 	}
 	for _, prefix := range []string{"files", "images"} {
 		rec := httptest.NewRecorder()
@@ -98,6 +150,15 @@ func TestHTMLMediaDelivery(t *testing.T) {
 		}
 		if path == "/node/alpha/" && !strings.Contains(rec.Body.String(), "window.TERM_LLM_HUB=") {
 			t.Fatal("Hub did not inject trusted shell bootstrap")
+		}
+	}
+	for _, size := range []int64{0, mediatype.HTMLFormat().MaxBytes + 1} {
+		if err := os.Truncate(stored, size); err != nil {
+			t.Fatal(err)
+		}
+		rec := request("GET", url+"?preview=1")
+		if rec.Code != 404 {
+			t.Fatalf("preview size %d: status %d", size, rec.Code)
 		}
 	}
 }

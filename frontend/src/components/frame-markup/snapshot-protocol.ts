@@ -8,7 +8,7 @@ const snapshotTimeoutMs = 2500;
 const pending = new WeakMap<HTMLIFrameElement, AbortController>();
 
 function unavailable(): Error {
-  return new Error('This preview can’t supply a frame. Choose a screenshot to mark up.');
+  return new Error('Preview capture failed. Choose a screenshot.');
 }
 
 function opaqueScriptFrame(frame: HTMLIFrameElement): boolean {
@@ -27,13 +27,13 @@ function requestSnapshot(
   signal: AbortSignal,
   checkCurrent: () => void,
 ): Promise<ArrayBuffer> {
-  signal.throwIfAborted();
   const id = Array.from(host.crypto.getRandomValues(new Uint8Array(16)), (byte) =>
     byte.toString(16).padStart(2, '0'),
   ).join('');
   return new Promise((resolve, reject) => {
     function cleanup(): void {
       clearTimeout(timer);
+      clearTimeout(fallback);
       host.removeEventListener('message', receive);
       signal.removeEventListener('abort', abort);
     }
@@ -47,7 +47,7 @@ function requestSnapshot(
     function receive(event: MessageEvent): void {
       if (event.origin !== 'null' || event.source !== child) return;
       const data = event.data;
-      if (!data || typeof data !== 'object' || data.type !== responseType || data.id !== id) return;
+      if (data?.type !== responseType || data.id !== id) return;
       // Consume exactly one matching reply. Never retry or interpret a URL,
       // markup, instructions, or a size/filename supplied by the frame.
       cleanup();
@@ -61,27 +61,31 @@ function requestSnapshot(
         reject(error);
       }
     }
+    const request = {
+      id,
+      viewportWidth: viewport.width,
+      viewportHeight: viewport.height,
+      maxWidth: bounds.width,
+      maxHeight: bounds.height,
+      maxBytes: maxPngBytes,
+    };
+    function send(type: string): void {
+      try {
+        checkCurrent();
+        // An opaque sandbox cannot be named as targetOrigin; send only the
+        // challenge and bounds, never user/draft data. Replies are origin-checked.
+        child.postMessage({ type, ...request }, '*');
+      } catch (error) {
+        fail(error);
+      }
+    }
     const timer = setTimeout(() => fail(unavailable()), snapshotTimeoutMs);
+    // Give a preview's own renderer first chance. If it doesn't answer, ask
+    // the built-in helper for the same frame under the same deadline.
+    const fallback = setTimeout(() => send('term-llm:render-viewport'), 250);
     host.addEventListener('message', receive);
     signal.addEventListener('abort', abort, { once: true });
-    try {
-      // An opaque sandbox cannot be named as targetOrigin; send only the
-      // challenge and bounds, never user/draft data. Replies are origin-checked.
-      child.postMessage(
-        {
-          type: requestType,
-          id,
-          viewportWidth: viewport.width,
-          viewportHeight: viewport.height,
-          maxWidth: bounds.width,
-          maxHeight: bounds.height,
-          maxBytes: maxPngBytes,
-        },
-        '*',
-      );
-    } catch (error) {
-      fail(error);
-    }
+    send(requestType);
   });
 }
 

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
 import { test, expect, type Locator, type Page, type Request } from '@playwright/test';
 
 const imageReference = '0123456789abcdef0123456789abcdef';
@@ -10,9 +10,23 @@ const htmlPath = `/ui/media/${htmlReference}.html`;
 const videoPath = `/ui/media/${videoReference}.webm`;
 const imageLabel = 'Published test frame';
 const videoLabel = 'Published test clip';
-const cooperativeExample = fileURLToPath(
+const cooperativeExample = readFileSync(
   new URL('../../examples/show-media/scroll-register.html', import.meta.url),
+  'utf8',
 );
+const snapshotHelper = readFileSync(
+  new URL('../../internal/app/serve/server/preview_snapshot.js', import.meta.url),
+  'utf8',
+);
+const ordinaryPreview = `<!doctype html><style>
+  body { margin: 0; padding-top: 300px; height: 200vh; }
+  main { height: 80px; overflow: auto; }
+  section { height: 100px; background: #b00; }
+  .active section:last-child { background: #158279; }
+</style>
+<main><section>Providers</section><section>Relay</section></main>
+<button onclick="document.body.classList.add('active')">Test</button>
+<label>Mock field <input></label>`;
 const htmlLabel = 'Preview: Interactive test mock';
 const draftText = 'Keep this unsent caption.';
 const originalMessage = 'Here are the original outputs.';
@@ -65,7 +79,7 @@ async function openFixture(
     kind,
     uploadRefs = false,
   }: {
-    kind?: 'video' | 'cooperative' | 'scroll' | 'switch' | 'gallery';
+    kind?: 'video' | 'cooperative' | 'scroll' | 'switch' | 'gallery' | 'unsupported';
     uploadRefs?: boolean;
   } = {},
 ) {
@@ -193,22 +207,22 @@ async function openFixture(
     route.fulfill({ contentType: 'image/png', body: fixturePNG }),
   );
   let htmlRequests = 0;
-  await page.route(`**${htmlPath}`, (route) => {
+  await page.route(`**${htmlPath}?preview=1`, (route) => {
     htmlRequests++;
+    const html =
+      kind === 'cooperative'
+        ? cooperativeExample
+        : kind === 'switch'
+          ? switchPreview
+          : ordinaryPreview;
     return route.fulfill({
       contentType: 'text/html',
       headers: {
         'content-security-policy':
-          "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'",
+          "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:",
       },
-      ...(kind === 'cooperative'
-        ? { path: cooperativeExample }
-        : {
-            body:
-              kind === 'switch'
-                ? switchPreview
-                : '<!doctype html><label>Mock field <input></label>',
-          }),
+      // Also exercise the manual fallback for older servers without the helper.
+      body: kind === 'unsupported' ? html : `${html}<script>${snapshotHelper}</script>`,
     });
   });
   if (kind === 'video') {
@@ -621,7 +635,7 @@ test('Escape dismisses the ink palette without erasing a half-written label', as
 test('a late inline HTML screenshot fallback leaves typing focus in the composer', async ({
   page,
 }) => {
-  const { composer } = await openFixture(page);
+  const { composer } = await openFixture(page, { kind: 'unsupported' });
   const { preview } = await openHTML(page);
   await markupPencil(preview).click();
   await expect(markupEditor(page).getByText('Preparing frame…')).toBeVisible();
@@ -738,10 +752,93 @@ test('frame markup is lazy, reuses its assets, and stages pen and text without s
   expect(sends).toEqual([]);
 });
 
+test('ordinary HTML can be marked at the current page and nested scroll positions', async ({
+  page,
+  isMobile,
+}) => {
+  const { sends, htmlRequests } = await openFixture(page);
+  const { preview, frame, field } = await openHTML(page);
+  await frame.getByRole('button', { name: 'Test' }).press('Enter');
+  const list = frame.getByRole('main');
+  await list.evaluate((node) => {
+    node.scrollTop = 100;
+    window.scrollTo(0, 280);
+  });
+  const viewport = await list.evaluate(() => [innerWidth, innerHeight]);
+  await markupPencil(preview).click();
+  const editor = markupEditor(page);
+  const frozen = editor.getByLabel('Frozen frame');
+  await expect(frozen).toBeVisible();
+  // Only the selected relay row has this colour, 20px below the viewport top.
+  const result = await frozen.evaluate((canvas: HTMLCanvasElement) => ({
+    size: [canvas.width, canvas.height],
+    row: Array.from(canvas.getContext('2d')!.getImageData(30, 40, 1, 1).data),
+  }));
+  expect(result).toEqual({ size: viewport, row: [21, 130, 121, 255] });
+  await drawPenStroke(page, frozen, isMobile);
+  await addToDraft(editor).click();
+  await expect(markedThumbnail(page)).toBeVisible();
+  await expect(field).toHaveValue('Unsaved input inside the preview');
+  expect(
+    await list.evaluate((node) => [
+      Math.round(window.scrollY),
+      Math.round(node.scrollTop),
+      window.origin,
+    ]),
+  ).toEqual([280, 100, 'null']);
+  expect(htmlRequests()).toBe(1);
+  expect(sends).toEqual([]);
+});
+
+for (const fullscreen of [false, true]) {
+  test(`closing a marked ${fullscreen ? 'fullscreen' : 'inline'} preview centers the discard choice without scrolling`, async ({
+    page,
+    isMobile,
+  }) => {
+    await openFixture(page);
+    const { preview, field } = await openHTML(page);
+    if (fullscreen) await preview.getByRole('button', { name: 'Full screen', exact: true }).click();
+    await markupPencil(preview).click();
+    const editor = markupEditor(page);
+    await drawPenStroke(page, editor.getByLabel('Frozen frame'), isMobile);
+    const close = editor.getByRole('button', { name: 'Close editor' });
+    await close.scrollIntoViewIfNeeded();
+    const scroll = () =>
+      editor.evaluate((node) => [node.scrollTop, document.getElementById('chatScroll')!.scrollTop]);
+    const before = await scroll();
+    await close.click();
+    const dialog = page.getByRole('dialog', { name: 'Discard your marks?' });
+    const keep = dialog.getByRole('button', { name: 'Keep editing' });
+    const discard = dialog.getByRole('button', { name: 'Discard', exact: true });
+    await expect(keep).toBeFocused();
+    await expect(keep).toBeInViewport({ ratio: 1 });
+    await expect(discard).toBeInViewport({ ratio: 1 });
+    expect(
+      await dialog.evaluate((node) => {
+        const box = node.getBoundingClientRect();
+        return node.matches(':modal') && Math.abs(box.top + box.bottom - innerHeight) < 2;
+      }),
+    ).toBe(true);
+    if (fullscreen) await keep.click();
+    else await page.keyboard.press('Escape');
+    await expect(dialog).toHaveCount(0);
+    await expect(close).toBeFocused();
+    expect(await scroll()).toEqual(before);
+    await expect(editor.getByRole('button', { name: 'Undo' })).toBeEnabled();
+    await close.click();
+    await discard.click();
+    await expect(editor).toHaveCount(0);
+    await expect(field).toHaveValue('Unsaved input inside the preview');
+    await expect(markupPencil(preview)).toBeFocused();
+    expect(await preview.evaluate((node) => node.matches(':modal'))).toBe(fullscreen);
+    await expect(markedThumbnail(page)).toHaveCount(0);
+  });
+}
+
 test('HTML markup falls back to a sized screenshot without replacing the sandboxed preview', async ({
   page,
 }) => {
-  const { composer, sends } = await openFixture(page);
+  const { composer, sends } = await openFixture(page, { kind: 'unsupported' });
   const { preview, field } = await openHTML(page);
   await expect(preview.locator('iframe')).toHaveAttribute('sandbox', 'allow-scripts');
   expect(await field.evaluate(() => window.origin)).toBe('null');

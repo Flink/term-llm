@@ -147,7 +147,8 @@ export async function openDocumentPreview(
     frame.title = launcher.textContent || 'HTML demo';
     frame.setAttribute('sandbox', 'allow-scripts');
     frame.setAttribute('referrerpolicy', 'no-referrer');
-    frame.src = url;
+    // Only the sandboxed view needs the in-frame snapshot helper.
+    frame.src = `${url}?preview=1`;
     preview.append(frame);
   } else {
     const body = document.createElement('div');

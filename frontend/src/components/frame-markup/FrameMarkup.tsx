@@ -42,7 +42,7 @@ export function FrameMarkup({
   const redoButton = useRef<HTMLButtonElement>(null);
   const palette = useRef<HTMLDivElement>(null);
   const swatch = useRef<HTMLButtonElement>(null);
-  const keep = useRef<HTMLButtonElement>(null);
+  const discard = useRef<HTMLDialogElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
   const ink = useRef<ReturnType<typeof createFrameInk> | null>(null);
   const saveLock = useRef(false);
@@ -87,7 +87,7 @@ export function FrameMarkup({
   }, [frame, focusOnOpen]);
 
   useLayoutEffect(() => {
-    if (confirm) keep.current?.focus(NO_SCROLL);
+    if (confirm) discard.current?.showModal();
     else if (previousFocus.current) {
       const previous = previousFocus.current;
       previousFocus.current = null;
@@ -455,7 +455,7 @@ export function FrameMarkup({
         </div>
       </div>
       {saving && (
-        <span class="frame-markup-status" role="status">
+        <span class="visually-hidden" role="status">
           Adding frame to draft…
         </span>
       )}
@@ -465,21 +465,15 @@ export function FrameMarkup({
         </p>
       )}
       {confirm && (
-        <div class="frame-markup-confirm" role="group" aria-labelledby={discardId}>
+        <dialog ref={discard} aria-labelledby={discardId} onCancel={() => setConfirm(false)}>
           <strong id={discardId}>Discard your marks?</strong>
-          <button
-            type="button"
-            ref={keep}
-            data-markup-focus=""
-            aria-describedby={discardId}
-            onClick={() => setConfirm(false)}
-          >
+          <button type="button" data-markup-focus="" onClick={() => setConfirm(false)}>
             Keep editing
           </button>
           <button type="button" class="frame-markup-discard" onClick={onClose}>
             Discard
           </button>
-        </div>
+        </dialog>
       )}
     </section>
   );

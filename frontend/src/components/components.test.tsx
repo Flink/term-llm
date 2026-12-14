@@ -13071,7 +13071,7 @@ it.each([
       fireEvent.click(button!);
       expect(await screen.findByRole('button', { name: 'Full screen' })).toHaveFocus();
       const frame = container.querySelector('iframe')!;
-      expect(frame.src).toBe(`${location.origin}${config.prefix}/media/${file}`);
+      expect(frame.src).toBe(`${location.origin}${config.prefix}/media/${file}?preview=1`);
       expect(frame).toHaveAttribute('sandbox', 'allow-scripts');
       expect(frame).toHaveAttribute('referrerpolicy', 'no-referrer');
       expect(frame).toHaveAttribute('title', 'Preview: Counter');

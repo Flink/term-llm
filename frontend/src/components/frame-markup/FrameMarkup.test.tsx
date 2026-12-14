@@ -373,7 +373,7 @@ describe('frame markup', () => {
     const label = screen.getByRole('textbox', { name: 'Frame label' });
     fireEvent.input(label, { target: { value: 'Keep me' } });
     fireEvent.click(button('Close editor'));
-    expect(button('Keep editing')).toHaveFocus();
+    expect(screen.getByRole('dialog', { name: 'Discard your marks?' })).toHaveAttribute('open');
     fireEvent.keyDown(button('Keep editing'), { key: 'Escape' });
     expect(label).toHaveFocus();
     expect(label).toHaveValue('Keep me');
