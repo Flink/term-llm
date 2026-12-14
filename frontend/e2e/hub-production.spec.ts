@@ -218,6 +218,7 @@ test('Hub Preact dashboard supports mounted refresh, registration, and node muta
   expect(await page.getByRole('dialog').textContent()).not.toContain(registrationToken);
   await page.getByRole('button', { name: 'Reveal' }).click();
   await expect(page.getByText(registrationToken)).toBeVisible();
+  await page.context().grantPermissions(['clipboard-write'], { origin: new URL(hubRoot).origin });
   await page.getByRole('button', { name: 'Copy token' }).click();
   await expect(page.getByText('Copied registration token.')).toBeVisible();
   await page.getByRole('button', { name: 'Close' }).click();

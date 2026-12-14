@@ -63,6 +63,13 @@ Object.defineProperty(window, 'matchMedia', {
   value: vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })),
 });
 Object.defineProperty(Element.prototype, 'scrollTo', { configurable: true, value: vi.fn() });
+
+// Since 31.1, jsdom only recognizes its mouse pointer. Synthetic touch events never
+// register active pointers, so match jsdom's no-op mouse capture for them too.
+// Tests that exercise capture state or failures supply their own element mocks.
+Element.prototype.setPointerCapture = () => {};
+Element.prototype.releasePointerCapture = () => {};
+
 Object.defineProperty(HTMLDialogElement.prototype, 'showModal', {
   configurable: true,
   value() {

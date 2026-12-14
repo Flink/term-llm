@@ -213,6 +213,9 @@ test('real enrollment rotates cloned sessionStorage, preserves reload lineage an
   await context.addInitScript(() => {
     // Enrollment is entirely fake; registration and WindowClients are real.
     // Never create a real PushSubscription or contact a push provider.
+    // Headless Chromium 160 can report 'denied' here even when the Permissions
+    // API reports the granted origin permission. Keep the two in sync.
+    Object.defineProperty(Notification, 'permission', { configurable: true, value: 'granted' });
     for (const [name, value] of Object.entries({
       TERM_LLM_VAPID_PUBLIC_KEY: 'AQID',
       TERM_LLM_PUSH_SUPPORTED: true,

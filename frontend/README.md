@@ -29,6 +29,11 @@ npm --prefix frontend run test:e2e
 JavaScript and TypeScript linting uses Oxlint; formatting remains in Prettier and
 CSS linting remains in Stylelint. No TypeScript 6 compatibility compiler is needed.
 
+The Preact preset pulls in `css-select` 5 through `vite-prerender-plugin`.
+We override its `css-what` dependency to 8.1.0 for selector parsing security
+fixes. Node 24 can load the ESM parser from CommonJS. Remove the override
+when the preset's dependency chain resolves a patched parser on its own.
+
 From the repository root, `scripts/browser_lifecycle_smoke.sh` builds and starts a temporary `term-llm serve web --no-auth` process and runs the Playwright chat suite. `scripts/hub_browser_lifecycle_smoke.sh` exercises the bearer-authenticated Hub dashboard and a real proxied chat node, while `scripts/hub_passkey_smoke.sh` exercises passkey setup, login, recovery, and security administration with Chromium virtual authenticators. Run `make frontend-deps` first; standalone smokes fail immediately rather than downloading dependencies implicitly. On macOS the specs use an installed Google Chrome (`/Applications` or `~/Applications`), so no `playwright install` is needed; elsewhere, the smoke scripts use a `chromium` on `PATH`. `PLAYWRIGHT_CHROMIUM_EXECUTABLE=/path/to/browser` overrides both. CI installs the Playwright-pinned browser.
 
 The chat smoke runs mocked specs with `TERM_LLM_SMOKE_WORKERS` workers (default 4), then `real-server.spec.ts` and `webmcp.spec.ts` in one worker because they drive real provider runs on the shared fixture server. Smokes that delete their results default `TERM_LLM_E2E_ARTIFACTS=off` so green runs skip per-test trace and video recording; set it to `on` when you need them. `TERM_LLM_SMOKE_BINARY=/path/to/binary` (a `go build -tags browserfixture` binary) makes the chat, Hub and extension smokes skip their own asset and Go builds. The `iphone` project only runs specs whose titles mention iPhone or pinch; `mobile` covers generic touch layouts. Test browsers keep notifications inside Chromium instead of the desktop notification service.

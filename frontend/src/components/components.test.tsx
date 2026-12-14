@@ -31,21 +31,12 @@ import * as clipboard from '../platform/clipboard';
 import * as imageClipboard from '../platform/clipboard-image';
 import type { MentionSearchResponse } from '../domain/completions';
 
-// jsdom uses a native interval for its animation-frame and focus-fixup loop.
-// If that interval starts under fake timers, restoring real timers can discard
-// it while jsdom still thinks it is running, hanging later frame callbacks.
-vi.setConfig({
-  fakeTimers: {
-    toFake: [
-      'Date',
-      'performance',
-      'setTimeout',
-      'clearTimeout',
-      'requestAnimationFrame',
-      'cancelAnimationFrame',
-    ],
-  },
-});
+// jsdom shares one timeout across frames and focus updates. Restoring real
+// timers can discard that timeout and stall every subsequent frame. Schedule
+// each frame independently so fake timers only affect the current test.
+window.requestAnimationFrame = (callback) =>
+  window.setTimeout(() => callback(performance.now()), 16);
+window.cancelAnimationFrame = (id) => window.clearTimeout(id);
 
 const config: AppConfig = {
   prefix: '/ui',
