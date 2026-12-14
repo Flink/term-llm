@@ -233,6 +233,28 @@ describe('exchangesView', () => {
     expect(root).toHaveTextContent('token endpoint returned 400 invalid_grant');
   });
 
+  it('shows the saved test result in the header and list without claiming a cached token', async () => {
+    const { root, api } = setup(makeState({ exchange_status: {} }));
+    vi.spyOn(api, 'testExchange')
+      .mockResolvedValueOnce({ ok: true })
+      .mockResolvedValueOnce({ ok: false, error: 'invalid_grant' });
+    const run = () => fireEvent.click(getByRole(root, 'button', { name: 'Test exchange' }));
+    const item = () => root.querySelector('[data-exchange="analytics-reader"]')!;
+    expect(root).toHaveTextContent('On demand');
+    run();
+    await waitFor(() => expect(root).toHaveTextContent('Test passed'));
+    expect(root.querySelector('.provider-detail-title .provider-dot-green')).not.toBeNull();
+    expect(item().querySelector('.provider-dot-green')).not.toBeNull();
+    expect(root).toHaveTextContent('No token cached');
+    expect(root).toHaveTextContent('Issued on demand');
+    fireEvent.click(getByRole(root, 'button', { name: 'Dismiss' }));
+    expect(root).toHaveTextContent('Test passed');
+    run();
+    await waitFor(() => expect(root).toHaveTextContent('Exchange test failed'));
+    expect(root).not.toHaveTextContent('Test passed');
+    expect(item().querySelector('.provider-dot-red')).not.toBeNull();
+  });
+
   it('runs a live Overview test exchange and shows success and failure traces', async () => {
     const { root, api } = setup();
     const testSpy = vi

@@ -23,6 +23,7 @@ import {
   resolvedIssuer,
   structuredSecrets,
   urlHostname,
+  type ExchangeStatusView,
   type ExchangeTemplate,
 } from './exchange-model';
 import { renderExchangeTestResult, renderLiveExchangeError } from './exchange-trace';
@@ -297,6 +298,22 @@ export function exchangesView(
     return view;
   }
 
+  // Tests belong to this saved configuration snapshot, not the live token cache.
+  const tested = new Map<string, boolean>();
+  function summaryFor(name: string): ExchangeStatusView {
+    const live = exchangeStatusSummary(state.exchange_status?.[name]);
+    const passed = tested.get(name);
+    if (passed === undefined || (passed && live.dot !== 'grey')) return live;
+    const badge = passed ? 'Test passed' : 'Test failed';
+    return {
+      ...live,
+      dot: passed ? 'green' : 'red',
+      dotLabel: `Status: ${badge.toLowerCase()}, ${live.meta}`,
+      badge,
+      badgeTone: passed ? 'ok' : 'red',
+    };
+  }
+
   const detailSlot = el('div');
   detailSlot.className = 'provider-detail-slot';
   detailControl.clear = () => detailSlot.replaceChildren();
@@ -339,23 +356,21 @@ export function exchangesView(
           checking.className = 'provider-note';
           testOut.replaceChildren(checking);
           void context.run(async () => {
+            let result;
             try {
-              const result = await api.testExchange(exchange);
-              testOut.replaceChildren(renderExchangeTestResult(exchange, result, { status }));
+              result = await api.testExchange(exchange);
             } catch (error) {
-              if (error instanceof ProxyAPIError && error.status === 400) {
-                testOut.replaceChildren(
-                  renderExchangeTestResult(
-                    exchange,
-                    { ok: false, error: error.message },
-                    { status },
-                  ),
-                );
-                return;
+              if (!(error instanceof ProxyAPIError && error.status === 400)) {
+                testOut.replaceChildren();
+                throw error;
               }
-              testOut.replaceChildren();
-              throw error;
+              result = { ok: false, error: error.message };
             }
+            if (!detailSlot.contains(pane)) return;
+            tested.set(name, result.ok);
+            updateTitle();
+            renderListItems();
+            testOut.replaceChildren(renderExchangeTestResult(exchange, result, { status }));
           }, overviewTest);
         })
       : undefined;
@@ -369,15 +384,17 @@ export function exchangesView(
     const detailHeading = el('h2', name);
     detailHeading.tabIndex = -1;
     detailHeading.dataset.focus = `exchange:${name}`;
-    const pill = el('span', summary.badge);
-    pill.className =
-      summary.badgeTone === 'red'
-        ? 'provider-status provider-status-red'
-        : summary.badgeTone === 'ok'
-          ? 'provider-status exchange-status-ok'
-          : 'provider-status';
-    const titleRow = el('div', statusDot(summary.dot, summary.dotLabel), detailHeading, pill);
+    const titleRow = el('div');
     titleRow.className = 'provider-detail-title';
+    function updateTitle() {
+      const current = summaryFor(name);
+      const pill = el('span', current.badge);
+      pill.className = 'provider-status';
+      if (current.badgeTone === 'red') pill.classList.add('provider-status-red');
+      if (current.badgeTone === 'ok') pill.classList.add('exchange-status-ok');
+      titleRow.replaceChildren(statusDot(current.dot, current.dotLabel), detailHeading, pill);
+    }
+    updateTitle();
     const meta = el('p', el('span', 'OAuth 2.0 JWT bearer'), el('span', summary.meta));
     meta.className = 'provider-detail-meta';
     const headerRow = el('div', el('div', titleRow, meta));
@@ -691,7 +708,7 @@ export function exchangesView(
     emptyFilter.hidden = visible.length > 0;
     itemsWrap.replaceChildren(
       ...visible.map(([name, exchange]) => {
-        const status = exchangeStatusSummary(state.exchange_status?.[name]);
+        const status = summaryFor(name);
         const count = relaysUsingExchange(state, name).length;
         const countLabel = count ? `${count} ${count === 1 ? 'relay' : 'relays'}` : 'Unused';
         const item = button('', () => {
