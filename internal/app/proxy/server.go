@@ -60,6 +60,7 @@ type Service struct {
 	opts              Options
 	adminHash         string
 	adminHashBytes    []byte
+	importKey         string
 	passkey           *proxyPasskeys
 	transport         *http.Transport
 	copyBuffers       *copybuf.Pool
@@ -135,7 +136,7 @@ func Open(opts Options) (*Service, error) {
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("load proxy admin API keys: %w", err), st.close())
 	}
-	s := &Service{store: st, opts: opts, adminHash: adminHash, adminHashBytes: []byte(adminHash), copyBuffers: copybuf.New(opts.MaxConcurrent), slots: make(chan struct{}, opts.MaxConcurrent), sessions: map[string]session{}, adminKeyUses: adminKeyRegistry{uses: keyUses}}
+	s := &Service{store: st, opts: opts, adminHash: adminHash, adminHashBytes: []byte(adminHash), importKey: randomToken(""), copyBuffers: copybuf.New(opts.MaxConcurrent), slots: make(chan struct{}, opts.MaxConcurrent), sessions: map[string]session{}, adminKeyUses: adminKeyRegistry{uses: keyUses}}
 	s.transport = &http.Transport{Proxy: nil, DialContext: (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext, DisableCompression: true, ForceAttemptHTTP2: true, TLSHandshakeTimeout: 15 * time.Second, IdleConnTimeout: 90 * time.Second, MaxIdleConns: 128, MaxIdleConnsPerHost: 16, MaxConnsPerHost: opts.MaxConcurrent, MaxResponseHeaderBytes: 1 << 20}
 	s.payloadDebug, err = openPayloadDebugger(opts)
 	if err != nil {

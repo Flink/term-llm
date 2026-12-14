@@ -46,3 +46,21 @@ it('uses bounded curated errors for the editor without retrying conflicts', asyn
   ).rejects.toMatchObject({ status: 409, message: error });
   expect(fetcher).toHaveBeenCalledOnce();
 });
+
+it('rejects empty and non-YAML exports before a destructive import can proceed', async () => {
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(
+      new Response('<html>Sign in</html>', { headers: { 'Content-Type': 'text/html' } }),
+    )
+    .mockResolvedValueOnce(new Response('', { headers: { 'Content-Type': 'application/yaml' } }))
+    .mockResolvedValueOnce(
+      new Response('routes: []', {
+        headers: { 'Content-Type': 'application/yaml; charset=utf-8' },
+      }),
+    );
+  const api = new ProxyClient(fetcher);
+  await expect(api.exportYAML()).rejects.toThrow(/export/i);
+  await expect(api.exportYAML()).rejects.toThrow(/export/i);
+  await expect(api.exportYAML()).resolves.toBe('routes: []');
+});

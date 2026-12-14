@@ -14,6 +14,16 @@ import (
 // surfaced. A profiled route needs a provider entry, but a correctly declared
 // hand-made route may omit its profile.
 func CheckLegacyFile(raw []byte) error {
+	return checkLegacyFile(raw, false)
+}
+
+// CheckLegacyFragment permits a route to reference an existing provider. The
+// complete merged configuration must still pass normal structural validation.
+func CheckLegacyFragment(raw []byte) error {
+	return checkLegacyFile(raw, true)
+}
+
+func checkLegacyFile(raw []byte, fragment bool) error {
 	var file struct {
 		Routes []struct {
 			Name, Provider, Profile string
@@ -31,7 +41,7 @@ func CheckLegacyFile(raw []byte) error {
 		switch {
 		case r.Provider == "":
 			missing = append(missing, "provider and its providers entry")
-		case file.Providers[r.Provider] == nil:
+		case !fragment && file.Providers[r.Provider] == nil:
 			missing = append(missing, fmt.Sprintf("providers entry %q", publicName(r.Provider)))
 		case oldHintFields(file.Providers[r.Provider]):
 			missing = append(missing, fmt.Sprintf("stored providers entry %q (move hints under client)", publicName(r.Provider)))

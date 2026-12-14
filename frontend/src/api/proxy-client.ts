@@ -347,6 +347,21 @@ export interface ProxyProviderCheck {
   message: string;
 }
 
+export interface ProxyImport {
+  revision: number;
+  yaml: string;
+  mode: 'merge' | 'replace';
+}
+
+export interface ProxyImportPreview {
+  added: string[];
+  changed: string[];
+  removed: string[];
+  grants_lost: string[];
+  destinations: string[];
+  token: string;
+}
+
 export interface ProxyState {
   accounts?: ProxyAccount[];
   providers: ProxyProvider[];
@@ -765,7 +780,17 @@ export class ProxyClient {
         response.status === 503 ? (response.headers.get('Retry-After') ?? undefined) : undefined,
       );
     }
-    if (text) return (await response.text()) as T;
+    if (text) {
+      const contents = await response.text();
+      if (
+        path === 'export' &&
+        (!contents.trim() ||
+          !/^(application|text)\/yaml(?:\s*;|$)/i.test(response.headers.get('Content-Type') ?? ''))
+      ) {
+        throw new Error('Configuration export failed: expected a YAML file.');
+      }
+      return contents as T;
+    }
     if (response.status === 204) return undefined as T;
     const raw = await response.text();
     return (raw ? JSON.parse(raw) : undefined) as T;
@@ -1142,8 +1167,15 @@ export class ProxyClient {
   requestExport(filters: RequestFilters): Promise<string> {
     return this.request(`requests/export?${this.query(filters)}`, 'GET', undefined, true);
   }
-  importYAML(revision: number, yaml: string): Promise<void> {
-    return this.request('import', 'POST', { revision, yaml });
+  previewYAML(config: ProxyImport): Promise<ProxyImportPreview> {
+    return this.request('import', 'POST', { ...config, preview: true });
+  }
+  importYAML(
+    config: ProxyImport,
+    token: string,
+    confirmation?: 'REPLACE',
+  ): Promise<{ revision: number }> {
+    return this.request('import', 'POST', { ...config, token, confirmation });
   }
   exportYAML(): Promise<string> {
     return this.request('export', 'GET', undefined, true);

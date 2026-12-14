@@ -76,7 +76,7 @@ func testSRVGrantUpgrade(t *testing.T, composite bool, oldOrigin, restartOrigin,
 		paths = []string{"/svc/named/probe", "/svc/probe"}
 	}
 	w := httptest.NewRecorder()
-	s.updateConfig(w, fixtureProviders(Config{Routes: []Route{r}}), s.snap.revision)
+	s.commitConfig(w, fixtureProviders(Config{Routes: []Route{r}}), s.snap.revision, nil)
 	if w.Code != http.StatusOK {
 		t.Fatalf("save DB-managed route: %d %s", w.Code, w.Body)
 	}

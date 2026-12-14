@@ -53,6 +53,7 @@ One line per root-module package, generated from package doc comments by `make d
 - `internal/app/proxy/providerplan` — builds and validates candidate proxy provider routes without activating them.
 - `internal/app/proxy/requesthistory` — builds indexed query predicates for proxy request history.
 - `internal/app/proxy/requestmeta` — passively observes bounded, allowlisted HTTP inference settings.
+- `internal/app/proxy/routeconfig` — decodes proxy configuration and plans non-destructive YAML imports.
 - `internal/app/proxy/secretbox` — provides AEAD-encrypted custody for structured proxy signing secrets.
 - `internal/app/proxy/usagetap` — observes bounded provider response events without I/O or retaining response bodies.
 - `internal/app/proxyconnect` — provides local-only undo of legacy Claude Code settings enrollment, preserving unrelated edits and native credentials.

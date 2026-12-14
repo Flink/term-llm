@@ -95,17 +95,24 @@ API endpoints, JSON fields and `caller_auth` configuration compatible. Legacy
 `X-CSRF-Token` and same-origin session credentials. Configuration writes submit the loaded revision; conflicts require explicit refresh.
 File-managed routes and file-sourced secrets are read-only, with explicit file
 reload; stored secrets remain rotatable. The UI cannot edit file references.
-The **Admin** tab owns configuration download and confirmed YAML replacement
-(file up to 1 MiB, or select **Paste YAML**). Configuration controls are directly
-visible, without nested disclosures. The server parses YAML; this is configuration
-transfer, not a full backup.
+The **Admin** tab owns configuration download and YAML import (file or paste,
+up to 1 MiB). **Merge** is additive and rejects conflicting definitions. Both
+modes post `{revision, yaml, mode, preview: true}` to `/_proxy/api/import` for a
+server-validated preview. Apply posts the same revision, YAML and mode with the
+returned `token` instead of `preview`. A stale revision, changed input or missing
+preview cannot commit. **Replace** also requires `confirmation: "REPLACE"` and
+the UI gates confirmation on a separate **Download backup** step. Validate the
+export response and ask the operator to verify the file was saved; browser
+saves cannot be confirmed programmatically. Configuration exports exclude
+stored credentials and approvals. Keep previews in memory
+only and invalidate them on every input, source or mode change.
 
 **Admin → Request headers** edits the proxy-wide `strip_request_headers` list
 with a revisioned `PUT /_proxy/api/strip-request-headers`. The optional quick-add
 buttons only insert editable names into the draft. Never save preset IDs or send
 an update just because a preset was clicked. File mode shows the active list
-read-only. Route edits and imports without the key retain the list; explicit
-`[]` clears it. The proxy adds configured upstream headers after filtering.
+read-only. Route edits and imports without the key retain the list. Only
+**Replace** can clear existing rules with `[]` during import. The proxy adds configured upstream headers after filtering.
 
 The Providers page uses stored provider IDs, families, status and per-route
 capabilities from state. Family sections paginate independently. **Client

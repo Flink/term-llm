@@ -336,8 +336,9 @@ routes:
       - GET /queries/*
 ```
 
-For Admin import, store the JSON secret first and use
-`analytics-sa: {format: json, stored: analytics-sa}`. For PEM, omit `key_field`
+For **Admin → Import configuration**, store the JSON secret first and use
+`analytics-sa: {format: json, stored: analytics-sa}`. Choose **Merge** to add
+this example alongside your other providers. For PEM, omit `key_field`
 and `kid`, and use a literal `iss` rather than `iss_field`. Only `client_email`,
 `client_id`, `issuer`, `project_id`, `private_key_id` and `kid` are available
 as public metadata fields. Treat claim settings as public configuration. The
@@ -390,7 +391,7 @@ secrets:
     file: /run/secrets/forum-key
 ```
 
-For **Admin** YAML import, store the key under **Credentials → Secrets** first and use
+For **Admin → Import configuration → Merge**, store the key under **Credentials → Secrets** first and use
 `forum-key: {stored: forum-key}` under `secrets` instead of a file reference.
 Clients call `https://proxy.example.com/forum/t/123` with their proxy token in
 `Api-Key` (no prefix), not the upstream key.
@@ -1219,16 +1220,57 @@ can send any available key to an upstream they choose. Restrict route editing to
 trusted administrators. Client grants still pin the upstream origin and base
 path and the secret name; clients cannot redirect the key.
 
-YAML import/export contains definitions and references, not stored secret values,
-client tokens, passkeys or history. Only operator-authored files may introduce
-private regular secret files (maximum 16 KiB, trailing newlines removed).
+### Importing YAML without losing providers
+
+To add a provider, open **Admin → Import configuration**, leave **Merge**
+selected and choose a file or **Paste YAML** (up to 1 MiB). Click **Preview
+import**. The server validates the combined configuration without saving it.
+Check the names under **Added**, the upstream origins and credential references,
+then click **Apply merge**. Approve clients
+for the new routes separately.
+
+- **Merge** keeps omitted providers, routes, defaults, exchanges, secret
+  references, money settings and request header rules. It adds new names and
+  accepts identical entries. Conflicting definitions block the entire merge.
+  Once a route exists, Merge cannot introduce or change proxy-wide header rules
+  or money settings. Edit those separately. Rename or omit conflicting entries,
+  or edit the existing provider directly. Empty `routes: []` never deletes routes in Merge.
+- **Replace** is for a complete configuration, not a snippet. It requires a
+  `routes` list (`routes: []` removes **all** routes). Review the names being
+  removed or changed and the routes that will lose approvals. Non-relay routes
+  that keep their names and remain non-relay retain approvals, even if their
+  upstream changes. Check **Route destinations and credentials** carefully;
+  the preview hides paths and literal values. Click **Download backup**. Check that your browser saved
+  `routes-before-replace.yaml` before typing `REPLACE` and clicking **Apply
+  replacement**. If fetching the export fails, replacement stops.
+
+The resulting YAML export must fit the 1 MiB import limit. Replace also checks
+that the pre-replacement export fits this limit. A browser can block or cancel a
+save without notifying the proxy, so verify the file yourself.
+
+For automation, send `POST /_proxy/api/import` with `revision` from the current
+admin state, `yaml` as a string, `mode` (`merge` or `replace`) and `preview: true`.
+Review the response. To apply, repeat the same request with the returned `token`
+in place of `preview`. For replacement, first save `GET /_proxy/api/export` and
+include `confirmation: "REPLACE"` in the apply request. Legacy one-step imports
+are rejected. Refresh and preview again if the configuration changed.
+
+If you accidentally removed providers, download the current configuration
+first. **Merge** the missing definitions and dependencies from a previous
+export, then reapprove the affected clients. YAML contains definitions and
+references, not stored secret values, client tokens, grants, passkeys or
+history. Removing a reference does not delete its stored credential. There is
+no automatic server-side YAML history. Only operator-authored files may
+introduce private regular secret files (maximum 16 KiB, trailing newlines removed).
 
 **Admin** exports [request header rules](#removing-incoming-request-headers)
-as `strip_request_headers`, including `[]` if none are configured. Importing a
-list replaces the rules; importing `[]` clears them. Importing an older file
-without the key leaves the current rules alone. Before rolling back, note that
+as `strip_request_headers`, including `[]` if none are configured. In **Replace**,
+a list replaces the rules and `[]` clears them. Omitting this key keeps current
+rules in either mode. Before rolling back, note that
 older binaries reject this YAML key. In UI-managed mode they ignore stored
 rules immediately and drop them on the next configuration save.
+
+### Operator-managed configuration
 
 With `--config ./proxy.yaml`, routes and header rules are read-only in the UI.
 The complete file is authoritative: omitting `strip_request_headers` means no
@@ -1326,7 +1368,9 @@ secrets:
 ```
 
 Discovery runs on startup, when saving routes, and on operator file **Reload**,
-not on each request or when rotating a secret. If discovery fails, the new
+not on each request or when rotating a secret. Admin YAML imports retain pinned
+answers for existing SRV references. If a new reference resolves differently
+between preview and apply, preview again. If discovery fails, the new
 configuration is rejected and any active routes stay unchanged. The upstream
 portion of a client approval uses the exact configured `srv://` string, not
 the selected host or port. This also applies to trusted-account routes, which

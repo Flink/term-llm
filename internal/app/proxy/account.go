@@ -19,14 +19,6 @@ import (
 	"golang.org/x/net/http/httpguts"
 )
 
-// AccountRef is operator-file-only, read once for a previously unknown name.
-// Remove the source login after importing rotating credentials: this is a move,
-// not a safe way to share a single-use refresh token between two installations.
-type AccountRef struct {
-	Kind string `json:"kind" yaml:"kind"`
-	File string `json:"file" yaml:"file"`
-}
-
 type accountCredentials struct {
 	Mode            string   `json:"mode,omitempty"`
 	AccessToken     string   `json:"access_token,omitempty"`

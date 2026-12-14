@@ -184,9 +184,13 @@ func migrateSharedNativeAccounts(tx sqliteutil.Executor) error {
 
 // decodeCurrentConfig rejects legacy YAML before the strict decoder reports
 // unknown fields. The size bound also applies to the lenient pre-parse.
-func decodeCurrentConfig(data []byte) (Config, error) {
+func decodeCurrentConfig(data []byte, fragment bool) (Config, error) {
 	if len(data) <= maxConfig {
-		if err := legacyconfig.CheckLegacyFile(data); err != nil {
+		check := legacyconfig.CheckLegacyFile
+		if fragment {
+			check = legacyconfig.CheckLegacyFragment
+		}
+		if err := check(data); err != nil {
 			return Config{}, err
 		}
 	}

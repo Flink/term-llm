@@ -67,7 +67,8 @@ func TestMoneySettingsConfigImportExportStateAndRestartAgree(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rr = adminRequest(s, "POST", "import", map[string]any{"revision": s.snap.revision, "yaml": string(exported)}, cookie, csrf)
+	_, req := previewImport(t, s, cookie, csrf, "replace", string(exported))
+	rr = adminRequest(s, "POST", "import", req, cookie, csrf)
 	if rr.Code != 200 {
 		t.Fatal(rr.Code, rr.Body.String())
 	}
@@ -85,7 +86,8 @@ func TestMoneySettingsConfigImportExportStateAndRestartAgree(t *testing.T) {
 	// Export transfers the price evidence that is actually used on a fresh box.
 	other := testService(t)
 	otherCookie, otherCSRF := loginAdmin(t, other)
-	rr = adminRequest(other, "POST", "import", map[string]any{"revision": other.snap.revision, "yaml": string(exported)}, otherCookie, otherCSRF)
+	_, req = previewImport(t, other, otherCookie, otherCSRF, "merge", string(exported))
+	rr = adminRequest(other, "POST", "import", req, otherCookie, otherCSRF)
 	if rr.Code != 200 {
 		t.Fatal(rr.Code, rr.Body.String())
 	}
@@ -120,7 +122,7 @@ func TestMoneySettingsAndConfigurationRollBackTogether(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				body = map[string]any{"revision": revision, "yaml": string(raw)}
+				_, body = previewImport(t, s, cookie, csrf, "replace", string(raw))
 			}
 			rr := adminRequest(s, method, path, body, cookie, csrf)
 			if rr.Code != 503 {

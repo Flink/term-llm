@@ -266,15 +266,27 @@ test('Admin shows file-managed request headers read-only on narrow screens', asy
   await page.screenshot({ path: testInfo.outputPath('admin-file-headers.png'), fullPage: true });
 });
 
-test('Admin separates configuration download from replacement without nested disclosures', async ({
+test('Admin previews YAML, backs up and replaces only after typed confirmation', async ({
   page,
 }, testInfo) => {
   const yaml = 'routes: []\n';
   await page.route('http://proxy.test/_proxy/api/export', (route) =>
     route.fulfill({ contentType: 'text/yaml', body: yaml }),
   );
-  await page.route('http://proxy.test/_proxy/api/import', (route) =>
-    route.fulfill({ json: { ok: true } }),
+  const endpoint = 'http://proxy.test/_proxy/api/import';
+  await page.route(endpoint, (route) =>
+    route.fulfill({
+      json: route.request().postDataJSON().preview
+        ? {
+            added: [],
+            changed: [],
+            removed: ['Provider: old', 'Route: example'],
+            grants_lost: ['example'],
+            destinations: [],
+            token: 'reviewed',
+          }
+        : { revision: 2 },
+    }),
   );
   await page.goto('http://proxy.test/_proxy/?tab=admin');
   await expect(page.getByRole('heading', { name: 'Admin', exact: true })).toBeVisible();
@@ -282,7 +294,7 @@ test('Admin separates configuration download from replacement without nested dis
     page.getByRole('heading', { name: 'Download configuration', exact: true }),
   ).toBeVisible();
   await expect(
-    page.getByRole('heading', { name: 'Replace route configuration', exact: true }),
+    page.getByRole('heading', { name: 'Import configuration', exact: true }),
   ).toBeVisible();
   await expect(page.getByText(/not a full backup/i)).toBeVisible();
   await expect(page.getByLabel('YAML file', { exact: true })).toBeVisible();
@@ -305,13 +317,35 @@ test('Admin separates configuration download from replacement without nested dis
     buffer: Buffer.from(yaml),
   });
   await page.screenshot({ path: testInfo.outputPath('configuration-file.png'), fullPage: true });
-  page.once('dialog', async (dialog) => {
-    expect(dialog.message()).toContain('lose client grants');
-    await dialog.accept();
+  const mode = page.getByLabel('Import mode', { exact: true });
+  await expect(mode).toHaveValue('merge');
+  await mode.selectOption('replace');
+  const preview = page.waitForRequest(endpoint);
+  await page.getByRole('button', { name: 'Preview import' }).click();
+  const config = { revision: 1, yaml, mode: 'replace' };
+  expect((await preview).postDataJSON()).toEqual({ ...config, preview: true });
+  await expect(page.getByText('Provider: old', { exact: true })).toBeVisible();
+  await expect(
+    page.getByText('Any client approvals for these routes will be removed'),
+  ).toBeVisible();
+  const apply = page.getByRole('button', { name: 'Apply replacement' });
+  await expect(apply).toBeDisabled();
+  const confirmation = page.getByLabel('Type REPLACE to confirm');
+  await expect(confirmation).toBeDisabled();
+  const backup = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download backup' }).click();
+  const saved = await backup;
+  expect(saved.suggestedFilename()).toBe('routes-before-replace.yaml');
+  expect(readFileSync((await saved.path())!, 'utf8')).toBe(yaml);
+  await expect(apply).toBeDisabled();
+  await confirmation.fill('REPLACE');
+  const replacement = page.waitForRequest(endpoint);
+  await apply.click();
+  expect((await replacement).postDataJSON()).toEqual({
+    ...config,
+    token: 'reviewed',
+    confirmation: 'REPLACE',
   });
-  const replacement = page.waitForRequest('http://proxy.test/_proxy/api/import');
-  await page.getByRole('button', { name: 'Replace routes from YAML' }).click();
-  expect((await replacement).postDataJSON()).toEqual({ revision: 1, yaml });
   await expect(page.locator('#proxy-app > [role="status"]')).toContainText(
     'Configuration imported',
   );

@@ -14,6 +14,7 @@ import {
   type ProxyAdminRoute,
   type ProxyState,
 } from '../src/api/proxy-client';
+import * as dom from './dom';
 import { mountProxy } from './app';
 import { openProvider, providerItem } from './provider-test-helpers';
 import { callerCurl } from './security';
@@ -49,8 +50,8 @@ function state(overrides: Partial<ProxyState> = {}): ProxyState {
 // Route-editor tests opt into the preserved legacy link; Home has its own suite.
 beforeEach(() => window.history.replaceState(null, '', '/?tab=routes'));
 const disposals: (() => void)[] = [];
-function setup(snapshot = state()) {
-  const api = new ProxyClient(vi.fn());
+function setup(snapshot = state(), fetcher: typeof fetch = vi.fn()) {
+  const api = new ProxyClient(fetcher);
   vi.spyOn(api, 'authStatus').mockResolvedValue({
     auth: 'bearer',
     setup_required: false,
@@ -498,7 +499,7 @@ describe('proxy admin DOM', () => {
     expect(queryByRole(root, 'button', { name: 'Add provider' })).toBeNull();
     await click(root, 'Admin');
     expect(queryByRole(root, 'button', { name: 'Download routes.yaml' })).not.toBeNull();
-    expect(queryByRole(root, 'button', { name: 'Replace routes from YAML' })).toBeNull();
+    expect(queryByRole(root, 'button', { name: 'Preview import' })).toBeNull();
     expect(root.textContent).toContain('Edit that file and use Reload file');
     await click(root, 'Credentials');
     expect(queryByRole(root, 'button', { name: 'Replace key' })).toBeNull();
@@ -771,12 +772,12 @@ describe('proxy configuration and credential operations', () => {
     const { root } = setup();
     await click(root, 'Add provider');
     expect(queryByRole(root, 'button', { name: 'Download routes.yaml' })).toBeNull();
-    expect(queryByRole(root, 'button', { name: 'Replace routes from YAML' })).toBeNull();
+    expect(queryByRole(root, 'button', { name: 'Preview import' })).toBeNull();
     expect(root.querySelector('input[type=file], textarea')).toBeNull();
     await click(root, 'Admin');
     expect(getByRole(root, 'heading', { name: 'Admin' })).toBeVisible();
     expect(getByRole(root, 'button', { name: 'Download routes.yaml' })).toBeVisible();
-    expect(getByRole(root, 'button', { name: 'Replace routes from YAML' })).toBeVisible();
+    expect(getByRole(root, 'button', { name: 'Preview import' })).toBeVisible();
     expect(root.querySelector('main details')).toBeNull();
     const source = getByLabelText(root, 'Import source') as HTMLSelectElement;
     expect([...source.options].map((option) => option.text)).toEqual(['File', 'Paste YAML']);
@@ -789,69 +790,175 @@ describe('proxy configuration and credential operations', () => {
     expect(getByLabelText(root, 'YAML file')).toBeVisible();
     expect(getByLabelText(root, 'Route configuration YAML')).not.toBeVisible();
   });
-  it('imports secret-free YAML with revision and explicit confirmation', async () => {
-    const { root, api } = setup();
-    const importYAML = vi.spyOn(api, 'importYAML').mockResolvedValue();
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
-    await waitFor(() => expect(root.textContent).toContain('Add your first provider'));
-    await click(root, 'Admin');
-    const rulesPolicy =
-      'Import replaces header rules only if strip_request_headers is present. An empty list clears them.';
-    expect(root).toHaveTextContent(rulesPolicy);
-    expect(root).toHaveTextContent('Export routes, request header rules and secret references');
+  const noChanges = {
+    added: [],
+    changed: [],
+    removed: [],
+    grants_lost: [],
+    destinations: [],
+    token: 'preview-token',
+  };
+  const addition = { ...noChanges, added: ['Provider: new'] };
+  function paste(root: HTMLElement, value: string) {
     fireEvent.change(getByLabelText(root, 'Import source'), { target: { value: 'paste' } });
-    fireEvent.input(getByLabelText(root, 'Route configuration YAML'), {
-      target: { value: 'routes: []\nstrip_request_headers: []' },
-    });
-    await click(root, 'Replace routes from YAML');
+    fireEvent.input(getByLabelText(root, 'Route configuration YAML'), { target: { value } });
+  }
+  it('previews a merge by default and applies only the reviewed YAML and token', async () => {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json(addition))
+      .mockResolvedValueOnce(Response.json({ revision: 8 }));
+    const { root } = setup(state(), fetcher);
+    await click(root, 'Admin');
+    expect(getByLabelText(root, 'Import mode')).toHaveValue('merge');
+    const config = { revision: 7, mode: 'merge', yaml: 'providers: [{name: new}]' };
+    paste(root, config.yaml);
+    await click(root, 'Preview import');
+    await waitFor(() => expect(root).toHaveTextContent('Provider: new'));
+    expect(root).toHaveTextContent('1 added · 0 changed · 0 removed');
+    expect(fetcher).toHaveBeenCalledOnce();
+    expect(queryByLabelText(root, /Type REPLACE/)).toBeNull();
+    await click(root, 'Apply merge');
     await waitFor(() =>
       expect(root.querySelector(':scope > [role=status]')).toHaveTextContent(
         'Configuration imported. Review client grants.',
       ),
     );
-    expect(importYAML).toHaveBeenCalledWith(7, 'routes: []\nstrip_request_headers: []');
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining(rulesPolicy));
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    for (const [i, body] of [
+      { ...config, preview: true },
+      { ...config, token: addition.token },
+    ].entries()) {
+      const [url, request] = fetcher.mock.calls[i];
+      expect(url).toBe('/_proxy/api/import');
+      expect(request?.method).toBe('POST');
+      expect(JSON.parse(String(request?.body))).toEqual(body);
+    }
   });
-  it('replaces routes from a selected file without opening the paste editor', async () => {
+  it('does not offer apply for an identical merge or a named conflict', async () => {
     const { root, api } = setup();
-    const importYAML = vi.spyOn(api, 'importYAML').mockResolvedValue();
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
-    await waitFor(() => expect(root.textContent).toContain('Add your first provider'));
+    vi.spyOn(api, 'previewYAML')
+      .mockResolvedValueOnce(noChanges)
+      .mockRejectedValueOnce(new ProxyAPIError(409, 'Provider: example conflicts'));
     await click(root, 'Admin');
-    expect(root.textContent).toContain('This is not a full backup');
-    expect(getByLabelText(root, 'Route configuration YAML')).not.toBeVisible();
-    const file = new File(['routes: []'], 'routes.yaml', { type: 'text/yaml' });
-    Object.defineProperty(file, 'text', { value: vi.fn().mockResolvedValue('routes: []') });
-    fireEvent.change(getByLabelText(root, 'YAML file'), { target: { files: [file] } });
-    await click(root, 'Replace routes from YAML');
-    await waitFor(() => expect(importYAML).toHaveBeenCalledWith(7, 'routes: []'));
-    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('lose client grants'));
+    paste(root, 'routes: []');
+    await click(root, 'Preview import');
+    await waitFor(() => expect(root).toHaveTextContent('No changes to apply.'));
+    expect(queryByRole(root, 'button', { name: 'Apply merge' })).toBeNull();
+    await click(root, 'Preview import');
+    await waitFor(() => expect(root).toHaveTextContent('Provider: example conflicts'));
+    expect(root).not.toHaveTextContent('No changes to apply.');
+    expect(queryByRole(root, 'button', { name: 'Apply merge' })).toBeNull();
   });
-  it('warns about clearing active header rules and honours import cancellation', async () => {
-    const { root, api } = setup(state({ strip_request_headers: ['X-Employee', 'X-Edge-*'] }));
-    const importYAML = vi.spyOn(api, 'importYAML');
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
-    await waitFor(() => expect(root.textContent).toContain('Add your first provider'));
-    await click(root, 'Admin');
-    fireEvent.change(getByLabelText(root, 'Import source'), { target: { value: 'paste' } });
-    fireEvent.input(getByLabelText(root, 'Route configuration YAML'), {
-      target: { value: 'routes: []\nstrip_request_headers: []' },
+  it('requires exact confirmation and a successful backup before replacing from a file', async () => {
+    const { root, api } = setup();
+    const backup = vi
+      .spyOn(api, 'exportYAML')
+      .mockRejectedValueOnce(new Error('Export failed'))
+      .mockResolvedValue('original');
+    const download = vi.spyOn(dom, 'download').mockImplementation(() => {});
+    const apply = vi.spyOn(api, 'importYAML').mockResolvedValue({ revision: 8 });
+    vi.spyOn(api, 'previewYAML').mockResolvedValue({
+      ...noChanges,
+      changed: ['Request header rules'],
+      destinations: ['service: https://old.example → https://new.example; approvals kept'],
+      removed: ['Provider: old', 'Route: example'],
+      grants_lost: ['example'],
     });
-    await click(root, 'Replace routes from YAML');
-    await waitFor(() => expect(confirm).toHaveBeenCalledOnce());
-    expect(confirm).toHaveBeenCalledWith(
-      expect.stringContaining(
-        'Active header rules: 2. Importing strip_request_headers: [] clears them.',
+    await click(root, 'Admin');
+    fireEvent.change(getByLabelText(root, 'Import mode'), { target: { value: 'replace' } });
+    const yaml = 'routes: []\nstrip_request_headers: []';
+    const file = new File([yaml], 'routes.yaml');
+    Object.defineProperty(file, 'text', { value: vi.fn().mockResolvedValue(yaml) });
+    fireEvent.change(getByLabelText(root, 'YAML file'), { target: { files: [file] } });
+    await click(root, 'Preview import');
+    const button = await waitFor(() => getByRole(root, 'button', { name: 'Apply replacement' }));
+    expect(root).toHaveTextContent('ChangedRequest header rules');
+    expect(root).toHaveTextContent(
+      'service: https://old.example → https://new.example; approvals kept',
+    );
+    expect(root).toHaveTextContent('RemovedProvider: oldRoute: example');
+    expect(root).toHaveTextContent('Any client approvals for these routes will be removedexample');
+    expect(root).toHaveTextContent('backup excludes client grants, secret values');
+    const confirm = getByLabelText(root, 'Type REPLACE to confirm');
+    expect(confirm).toBeDisabled();
+    expect(button).toBeDisabled();
+    expect(backup).not.toHaveBeenCalled();
+    await click(root, 'Download backup');
+    await waitFor(() => expect(root).toHaveTextContent('Export failed'));
+    expect(confirm).toBeDisabled();
+    expect(apply).not.toHaveBeenCalled();
+    expect(download).not.toHaveBeenCalled();
+    await click(root, 'Download backup');
+    await waitFor(() => expect(confirm).toBeEnabled());
+    expect(apply).not.toHaveBeenCalled();
+    fireEvent.input(confirm, { target: { value: 'replace' } });
+    expect(button).toBeDisabled();
+    fireEvent.input(confirm, { target: { value: 'REPLACE' } });
+    fireEvent.click(button);
+    await waitFor(() =>
+      expect(apply).toHaveBeenCalledWith(
+        { revision: 7, mode: 'replace', yaml },
+        noChanges.token,
+        'REPLACE',
       ),
     );
-    expect(importYAML).not.toHaveBeenCalled();
+    expect(download).toHaveBeenCalledWith('routes-before-replace.yaml', 'original', 'text/yaml');
+    expect(download).toHaveBeenCalledBefore(apply);
+  });
+  it('discards late previews and invalidates reviewed YAML when inputs change', async () => {
+    const { root, api } = setup();
+    let resolve!: (value: typeof addition) => void;
+    const pending = new Promise<typeof addition>((done) => {
+      resolve = done;
+    });
+    vi.spyOn(api, 'previewYAML').mockReturnValueOnce(pending).mockResolvedValue(addition);
+    await click(root, 'Admin');
+    paste(root, 'routes: []');
+    await click(root, 'Preview import');
+    fireEvent.input(getByLabelText(root, 'Route configuration YAML'), {
+      target: { value: 'providers: []' },
+    });
+    resolve(addition);
+    await waitFor(() =>
+      expect(getByRole(root, 'button', { name: 'Preview import' })).toBeEnabled(),
+    );
+    expect(root).not.toHaveTextContent('Provider: new');
+    await click(root, 'Preview import');
+    await waitFor(() => expect(root).toHaveTextContent('Provider: new'));
+    fireEvent.change(getByLabelText(root, 'Import mode'), { target: { value: 'replace' } });
+    expect(root).not.toHaveTextContent('Provider: new');
+    expect(queryByRole(root, 'button', { name: 'Apply merge' })).toBeNull();
+  });
+  it('does not download or apply if the file changes during replacement export', async () => {
+    const { root, api } = setup();
+    const apply = vi.spyOn(api, 'importYAML');
+    const download = vi.spyOn(dom, 'download').mockImplementation(() => {});
+    vi.spyOn(api, 'previewYAML').mockResolvedValue(addition);
+    await click(root, 'Admin');
+    fireEvent.change(getByLabelText(root, 'Import mode'), { target: { value: 'replace' } });
+    const file = getByLabelText(root, 'YAML file');
+    fireEvent.change(file, { target: { files: [{ size: 10, text: async () => 'routes: []' }] } });
+    await click(root, 'Preview import');
+    const backup = vi.spyOn(api, 'exportYAML').mockImplementation(async () => {
+      fireEvent.change(file, { target: { files: [] } });
+      return 'original';
+    });
+    await click(root, 'Download backup');
+    await waitFor(() =>
+      expect(getByRole(root, 'button', { name: 'Preview import' })).toBeEnabled(),
+    );
+    expect(backup).toHaveBeenCalledOnce();
+    expect(download).not.toHaveBeenCalled();
+    expect(apply).not.toHaveBeenCalled();
+    expect(root).not.toHaveTextContent('Provider: new');
   });
   it.each(['missing', 'oversize', 'unreadable', 'empty'] as const)(
-    'rejects a %s configuration file before confirmation or replacement',
+    'rejects a %s configuration file before preview or replacement',
     async (kind) => {
       const { root, api } = setup();
       const importYAML = vi.spyOn(api, 'importYAML');
-      const confirm = vi.spyOn(window, 'confirm');
+      const preview = vi.spyOn(api, 'previewYAML');
       await waitFor(() => expect(root.textContent).toContain('Add your first provider'));
       await click(root, 'Admin');
       const read =
@@ -864,7 +971,7 @@ describe('proxy configuration and credential operations', () => {
         if (kind === 'oversize') Object.defineProperty(file, 'size', { value: (1 << 20) + 1 });
         fireEvent.change(getByLabelText(root, 'YAML file'), { target: { files: [file] } });
       }
-      await click(root, 'Replace routes from YAML');
+      await click(root, 'Preview import');
       const message = {
         missing: 'Choose a YAML file',
         oversize: '1 MiB or smaller',
@@ -874,18 +981,18 @@ describe('proxy configuration and credential operations', () => {
       await waitFor(() =>
         expect(root.querySelector('[role=status]')?.textContent).toContain(message),
       );
-      expect(confirm).not.toHaveBeenCalled();
+      expect(preview).not.toHaveBeenCalled();
       expect(importYAML).not.toHaveBeenCalled();
       if (kind === 'oversize') expect(read).not.toHaveBeenCalled();
       expect(root.textContent).not.toContain('private file error');
     },
   );
   it.each(['paste', 'file'] as const)(
-    'bounds decoded %s YAML by UTF-8 bytes before confirmation',
+    'bounds decoded %s YAML by UTF-8 bytes before preview',
     async (source) => {
       const { root, api } = setup();
       const importYAML = vi.spyOn(api, 'importYAML');
-      const confirm = vi.spyOn(window, 'confirm');
+      const preview = vi.spyOn(api, 'previewYAML');
       await click(root, 'Admin');
       const contents = 'é'.repeat((1 << 19) + 1);
       if (source === 'paste') {
@@ -898,11 +1005,11 @@ describe('proxy configuration and credential operations', () => {
         Object.defineProperty(file, 'text', { value: vi.fn().mockResolvedValue(contents) });
         fireEvent.change(getByLabelText(root, 'YAML file'), { target: { files: [file] } });
       }
-      await click(root, 'Replace routes from YAML');
+      await click(root, 'Preview import');
       await waitFor(() =>
         expect(root.querySelector('[role=status]')).toHaveTextContent('1 MiB or smaller'),
       );
-      expect(confirm).not.toHaveBeenCalled();
+      expect(preview).not.toHaveBeenCalled();
       expect(importYAML).not.toHaveBeenCalled();
     },
   );

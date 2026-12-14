@@ -1,10 +1,7 @@
-import type { ProxyClient, ProxyState } from '../src/api/proxy-client';
+import type { ProxyClient, ProxyImport, ProxyState } from '../src/api/proxy-client';
 import { adminKeysView } from './admin-keys';
 import { button, card, download, el, field, input, select, submit, type UIContext } from './dom';
 import { requestHeaderRulesView } from './request-header-rules';
-
-const importHeaderRules =
-  'Import replaces header rules only if strip_request_headers is present. An empty list clears them.';
 
 export function adminView(state: ProxyState, api: ProxyClient, context: UIContext): HTMLElement {
   const readonly = state.mode === 'file';
@@ -30,7 +27,7 @@ export function adminView(state: ProxyState, api: ProxyClient, context: UIContex
       el('p', 'Export routes, request header rules and secret references for --config.'),
       el(
         'p',
-        'This is not a full backup: configuration YAML excludes credentials, client tokens and passkeys.',
+        'This is not a full backup: configuration YAML excludes client grants, secret values, client tokens and passkeys.',
       ),
       exportButton,
     ),
@@ -39,6 +36,28 @@ export function adminView(state: ProxyState, api: ProxyClient, context: UIContex
     section.append(el('p', 'Edit that file and use Reload file to apply --config changes.'), keys);
     return section;
   }
+  section.append(importView(state, api, context), keys);
+  return section;
+}
+
+function importView(state: ProxyState, api: ProxyClient, context: UIContext) {
+  const mode = select(
+    [
+      ['merge', 'Merge'],
+      ['replace', 'Replace'],
+    ],
+    'merge',
+  );
+  const explanation = el('p');
+  function explainMode() {
+    const replace = mode.value === 'replace';
+    explanation.className = replace ? 'warning' : '';
+    explanation.textContent = replace
+      ? 'Replace removes omitted providers, routes, exchanges, defaults, secret references and money settings. Only header rules are preserved when omitted.'
+      : 'Merge adds new entries without changing existing ones. Identical entries are skipped. Conflicts stop the entire import.';
+  }
+  mode.addEventListener('change', explainMode);
+  explainMode();
   const file = input('', 'file');
   file.accept = '.yaml,.yml,application/yaml,text/yaml';
   const fileField = field('YAML file', file, 'Choose a configuration file, up to 1 MiB.');
@@ -58,17 +77,39 @@ export function adminView(state: ProxyState, api: ProxyClient, context: UIContex
     fileField.hidden = source.value !== 'file';
     pasteField.hidden = source.value !== 'paste';
   });
-  const form = el('form', field('Import source', source), fileField, pasteField);
+  const form = el(
+    'form',
+    field('Import mode', mode),
+    explanation,
+    field('Import source', source),
+    fileField,
+    pasteField,
+  );
+  const result = el('div');
+  result.setAttribute('aria-live', 'polite');
+  let generation = 0;
+  function invalidate() {
+    generation++;
+    result.replaceChildren();
+  }
+  for (const control of [mode, source, file, yaml]) {
+    control.addEventListener('input', invalidate);
+    control.addEventListener('change', invalidate);
+  }
   const tokenGuard = () => {
     if (!context.hasProtectedToken?.()) return false;
     context.announce('Save or dismiss the one-time API key token before importing configuration.');
     return true;
   };
-  const replace = submit(
+  submit(
     form,
     context,
     async () => {
+      invalidate();
       if (tokenGuard()) return;
+      const current = generation;
+      const stale = () => current !== generation || !form.isConnected;
+      const replace = mode.value === 'replace';
       let contents: string;
       if (source.value === 'paste') {
         contents = yaml.value;
@@ -89,38 +130,95 @@ export function adminView(state: ProxyState, api: ProxyClient, context: UIContex
         throw new Error('The configuration is empty. Choose a file or paste configuration YAML.');
       if (new TextEncoder().encode(contents).length > 1 << 20)
         throw new Error('Configuration must be 1 MiB or smaller.');
-      if (tokenGuard()) return;
-      const count = state.strip_request_headers?.length;
-      const headerWarning = count
-        ? `Active header rules: ${count}. Importing strip_request_headers: [] clears them. Omit the key to keep them.`
-        : importHeaderRules;
-      if (
-        !window.confirm(
-          `Replace routes and import any header rules?\n\n${headerWarning}\n\nRemoved or authority-changed routes lose client grants; dispatched requests may continue. Credentials, client tokens and passkeys are not restored.`,
-        )
-      )
-        return;
-      await api.importYAML(state.revision, contents);
-      if (context.hasProtectedToken?.()) {
-        context.announce(
-          'Configuration imported. Save or dismiss the one-time API key token to refresh state and review client grants.',
-        );
+      if (stale() || tokenGuard()) return;
+      const config: ProxyImport = {
+        revision: state.revision,
+        yaml: contents,
+        mode: replace ? 'replace' : 'merge',
+      };
+      const preview = await api.previewYAML(config);
+      if (stale() || tokenGuard()) return;
+      const { added, changed, removed, grants_lost, token } = preview;
+      if (!added.length && !changed.length && !removed.length && !grants_lost.length) {
+        result.append(el('p', 'No changes to apply.'));
         return;
       }
-      await context.refresh();
-      context.announce('Configuration imported. Review client grants.');
+      const summary = el(
+        'p',
+        `${added.length} added · ${changed.length} changed · ${removed.length} removed`,
+      );
+      summary.className =
+        changed.length || removed.length || grants_lost.length ? 'warning' : 'preview';
+      result.append(summary);
+      function group(title: string, names: string[], danger = false) {
+        if (!names.length) return;
+        const heading = el('h3', title);
+        if (danger) heading.className = 'danger';
+        result.append(heading, el('ul', ...names.map((name) => el('li', name))));
+      }
+      group('Added', added);
+      group('Changed', changed);
+      group(
+        'Route destinations and credentials',
+        preview.destinations,
+        replace && changed.length > 0,
+      );
+      group('Removed', removed, true);
+      group('Any client approvals for these routes will be removed', grants_lost, true);
+      const confirmation = input();
+      let backupRequested = false;
+      const confirmed = () => !replace || (backupRequested && confirmation.value === 'REPLACE');
+      const apply = button(replace ? 'Apply replacement' : 'Apply merge', () => {
+        void context.run(async () => {
+          if (stale() || !confirmed() || tokenGuard()) return;
+          await api.importYAML(config, token, replace ? 'REPLACE' : undefined);
+          invalidate();
+          if (context.hasProtectedToken?.()) {
+            context.announce(
+              'Configuration imported. Save or dismiss the one-time API key token to refresh state and review client grants.',
+            );
+            return;
+          }
+          await context.refresh();
+          context.announce('Configuration imported. Review client grants.');
+        }, form);
+      });
+      apply.className = replace ? 'danger' : 'primary';
+      if (replace) {
+        // A browser can cancel or block a save even after the export succeeded.
+        // Give the operator a chance to check the file before confirming.
+        confirmation.disabled = true;
+        const backup = button('Download backup', () => {
+          void context.run(async () => {
+            if (stale() || tokenGuard()) return;
+            const contents = await api.exportYAML();
+            if (stale() || tokenGuard()) return;
+            download('routes-before-replace.yaml', contents, 'text/yaml');
+            backupRequested = true;
+            confirmation.disabled = false;
+          }, form);
+        });
+        result.append(
+          el(
+            'p',
+            'Non-relay routes with unchanged names keep client approvals, even if their upstream changes. Requests already dispatched may continue.',
+          ),
+          el(
+            'p',
+            'Download routes-before-replace.yaml and verify it was saved before confirming. This backup excludes client grants, secret values, client tokens and passkeys.',
+          ),
+          backup,
+          field('Type REPLACE to confirm', confirmation),
+        );
+        apply.disabled = true;
+        confirmation.addEventListener('input', () => {
+          apply.disabled = !confirmed();
+        });
+      }
+      result.append(apply);
     },
-    'Replace routes from YAML',
+    'Preview import',
   );
-  replace.className = 'danger';
-  section.append(
-    card(
-      'Replace route configuration',
-      el('p', 'Replaces routes. Removed or authority-changed routes lose client grants.'),
-      el('p', importHeaderRules),
-      form,
-    ),
-    keys,
-  );
-  return section;
+  form.append(result);
+  return card('Import configuration', form);
 }

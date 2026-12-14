@@ -19,7 +19,6 @@ import (
 	"github.com/term-llm/term-llm/internal/app/proxy/exchange"
 	"github.com/term-llm/term-llm/internal/app/proxy/secretbox"
 	"github.com/term-llm/term-llm/internal/serveui"
-	"gopkg.in/yaml.v3"
 )
 
 func jsonReply(w http.ResponseWriter, status int, v any) {
@@ -31,11 +30,14 @@ func fail(w http.ResponseWriter, status int, message string) {
 	jsonReply(w, status, map[string]string{"error": message})
 }
 func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	return readJSONLimit(w, r, v, maxConfig)
+}
+func readJSONLimit(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
 	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
 		fail(w, 415, "Use application/json")
 		return false
 	}
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxConfig))
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	d.DisallowUnknownFields()
 	if err := d.Decode(v); err != nil {
 		fail(w, 400, "Invalid JSON fields or body size")
@@ -291,23 +293,10 @@ func (s *Service) adminAPI(w http.ResponseWriter, r *http.Request, path string, 
 			if in.Money != nil {
 				money = *in.Money
 			}
-			// Leave StripRequestHeaders nil to preserve the active list in commitConfig.
-			s.commitConfig(w, Config{Routes: in.Routes, Providers: in.Providers, Defaults: in.Defaults, Secrets: in.Secrets, Money: money}, in.Revision, in.ProviderConfigYAML, true)
+			s.commitConfig(w, Config{Routes: in.Routes, Providers: in.Providers, Defaults: in.Defaults, Secrets: in.Secrets, Money: money}, in.Revision, in.ProviderConfigYAML)
 		}
 	case path == "import" && r.Method == "POST":
-		var in struct {
-			Revision int64  `json:"revision"`
-			YAML     string `json:"yaml"`
-		}
-		if !readJSON(w, r, &in) {
-			return
-		}
-		c, err := decodeCurrentConfig([]byte(in.YAML))
-		if err != nil {
-			fail(w, 400, err.Error())
-			return
-		}
-		s.updateConfig(w, c, in.Revision)
+		s.importYAML(w, r)
 	case path == "export" && r.Method == "GET":
 		s.mu.RLock()
 		exported := s.snap.config
@@ -318,8 +307,7 @@ func (s *Service) adminAPI(w http.ResponseWriter, r *http.Request, path string, 
 			return
 		}
 		exported.Money = money
-		exported.Accounts = nil // bootstrap paths/overrides are host-only, never portable UI configuration
-		b, err := yaml.Marshal(exported)
+		b, err := exported.ExportYAML()
 		s.mu.RUnlock()
 		if err != nil {
 			fail(w, 500, "Export unavailable")
@@ -427,9 +415,6 @@ func (s *Service) state(w http.ResponseWriter, sess session) {
 	providers, routes := s.snap.adminProvidersWithHealth(accounts, identities, s.health)
 	jsonReply(w, 200, map[string]any{"has_requests": hasRequests, "has_native_usage": s.nativeUsage.HasSources(), "accounts": accounts, "money": money, "mode": mode, "auth": s.opts.Auth, "bearer": sess.bearer, "revision": s.snap.revision, "routes": routes, "providers": providers, "defaults": s.snap.config.Defaults, "strip_request_headers": s.snap.config.StripRequestHeaders, "secrets": secrets, "exchanges": s.snap.config.Exchanges, "exchange_status": s.snap.exchangeStatus(), "callers": callers, "admin_keys": adminKeys, "csrf": sess.csrf, "retention_days": s.opts.RetentionDays, "presets": routePresets})
 }
-func (s *Service) updateConfig(w http.ResponseWriter, c Config, revision int64) {
-	s.commitConfig(w, c, revision, nil, false)
-}
 
 // The caller holds s.mu while checking and committing a config mutation.
 func (s *Service) checkConfigEdit(w http.ResponseWriter, revision int64) bool {
@@ -444,49 +429,50 @@ func (s *Service) checkConfigEdit(w http.ResponseWriter, revision int64) bool {
 	return false
 }
 
-func (s *Service) commitConfig(w http.ResponseWriter, c Config, revision int64, providerUpdates map[string]string, preserveExchanges bool) {
-	if len(c.Accounts) > 0 {
-		fail(w, 400, "Account bootstrap references are operator-file-only")
-		return
-	}
+func (s *Service) commitConfig(w http.ResponseWriter, c Config, revision int64, providerUpdates map[string]string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.checkConfigEdit(w, revision) {
 		return
 	}
-	// The route editor does not own exchange definitions; YAML import replaces them.
-	if preserveExchanges {
-		c.Exchanges = s.snap.config.Exchanges
-	}
-	// Omission preserves the current policy; a present empty YAML list clears it.
-	if c.StripRequestHeaders == nil {
-		c.StripRequestHeaders = s.snap.config.StripRequestHeaders
-	}
+	// The route editor does not own exchange definitions or header rules.
+	c.Exchanges = s.snap.config.Exchanges
+	c.StripRequestHeaders = s.snap.config.StripRequestHeaders
 	pruneDeletedRoutes(&c, s.snap.config.Routes)
 	if err := mergeProviderConfigUpdates(c.Providers, providerUpdates); err != nil {
 		fail(w, 400, err.Error())
 		return
 	}
+	if next := s.prepareConfigLocked(w, c, nil); next != nil {
+		s.saveConfigLocked(w, next)
+	}
+}
+
+func (s *Service) prepareConfigLocked(w http.ResponseWriter, c Config, pinned map[string]string) *snapshot {
 	stored, err := s.store.materials()
 	if err != nil {
 		fail(w, 503, "Could not read secret store")
-		return
+		return nil
 	}
 	secrets, err := s.resolveSecrets(c, stored, false)
 	if err != nil {
 		fail(w, 400, err.Error())
-		return
+		return nil
 	}
-	next, err := compile(c, revision+1, secrets)
+	next, err := compileWithDiscovery(c, s.snap.revision+1, secrets, pinned)
 	if err != nil {
 		fail(w, 400, err.Error())
-		return
+		return nil
 	}
 	if err = s.validateAccounts(next); err != nil {
 		fail(w, 400, err.Error())
-		return
+		return nil
 	}
-	if err = s.store.saveConfigAndMoney(next); err != nil {
+	return next
+}
+
+func (s *Service) saveConfigLocked(w http.ResponseWriter, next *snapshot) {
+	if err := s.store.saveConfigAndMoney(next); err != nil {
 		fail(w, 503, "Could not commit configuration; active routes unchanged")
 		return
 	}

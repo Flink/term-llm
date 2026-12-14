@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"bytes"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,12 +13,12 @@ import (
 	"github.com/term-llm/term-llm/internal/app/proxy/forwardhttp"
 	"github.com/term-llm/term-llm/internal/app/proxy/grantscope"
 	"github.com/term-llm/term-llm/internal/app/proxy/providerplan"
+	"github.com/term-llm/term-llm/internal/app/proxy/routeconfig"
 	"github.com/term-llm/term-llm/internal/app/proxy/secretbox"
 	"github.com/term-llm/term-llm/internal/fileprivacy"
-	"gopkg.in/yaml.v3"
 )
 
-const maxConfig = 1 << 20
+const maxConfig = routeconfig.MaxSize
 
 var slug = providerplan.Slug
 
@@ -29,16 +28,10 @@ type RouteRule = providerplan.RouteRule
 type Route = providerplan.Route
 type Provider = providerplan.Provider
 type SecretRef = secretbox.Ref
-type Config struct {
-	Exchanges           map[string]exchange.Config `json:"exchanges,omitempty" yaml:"exchanges,omitempty"`
-	Accounts            map[string]AccountRef      `json:"accounts,omitempty" yaml:"accounts,omitempty"`
-	Money               MoneySettings              `json:"money,omitempty" yaml:"money,omitempty"`
-	Routes              []Route                    `json:"routes" yaml:"routes"`
-	Providers           map[string]Provider        `json:"providers" yaml:"providers"`
-	Defaults            map[string]string          `json:"defaults,omitempty" yaml:"defaults,omitempty"`
-	Secrets             map[string]SecretRef       `json:"secrets" yaml:"secrets,omitempty"`
-	StripRequestHeaders []string                   `json:"strip_request_headers,omitzero" yaml:"strip_request_headers"`
-}
+type Config = routeconfig.Config
+type MoneySettings = routeconfig.MoneySettings
+type MoneyBudget = routeconfig.MoneyBudget
+type AccountRef = routeconfig.AccountRef
 type material = secretbox.Entry
 type activeRoute struct {
 	exchange          *exchange.Source
@@ -67,56 +60,8 @@ type snapshot struct {
 // Origin normalizes an HTTP(S) upstream origin, including the effective port.
 func Origin(raw string) (string, error) { return forwardhttp.Origin(raw) }
 
-func decodeConfig(data []byte) (Config, error) {
-	var c Config
-	if len(data) > maxConfig {
-		return c, fmt.Errorf("configuration exceeds 1 MiB")
-	}
-	dec := yaml.NewDecoder(bytes.NewReader(data))
-	dec.KnownFields(true)
-	if err := dec.Decode(&c); err != nil {
-		return c, fmt.Errorf("invalid YAML configuration (check fields and types)")
-	}
-	var extra any
-	if dec.Decode(&extra) != io.EOF {
-		return c, fmt.Errorf("configuration must contain one document")
-	}
-	// Inspect the YAML nodes too: decoding into []string alone silently drops
-	// null entries and coerces numbers and booleans to strings.
-	var root yaml.Node
-	var fields map[string]yaml.Node
-	if yaml.Unmarshal(data, &root) != nil || len(root.Content) == 0 || root.Decode(&fields) != nil {
-		return c, fmt.Errorf("invalid YAML configuration (check fields and types)")
-	}
-	if field, ok := fields["strip_request_headers"]; ok {
-		var entries []yaml.Node
-		if err := field.Decode(&entries); err != nil || entries == nil {
-			return c, fmt.Errorf("strip_request_headers must be a list")
-		}
-		for i, entry := range entries {
-			if entry.ShortTag() != "!!str" {
-				return c, fmt.Errorf("strip_request_headers entry %d: expected a string", i+1)
-			}
-		}
-	}
-	// Omitted enabled means enabled in operator/import YAML; JSON updates are explicit.
-	keys := root.Content[0].Content
-	for i := 0; i+1 < len(keys); i += 2 {
-		if keys[i].Value != "routes" {
-			continue
-		}
-		for j, item := range keys[i+1].Content {
-			found := false
-			for k := 0; k+1 < len(item.Content); k += 2 {
-				found = found || item.Content[k].Value == "enabled"
-			}
-			if !found && j < len(c.Routes) {
-				c.Routes[j].Enabled = true
-			}
-		}
-	}
-	return c, nil
-}
+var decodeConfig = routeconfig.Decode
+
 func privateFile(path string, limit int64) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -143,7 +88,7 @@ func fileConfig(path string) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("cannot read operator configuration")
 	}
-	c, err := decodeCurrentConfig(b)
+	c, err := decodeCurrentConfig(b, false)
 	if err == nil {
 		// File startup and reload must reject bad rules before bootstrapping accounts.
 		_, err = forwardhttp.CompileHeaderFilter(c.StripRequestHeaders)

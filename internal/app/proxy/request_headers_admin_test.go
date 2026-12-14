@@ -122,7 +122,11 @@ func TestStripRequestHeadersOtherAdminWriters(t *testing.T) {
 	}
 	importYAML := func(body string, status int) {
 		t.Helper()
-		w := adminRequest(s, "POST", "import", map[string]any{"revision": s.snap.revision, "yaml": body}, cookie, csrf)
+		req := map[string]any{"revision": s.snap.revision, "yaml": body, "mode": "replace", "preview": true}
+		if status == http.StatusOK {
+			_, req = previewImport(t, s, cookie, csrf, "replace", body)
+		}
+		w := adminRequest(s, "POST", "import", req, cookie, csrf)
 		if w.Code != status {
 			t.Fatalf("import: %d %s", w.Code, w.Body)
 		}

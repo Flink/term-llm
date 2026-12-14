@@ -10,19 +10,6 @@ import (
 	"github.com/term-llm/term-llm/internal/app/proxy/pricing"
 )
 
-// MoneySettings is optional. Budgets are warnings, never admission limits.
-// The owner must persist these and validate under existing authenticated/CSRF
-// routing. No exchange conversion or subscription fee is inferred.
-type MoneySettings struct {
-	Timezone string       `json:"timezone" yaml:"timezone"`
-	Budget   *MoneyBudget `json:"budget,omitempty" yaml:"budget,omitempty"`
-	Rates    []MoneyRate  `json:"rates,omitempty" yaml:"rates,omitempty"`
-}
-type MoneyBudget struct {
-	Currency    string `json:"currency" yaml:"currency"`
-	LimitMicros int64  `json:"limit_micros" yaml:"limit_micros"`
-}
-
 func ValidateMoneySettings(s MoneySettings) error {
 	if s.Timezone != "" {
 		if _, err := time.LoadLocation(s.Timezone); err != nil {

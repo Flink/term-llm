@@ -71,7 +71,13 @@ func TestExchangeAdminLifecycle(t *testing.T) {
 		t.Fatal("missing public metadata")
 	}
 	exported := request("GET", "export", nil, 200).Body.String()
-	request("POST", "import", map[string]any{"revision": s.snap.revision, "yaml": exported}, 200)
+	_, restore := previewImport(t, s, cookie, csrf, "merge", exported)
+	request("POST", "import", restore, 200)
+	_, addition := previewImport(t, s, cookie, csrf, "merge", bigQuerySnippet)
+	request("POST", "import", addition, 200)
+	if s.snap.routes[0].exchange == nil || len(s.snap.config.Exchanges) != 1 {
+		t.Fatal("merge removed the existing exchange")
+	}
 	token := caller(t, s, "relay-route")
 	approved := func(want bool) {
 		t.Helper()
