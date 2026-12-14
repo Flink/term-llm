@@ -41,7 +41,7 @@ func TestFrameMarkupLoadsOnlyOnIntent(t *testing.T) {
 		t.Fatal("PNG export must stay behind Add to draft")
 	}
 	markers := map[string][]byte{
-		lazy.File:    []byte("term-llm:frame-snapshot-request"),
+		lazy.File:    []byte("term-llm:render-viewport"),
 		lazy.CSS[0]:  []byte(".frame-markup-canvas"),
 		manual.File:  []byte("image/webp"),
 		encoder.File: []byte("PNG encoding failed."),

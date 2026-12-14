@@ -42,13 +42,22 @@
         canvasPixels -= node.width * node.height;
         if (canvasPixels < 0) throw new Error('Canvas budget exceeded');
         const image = inert.createElement('img');
-        image.style.cssText = copy.style.cssText;
-        const style = getComputedStyle(node);
-        image.style.width = style.width;
-        image.style.height = style.height;
-        image.style.display = style.display;
         image.src = node.toDataURL();
-        copy.replaceWith(image);
+        const style = getComputedStyle(node);
+        // The clone simulates scrolling with translations, which would move a
+        // pinned canvas offscreen. Preserve its layout slot, but paint the bitmap
+        // at its live viewport coordinates outside the translated subtree.
+        if (style.position === 'sticky' || style.position === 'fixed') {
+          copy.style.visibility = 'hidden';
+          image.style.cssText = `position:fixed;left:${rect.left}px;top:${rect.top}px;width:${rect.width}px;height:${rect.height}px`;
+          root.append(image);
+        } else {
+          image.style.cssText = copy.style.cssText;
+          image.style.width = style.width;
+          image.style.height = style.height;
+          image.style.display = style.display;
+          copy.replaceWith(image);
+        }
       }
       // Nested scrollports retain their own clipping box. Move only the
       // contents; the root below offsets the page but not fixed headers.

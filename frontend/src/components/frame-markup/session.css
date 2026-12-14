@@ -76,7 +76,7 @@
   overflow: auto;
 }
 
-/* A cooperative preview must retain its original viewport throughout capture. */
+/* The preview must retain its original viewport throughout capture. */
 .html-preview > iframe:not([data-frame-markup-hidden]) + .frame-markup-host {
   position: absolute;
   inset: auto 0 0;

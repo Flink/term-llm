@@ -2,7 +2,7 @@ import { boundedFrameSize, maxPngBytes, validSize, type FrameSize } from './capt
 import { drawLocalRaster } from './local-raster';
 import { inspectPng } from './raster-preflight';
 
-const requestType = 'term-llm:frame-snapshot-request';
+const requestType = 'term-llm:render-viewport';
 const responseType = 'term-llm:frame-snapshot-response';
 const snapshotTimeoutMs = 2500;
 const pending = new WeakMap<HTMLIFrameElement, AbortController>();
@@ -22,7 +22,6 @@ function opaqueScriptFrame(frame: HTMLIFrameElement): boolean {
 function requestSnapshot(
   host: Window,
   child: Window,
-  viewport: FrameSize,
   bounds: FrameSize,
   signal: AbortSignal,
   checkCurrent: () => void,
@@ -33,7 +32,6 @@ function requestSnapshot(
   return new Promise((resolve, reject) => {
     function cleanup(): void {
       clearTimeout(timer);
-      clearTimeout(fallback);
       host.removeEventListener('message', receive);
       signal.removeEventListener('abort', abort);
     }
@@ -61,31 +59,26 @@ function requestSnapshot(
         reject(error);
       }
     }
-    const request = {
-      id,
-      viewportWidth: viewport.width,
-      viewportHeight: viewport.height,
-      maxWidth: bounds.width,
-      maxHeight: bounds.height,
-      maxBytes: maxPngBytes,
-    };
-    function send(type: string): void {
-      try {
-        checkCurrent();
-        // An opaque sandbox cannot be named as targetOrigin; send only the
-        // challenge and bounds, never user/draft data. Replies are origin-checked.
-        child.postMessage({ type, ...request }, '*');
-      } catch (error) {
-        fail(error);
-      }
-    }
     const timer = setTimeout(() => fail(unavailable()), snapshotTimeoutMs);
-    // Give a preview's own renderer first chance. If it doesn't answer, ask
-    // the built-in helper for the same frame under the same deadline.
-    const fallback = setTimeout(() => send('term-llm:render-viewport'), 250);
     host.addEventListener('message', receive);
     signal.addEventListener('abort', abort, { once: true });
-    send(requestType);
+    try {
+      checkCurrent();
+      // The opaque preview needs '*' as targetOrigin. Only send the challenge
+      // and pixel budget to its built-in renderer, never user or draft data.
+      child.postMessage(
+        {
+          type: requestType,
+          id,
+          maxWidth: bounds.width,
+          maxHeight: bounds.height,
+          maxBytes: maxPngBytes,
+        },
+        '*',
+      );
+    } catch (error) {
+      fail(error);
+    }
   });
 }
 
@@ -135,14 +128,7 @@ export async function capturePreview(
     signal.addEventListener('abort', cancel, { once: true });
     frame.addEventListener('load', invalidate, { once: true });
     observer.observe(frame, { attributes: true, attributeFilter: ['src', 'srcdoc', 'sandbox'] });
-    const bytes = await requestSnapshot(
-      host,
-      child,
-      viewport,
-      bounds,
-      controller.signal,
-      checkCurrent,
-    );
+    const bytes = await requestSnapshot(host, child, bounds, controller.signal, checkCurrent);
     checkCurrent();
     const header = inspectPng(bytes, checkDimensions);
     return await drawLocalRaster(

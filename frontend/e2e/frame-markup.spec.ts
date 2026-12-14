@@ -10,7 +10,7 @@ const htmlPath = `/ui/media/${htmlReference}.html`;
 const videoPath = `/ui/media/${videoReference}.webm`;
 const imageLabel = 'Published test frame';
 const videoLabel = 'Published test clip';
-const cooperativeExample = readFileSync(
+const scrollRegister = readFileSync(
   new URL('../../examples/show-media/scroll-register.html', import.meta.url),
   'utf8',
 );
@@ -30,18 +30,6 @@ const ordinaryPreview = `<!doctype html><style>
 const htmlLabel = 'Preview: Interactive test mock';
 const draftText = 'Keep this unsent caption.';
 const originalMessage = 'Here are the original outputs.';
-// Switching tests exercise the real sandbox protocol without scheduling a canvas
-// encode in a second renderer as the fullscreen dialog changes layout. The
-// cooperative demo's live viewport capture is tested separately below.
-const switchPreview = `<!doctype html><body><script>
-  const bytes = atob('iVBORw0KGgoAAAANSUhEUgAAAGAAAABACAIAAABqVuVZAAAAeklEQVR4nO3QMQ0AIADAMMxgB2GoxgEPBzuaTMDSMdfWpfH9IB4gQIAAAQoHCBAgQIDCAQIECBCgcIAAAQIEKBwgQIAAAQoHCBAgQIDCAQIECBCgcIAAAQIEKBwgQIAAAQoHCBAgQIDCAQIECBCgcIAAAQIEKBwgQG8dB0C5Ws5B89kAAAAASUVORK5CYII=');
-  addEventListener('message', ({ source, origin, data }) => {
-    if (source !== parent || data?.type !== 'term-llm:frame-snapshot-request') return;
-    const png = Uint8Array.from(bytes, (byte) => byte.charCodeAt(0)).buffer;
-    source.postMessage({ type: 'term-llm:frame-snapshot-response', id: data.id, png }, origin, [png]);
-  });
-  document.body.textContent = 'Snapshot fixture ready';
-</script>`;
 // 320×240 indexed PNG: pale ground with blue upper-left and green lower-right corners.
 const fixturePNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAUAAAADwCAMAAABG801ZAAAACVBMVEXn7PIlTooqclSMOXdhAAAAuklEQVR42u3QsQ0AAAQAMPx/' +
@@ -79,7 +67,7 @@ async function openFixture(
     kind,
     uploadRefs = false,
   }: {
-    kind?: 'video' | 'cooperative' | 'scroll' | 'switch' | 'gallery' | 'unsupported';
+    kind?: 'video' | 'canvas' | 'scroll' | 'switch' | 'gallery' | 'unsupported';
     uploadRefs?: boolean;
   } = {},
 ) {
@@ -209,12 +197,7 @@ async function openFixture(
   let htmlRequests = 0;
   await page.route(`**${htmlPath}?preview=1`, (route) => {
     htmlRequests++;
-    const html =
-      kind === 'cooperative'
-        ? cooperativeExample
-        : kind === 'switch'
-          ? switchPreview
-          : ordinaryPreview;
+    const html = kind === 'canvas' ? scrollRegister : ordinaryPreview;
     return route.fulfill({
       contentType: 'text/html',
       headers: {
@@ -251,19 +234,13 @@ async function openFixture(
   return { composer, sends, uploads, htmlRequests: () => htmlRequests };
 }
 
-async function openHTML(page: Page, cooperative = false) {
+async function openHTML(page: Page, canvas = false) {
   await page.getByRole('button', { name: htmlLabel, exact: true }).click();
   const preview = page.getByRole('dialog', { name: htmlLabel, exact: true });
   const frame = preview.frameLocator('iframe');
   const field = frame.getByRole('textbox', { name: 'Mock field' });
-  if (!cooperative) await field.fill('Unsaved input inside the preview');
+  if (!canvas) await field.fill('Unsaved input inside the preview');
   return { preview, frame, field };
-}
-
-async function openSwitchPreview(page: Page) {
-  const { preview, frame } = await openHTML(page, true);
-  await expect(frame.getByText('Snapshot fixture ready')).toBeAttached();
-  return preview;
 }
 
 async function drawPenStroke(page: Page, surface: Locator, touch: boolean) {
@@ -415,7 +392,7 @@ test('opening a transcript image pencil keeps the editor at the image location',
 test('an inline HTML pencil releases the tail pin before asynchronous layout growth', async ({
   page,
 }) => {
-  await openFixture(page, { kind: 'cooperative' });
+  await openFixture(page, { kind: 'canvas' });
   const { preview } = await openHTML(page, true);
   const pencil = markupPencil(preview);
   const viewport = page.locator('#chatScroll');
@@ -500,7 +477,7 @@ for (const dirty of [false, true]) {
     isMobile,
   }) => {
     const { composer, sends } = await openFixture(page, { kind: 'switch' });
-    const preview = await openSwitchPreview(page);
+    const { preview } = await openHTML(page);
     const imagePencil = page.getByRole('button', { name: 'Mark up image', exact: true });
     await imagePencil.click();
     const editor = markupEditor(page);
@@ -563,7 +540,7 @@ test('keeping edits from a media viewer returns to the original inline editor', 
   isMobile,
 }) => {
   const { composer, sends } = await openFixture(page, { kind: 'switch' });
-  const preview = await openSwitchPreview(page);
+  const { preview } = await openHTML(page);
   await markupPencil(preview).click();
   const editor = markupEditor(page);
   const surface = editor.getByLabel('Frozen frame', { exact: true });
@@ -587,7 +564,7 @@ test('Keep editing returns to the marked frame after its last control becomes di
   isMobile,
 }) => {
   await openFixture(page, { kind: 'switch' });
-  const preview = await openSwitchPreview(page);
+  const { preview } = await openHTML(page);
   await page.getByRole('button', { name: 'Mark up image', exact: true }).click();
   const editor = markupEditor(page);
   const surface = editor.getByLabel('Frozen frame');
@@ -1214,10 +1191,10 @@ for (const uploadRefs of [false, true]) {
   });
 }
 
-test('cooperative HTML exports exactly its scrolled viewport and keeps the live iframe', async ({
+test('a plain canvas exports exactly its scrolled viewport and keeps the live iframe', async ({
   page,
 }) => {
-  const { composer, sends, htmlRequests } = await openFixture(page, { kind: 'cooperative' });
+  const { composer, sends, htmlRequests } = await openFixture(page, { kind: 'canvas' });
   const { preview, frame } = await openHTML(page, true);
   const scrollport = frame.getByRole('main', { name: 'Scroll to choose a depth' });
   const register = frame.getByLabel('Scrolling depth register');

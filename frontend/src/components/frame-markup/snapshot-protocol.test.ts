@@ -52,7 +52,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-describe('one-shot cooperative preview snapshot', () => {
+describe('one-shot automatic preview snapshot', () => {
   it('sends only one viewport budget and accepts a single reply from the exact opaque frame', async () => {
     const { frame, post, reply, response } = iframe();
     const wrongFrame = iframe();
@@ -62,10 +62,8 @@ describe('one-shot cooperative preview snapshot', () => {
     const capture = captureFrame(frame, 'demo.html', signal());
     expect(post).toHaveBeenCalledExactlyOnceWith(
       {
-        type: 'term-llm:frame-snapshot-request',
+        type: 'term-llm:render-viewport',
         id: expect.stringMatching(/^[a-f0-9]{32}$/),
-        viewportWidth: 3000,
-        viewportHeight: 2000,
         maxWidth: 1224,
         maxHeight: 816,
         maxBytes: 1048576,
@@ -86,22 +84,6 @@ describe('one-shot cooperative preview snapshot', () => {
     expect(calledDecode).toHaveBeenCalledOnce();
     expect(removeMessage).toHaveBeenCalledWith('message', expect.any(Function));
     expect(removeFrame).toHaveBeenCalledWith('load', expect.any(Function));
-  });
-
-  it('asks the built-in renderer only for an unanswered request, with the same challenge and limits', async () => {
-    vi.useFakeTimers();
-    const { frame, post, reply, response } = iframe();
-    const capture = captureFrame(frame, 'demo.html', signal());
-    const [request] = post.mock.calls[0];
-    await vi.advanceTimersByTimeAsync(250);
-    expect(post).toHaveBeenNthCalledWith(2, { ...request, type: 'term-llm:render-viewport' }, '*');
-    reply(response());
-    await expect(capture).resolves.toMatchObject({ name: 'demo-marked.png' });
-    const cooperative = captureFrame(frame, 'demo.html', signal());
-    reply(response());
-    await cooperative;
-    await vi.advanceTimersByTimeAsync(2500);
-    expect(post).toHaveBeenCalledTimes(3);
   });
 
   it.each([
@@ -158,7 +140,7 @@ describe('one-shot cooperative preview snapshot', () => {
     'cleans listeners on %s and ignores later messages',
     async (mode) => {
       vi.useFakeTimers();
-      const { frame, reply, response } = iframe();
+      const { frame, post, reply, response } = iframe();
       const calledDecode = decode();
       const remove = vi.spyOn(window, 'removeEventListener');
       const controller = new AbortController();
@@ -171,6 +153,7 @@ describe('one-shot cooperative preview snapshot', () => {
       else await vi.advanceTimersByTimeAsync(2500);
       await rejection;
       expect(remove).toHaveBeenCalledWith('message', expect.any(Function));
+      expect(post).toHaveBeenCalledOnce();
       expect(vi.getTimerCount()).toBe(0);
       reply(response());
       expect(calledDecode).not.toHaveBeenCalled();

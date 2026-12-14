@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Scroll register · cooperative frame example</title>
+<title>Scroll register · canvas example</title>
 <style>
   * { box-sizing: border-box; }
   body { margin: 0; font: 16px system-ui, sans-serif; color: #e4eae5; background: #183330; }
@@ -14,9 +14,11 @@
 <script>
   const main = document.querySelector('main');
   const view = document.querySelector('canvas');
-  function draw(canvas, w, h, offset) {
-    const ctx = canvas.getContext('2d');
-    ctx.setTransform(canvas.width / w, 0, 0, canvas.height / h, 0, 0);
+  function paint() {
+    const w = main.clientWidth, h = main.clientHeight, offset = main.scrollTop;
+    if (!w || !h) return;
+    if (view.width !== w || view.height !== h) { view.width = w; view.height = h; }
+    const ctx = view.getContext('2d');
     ctx.fillStyle = '#183330';
     ctx.fillRect(0, 0, w, h);
     ctx.font = '16px system-ui, sans-serif';
@@ -28,32 +30,8 @@
       ctx.fillText(i.toLocaleString() + '   /   depth register', 24, y + 32);
     }
   }
-  function paint() {
-    const w = main.clientWidth, h = main.clientHeight;
-    if (!w || !h) return;
-    if (view.width !== w || view.height !== h) { view.width = w; view.height = h; }
-    draw(view, w, h, main.scrollTop);
-  }
   new ResizeObserver(paint).observe(main);
   main.addEventListener('scroll', paint, {passive: true});
   paint();
-
-  // A preview opts in by returning pixels, never markup, URLs, or a full-page capture.
-  window.addEventListener('message', async ({source, origin, data}) => {
-    if (source !== parent || parent === window || !data || data.type !== 'term-llm:frame-snapshot-request' ||
-        typeof data.id !== 'string' || !Number.isSafeInteger(data.maxWidth) || !Number.isSafeInteger(data.maxHeight)) return;
-    const w = main.clientWidth, h = main.clientHeight;
-    const scale = Math.min(1, data.maxWidth / w, data.maxHeight / h, 1536 / Math.max(w, h), Math.sqrt(1000000 / w / h));
-    if (!(scale > 0) || !w || !h) return;
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.floor(w * scale));
-    canvas.height = Math.max(1, Math.floor(h * scale));
-    draw(canvas, w, h, main.scrollTop);
-    const pngBlob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
-    canvas.width = canvas.height = 0;
-    if (!pngBlob || pngBlob.size > Math.min(data.maxBytes, 1048576)) return;
-    const png = await pngBlob.arrayBuffer();
-    source.postMessage({type: 'term-llm:frame-snapshot-response', id: data.id, png}, origin, [png]);
-  });
 </script>
 </html>
