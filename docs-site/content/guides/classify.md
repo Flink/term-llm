@@ -60,10 +60,13 @@ and add the classifier's proxy ID:
 | `openai-decisions` | `openai` |
 | `cloudflare-clef` | `cloudflare` |
 
+For a custom name such as `jev-work`, use that name in both `proxy.providers`
+and `classify -p jev-work`. No local `type` or API key is required.
+
 Use the proxy ID with `proxy.direct` to leave a classifier direct in discovery
 mode. For example, `proxy.direct: [openai-decisions]` exempts Decisions;
-`proxy.direct: [openai]` exempts OpenAI chat, not Decisions. Custom classifier
-aliases are not bound automatically.
+`proxy.direct: [openai]` exempts OpenAI chat, not Decisions. A local alias
+with a different name stays direct even if it uses the same backend.
 
 `-p` overrides local `classify.default_provider`, which overrides
 **Client defaults → Classification** on the proxy. A proxy default applies

@@ -80,12 +80,12 @@ func routeServes(r Route, family string) []string {
 		keys["providers."+name+".base_url"] = true
 		keys["providers."+name+".api_key"] = true
 	}
-	if r.Provider == proxyprofile.CanonicalParent(p.ID) {
-		if p.ClassifyProvider != "" {
-			root := "classify.providers." + p.ClassifyProvider
-			keys[root+".base_url"] = true
-			keys[root+".api_key"] = true
-		}
+	if selector := p.DefaultSelector(r.Provider, "classify"); selector != "" {
+		root := "classify.providers." + selector
+		keys[root+".base_url"] = true
+		keys[root+".api_key"] = true
+		keys["classify: "+selector] = true
+	} else if r.Provider == proxyprofile.CanonicalParent(p.ID) {
 		for _, b := range p.Bindings {
 			if b.Root != "" {
 				keys[b.Root] = true

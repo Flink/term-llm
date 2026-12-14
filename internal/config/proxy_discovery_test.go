@@ -278,6 +278,10 @@ func TestProxyDiscoveryV2ValidatesRoutesAndDefaults(t *testing.T) {
 		{"wrong-slot", func(p *proxyDiscoveryPayload) { p.Defaults["fetch"] = p.Defaults["search"] }, "cannot serve"},
 		{"wrong-provider", func(p *proxyDiscoveryPayload) { p.Defaults["search"] = proxyDiscoveredDefault{"brave", "exa-rest"} }, "listed route"},
 		{"missing-route", func(p *proxyDiscoveryPayload) { p.Defaults["search"] = proxyDiscoveredDefault{"exa", "exa-mcp"} }, "listed route"},
+		{"reserved-classifier", func(p *proxyDiscoveryPayload) {
+			p.Providers[0] = familyProvider("exa", "classification", familyRoute("exa-rest", "typesafe", "/my-exa/"))
+			p.Defaults = map[string]proxyDiscoveredDefault{"classify": {"exa", "exa-rest"}}
+		}, ""},
 		{"future-profile", func(p *proxyDiscoveryPayload) { p.Providers[0].Routes[0].Profile = "future-exa" }, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -296,8 +300,8 @@ func TestProxyDiscoveryV2ValidatesRoutesAndDefaults(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tc.name == "future-profile" && (len(cat.Providers) != 1 || len(cat.Defaults) != 0) {
-				t.Fatal("future route or its default was not skipped")
+			if (tc.name == "future-profile" || tc.name == "reserved-classifier") && (len(cat.Providers) != 1 || len(cat.Defaults) != 0) {
+				t.Fatal("incompatible route or its default was not skipped")
 			}
 		})
 	}

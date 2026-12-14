@@ -1,11 +1,14 @@
 package proxy
 
 import (
+	"cmp"
 	"context"
 	"maps"
 	"net/http"
 	"slices"
 	"strings"
+
+	"github.com/term-llm/term-llm/internal/proxyprofile"
 )
 
 type providerCreateInput struct {
@@ -75,7 +78,14 @@ func (s *Service) createProvider(w http.ResponseWriter, r *http.Request) {
 
 func addProvider(c *Config, in providerCreateInput) error {
 	if in.Family == "" && in.Route == nil {
-		return addPresetProvider(c, in)
+		preset, ok := routePresetByID(in.Preset)
+		if !ok {
+			return inputError("Unknown provider preset")
+		}
+		if preset.Family == "classification" && proxyprofile.ReservedClassifierName(in.Name, preset.ID) {
+			return inputError("Classifier name is reserved by a built-in integration; choose another name")
+		}
+		return addPresetProvider(c, in, preset)
 	}
 	if in.Family != relayFamily || in.Route == nil || in.Preset != "" || len(in.Routes) != 0 {
 		return inputError("A relay provider requires family relay and one route, not a preset")
@@ -100,11 +110,7 @@ func addProvider(c *Config, in providerCreateInput) error {
 	return nil
 }
 
-func addPresetProvider(c *Config, in providerCreateInput) error {
-	preset, ok := routePresetByID(in.Preset)
-	if !ok {
-		return inputError("Unknown provider preset")
-	}
+func addPresetProvider(c *Config, in providerCreateInput, preset routePreset) error {
 	offered := providerPresetCompanions(preset)
 	if len(in.Routes) == 0 {
 		for _, profile := range offered {
@@ -155,11 +161,7 @@ func addPresetProvider(c *Config, in providerCreateInput) error {
 	if c.Providers == nil {
 		c.Providers = make(map[string]Provider)
 	}
-	label := strings.TrimSpace(in.Label)
-	if label == "" {
-		label = preset.Label
-	}
-	c.Providers[in.Name] = Provider{Label: label}
+	c.Providers[in.Name] = Provider{Label: cmp.Or(strings.TrimSpace(in.Label), preset.Label)}
 	return nil
 }
 

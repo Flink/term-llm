@@ -10,7 +10,8 @@ import (
 // classifyProxyBinding lives alongside source configuration, so resolving a
 // managed classifier never overwrites or serializes a local vendor credential.
 type classifyProxyBinding struct {
-	profile  string
+	provider string
+	backend  string
 	endpoint string
 	token    string
 }
@@ -20,11 +21,11 @@ type classifyProxyBinding struct {
 // credentials or endpoints can be resolved.
 func (p ClassifyProviderConfig) ProxyConnection() (endpoint, token string, managed bool, err error) {
 	b := p.proxyBinding
-	if b.profile == "" {
+	if b.provider == "" {
 		return "", "", false, nil
 	}
 	if b.endpoint == "" {
-		return "", "", true, fmt.Errorf("proxy classification provider %q is not enabled and granted to this client", b.profile)
+		return "", "", true, fmt.Errorf("proxy classification provider %q is not enabled and granted to this client", b.provider)
 	}
 	return b.endpoint, b.token, true, nil
 }
@@ -32,13 +33,13 @@ func (p ClassifyProviderConfig) ProxyConnection() (endpoint, token string, manag
 // CredentialsConfigured checks for a managed grant or direct credential
 // references without resolving a secret.
 func (p ClassifyProviderConfig) CredentialsConfigured() bool {
-	if b := p.proxyBinding; b.profile != "" {
+	if b := p.proxyBinding; b.provider != "" {
 		return b.endpoint != ""
 	}
 	return p.Key().Configured() && (p.Type != ClassifyProviderCloudflare || p.AccountIDRef().Configured())
 }
 
-func (c *ClassifyConfig) bindProxy(root, token string, requested []string, catalog *proxyDiscoveryCatalog, direct map[string]bool, served map[proxyDiscoveredDefault]proxyprofile.Profile) ([]proxyclient.Binding, error) {
+func (c *ClassifyConfig) bindProxy(root, token string, requested []string, catalog *proxyDiscoveryCatalog, direct map[string]bool, served map[proxyDiscoveredDefault]proxyprofile.Profile) []proxyclient.Binding {
 	if requested == nil {
 		// Discover only granted classifier routes. Explicit selections also
 		// bind missing routes so they fail closed rather than using local keys.
@@ -51,27 +52,28 @@ func (c *ClassifyConfig) bindProxy(root, token string, requested []string, catal
 	c.proxyBindings = nil
 	var bindings []proxyclient.Binding
 	for _, id := range requested {
-		p, known := proxyprofile.ByID(id)
+		provider := catalog.Providers[id]
+		profile := id // Missing canonical selections still get an unavailable binding.
+		granted := provider.Family == "classification" && len(provider.Routes) == 1
+		if granted {
+			profile = provider.Routes[0].Profile
+		}
+		p, known := proxyprofile.ByID(profile)
 		if !known || p.ClassifyProvider == "" || p.Gate != "" {
 			continue
 		}
-		b := classifyProxyBinding{profile: p.ID}
-		for _, r := range catalog.Providers[p.ID].Routes {
-			if r.Profile != p.ID {
-				continue
-			}
-			if b.endpoint != "" {
-				return nil, fmt.Errorf("proxy discovery advertises multiple classification routes for %q", p.ID)
-			}
-			b.endpoint = (discoveredProxyRoute{route: r}).endpoint(root)
+		b := classifyProxyBinding{provider: id, backend: p.ClassifyProvider}
+		if granted {
+			r := discoveredProxyRoute{provider: provider, route: provider.Routes[0]}
+			b.endpoint = r.endpoint(root)
 			b.token = token
-			served[proxyDiscoveredDefault{Provider: p.ID, Route: r.Name}] = p
-			bindings = append(bindings, proxyclient.Binding{Root: b.endpoint, Token: token, Kind: "classification:" + p.ID})
+			served[r.identity()] = p
+			bindings = append(bindings, proxyclient.Binding{Root: b.endpoint, Token: token, Kind: "classification:" + id})
 		}
 		if c.proxyBindings == nil {
 			c.proxyBindings = make(map[string]classifyProxyBinding)
 		}
-		c.proxyBindings[p.ClassifyProvider] = b
+		c.proxyBindings[p.DefaultSelector(id, "classify")] = b
 	}
-	return bindings, nil
+	return bindings
 }

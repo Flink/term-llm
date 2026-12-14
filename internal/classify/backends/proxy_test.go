@@ -27,7 +27,7 @@ func loadClassifyProxy(t *testing.T, selection, providers, local string) (*confi
 			http.NotFound(w, r)
 			return
 		}
-		if r.Header.Get(proxyprofile.ClassificationDiscoveryHeader) != proxyprofile.ClassificationDiscoveryCapability+", "+proxyprofile.ClassificationDefaultCapability ||
+		if r.Header.Get(proxyprofile.ClassificationDiscoveryHeader) != proxyprofile.ClassificationDiscoveryCapability+", "+proxyprofile.ClassificationDefaultCapability+", "+proxyprofile.ClassificationNamesCapability ||
 			r.Header.Get("Authorization") != "Bearer "+classifyProxyTestToken {
 			t.Error("classification discovery omitted capability or authentication")
 		}

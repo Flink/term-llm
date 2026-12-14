@@ -85,13 +85,9 @@ func validateConfigStructure(c Config) error {
 	for slot, name := range c.Defaults {
 		r := names[name]
 		p, ok := proxyprofile.ByID(r.Profile)
-		switch slot {
-		case "search", "fetch", "image", "audio", "music", "transcription", "classify":
-			if ok && r.Provider == proxyprofile.CanonicalParent(p.ID) && p.Slots[slot] != "" {
-				continue
-			}
+		if !ok || p.DefaultSelector(r.Provider, slot) == "" {
+			return fmt.Errorf("invalid %s default: route %s must serve that slot", slot, name)
 		}
-		return fmt.Errorf("invalid %s default: route %s must serve that slot for a canonical provider", slot, name)
 	}
 	return nil
 }
@@ -112,7 +108,7 @@ func validateProvider(id string, p Provider, routes []Route) error {
 		return fmt.Errorf("family must be omitted when a route has a profile")
 	}
 	if family == "classification" {
-		return validateClassificationProvider(id, p, primary, routes)
+		return validateClassificationProvider(p, primary, routes)
 	}
 	inference := 0
 	for _, r := range routes {
@@ -152,11 +148,11 @@ func validateProvider(id string, p Provider, routes []Route) error {
 	return nil
 }
 
-// Classification discovery binds one canonical route per built-in selector.
+// Classification discovery binds one profiled route per classifier name.
 // A profile-less provider is not a classifier, even if its ID now names a preset.
-func validateClassificationProvider(id string, p Provider, primary proxyprofile.Profile, routes []Route) error {
-	if len(routes) != 1 || primary.ID != id || primary.ClassifyProvider == "" || p.Client != nil {
-		return fmt.Errorf("classification providers must use the canonical name, own one matching profiled route, and have no client hints")
+func validateClassificationProvider(p Provider, primary proxyprofile.Profile, routes []Route) error {
+	if len(routes) != 1 || primary.ClassifyProvider == "" || p.Client != nil {
+		return fmt.Errorf("classification providers must own one classification route and have no client hints")
 	}
 	if routes[0].WebSocket || len(routes[0].Rules) != 0 {
 		return fmt.Errorf("classification routes cannot use WebSocket or subpath rules")

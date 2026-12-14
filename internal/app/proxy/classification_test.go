@@ -36,7 +36,7 @@ func TestClassificationProviderCreationAndState(t *testing.T) {
 		proxyResponse[map[string]any](t, adminRequest(s, "POST", "providers", in, cookie, csrf), want)
 	}
 	create("typesafe", "typesafe", "", "", "", 400)
-	create("named-decisions", "openai-decisions", "", "vendor", "", 400)
+	create("typesafe", "openai-decisions", "", "vendor", "", 400)
 	for _, root := range []string{
 		"", "https://api.cloudflare.com", "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/run",
 		"https://api.cloudflare.com/client/v4/accounts/abc/ai/run/@cf/cloudflare/clef",
@@ -47,6 +47,7 @@ func TestClassificationProviderCreationAndState(t *testing.T) {
 	create("openai", "openai", "", "shared-vendor", "", 201)
 	create("openai-decisions", "openai-decisions", "", "", "openai", 201)
 	create("typesafe", "typesafe", "", "ts-vendor", "", 201)
+	create("jev-work", "typesafe", "", "work-vendor", "", 201)
 	create("cloudflare-clef", "cloudflare-clef", "https://gateway.ai.cloudflare.com/v1/abc/test/workers-ai", "cf-vendor", "", 201)
 
 	stateReply := adminRequest(s, "GET", "state", nil, cookie, csrf)
@@ -55,6 +56,11 @@ func TestClassificationProviderCreationAndState(t *testing.T) {
 		Providers []adminProviderInfo `json:"providers"`
 		Routes    []adminRouteInfo    `json:"routes"`
 	}](t, stateReply, 200)
+	work := slices.IndexFunc(state.Routes, func(r adminRouteInfo) bool { return r.Name == "jev-work" })
+	if work < 0 || state.Routes[work].Profile != "typesafe" || state.Routes[work].LocalPrefix != "/jev-work/" ||
+		!slices.Equal(state.Routes[work].Serves, []string{"classify.providers.jev-work.api_key", "classify.providers.jev-work.base_url", "classify: jev-work"}) {
+		t.Fatalf("wrong named classifier route: %+v", state.Routes)
+	}
 	for _, id := range classifierIDs {
 		p, _ := proxyprofile.ByID(id)
 		pi := slices.IndexFunc(state.Providers, func(info adminProviderInfo) bool { return info.ID == id })
@@ -95,6 +101,11 @@ func TestClassificationProviderShape(t *testing.T) {
 		valid bool
 	}{
 		{"canonical", func(*Config) {}, true},
+		{"saved name now reserved", func(c *Config) {
+			c.Providers = map[string]Provider{"exa": {}}
+			c.Routes[0].Provider = "exa"
+			c.Defaults = map[string]string{"classify": "classifier-route"}
+		}, true},
 		{"legacy custom inference", func(c *Config) { c.Routes[0].Profile = "" }, true},
 		{"classification without profile", func(c *Config) {
 			c.Routes[0].Profile = ""
@@ -133,10 +144,12 @@ func TestClassificationDiscoveryNegotiatesWithoutChangingGrants(t *testing.T) {
 		}
 		cfg.Routes = append(cfg.Routes, r)
 	}
+	p, _ := routePresetByID("typesafe")
+	cfg.Routes = append(cfg.Routes, p.newRoute("jev-work", "jev-work", ""))
 	cfg.Defaults = map[string]string{"search": "exa", "classify": "typesafe"}
 	configure(t, s, cfg, nil)
 
-	client, token, err := s.store.createCaller("mixed client", []string{"openai", "exa", "typesafe"}, s.snap)
+	client, token, err := s.store.createCaller("mixed client", []string{"openai", "exa", "typesafe", "jev-work"}, s.snap)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,6 +197,10 @@ func TestClassificationDiscoveryNegotiatesWithoutChangingGrants(t *testing.T) {
 	query(token, []string{"classification-v2, unclassification"}, 200, legacy, false)
 	query(token, []string{"future", " other, classification "}, 200, optedIn, false)
 	query(token, []string{"classification, classification-default"}, 200, optedIn, true)
+	query(token, []string{"classification, classification-default, classification-names"}, 200, []string{"exa", "jev-work", "openai", "typesafe"}, true)
+	cfg.Defaults = map[string]string{"search": "exa", "classify": "jev-work"}
+	configure(t, s, cfg, nil)
+	query(token, []string{"classification, classification-default"}, 200, optedIn, false)
 	query("wrong-token", []string{"classification"}, 401, nil, false)
 	if err := s.store.changeProviderGrants(t.Context(), client.ID, map[string]string{"typesafe": ""}, nil); err != nil {
 		t.Fatal(err)
@@ -206,15 +223,17 @@ func TestClassificationDiscoveryNegotiatesWithoutChangingGrants(t *testing.T) {
 
 func TestClassificationBackendsThroughProxy(t *testing.T) {
 	for _, tc := range []struct {
-		id, base string
-		models   []string
-		paths    []string
+		id, name, base string
+		models         []string
+		paths          []string
 	}{
-		{"typesafe", "", []string{"jev-latest"}, []string{"/v1/systemone"}},
-		{"openai-decisions", "/v1", []string{"gpt-6-luna"}, []string{"/decisions"}},
-		{"cloudflare-clef", "/client/v4/accounts/abc/ai/run", []string{"clef", "clef-flash"}, []string{"/@cf/cloudflare/clef", "/@cf/cloudflare/clef-flash"}},
+		{"typesafe", "typesafe", "", []string{"jev-latest"}, []string{"/v1/systemone"}},
+		{"typesafe", "jev-work", "", []string{"jev-latest"}, []string{"/v1/systemone"}},
+		{"openai-decisions", "openai-decisions", "/v1", []string{"gpt-6-luna"}, []string{"/decisions"}},
+		{"openai-decisions", "decisions-work", "/v1", []string{"gpt-6-luna"}, []string{"/decisions"}},
+		{"cloudflare-clef", "cloudflare-clef", "/client/v4/accounts/abc/ai/run", []string{"clef", "clef-flash"}, []string{"/@cf/cloudflare/clef", "/@cf/cloudflare/clef-flash"}},
 	} {
-		t.Run(tc.id, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			s := testService(t)
 			var calls atomic.Int32
 			up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -223,10 +242,10 @@ func TestClassificationBackendsThroughProxy(t *testing.T) {
 			}))
 			defer up.Close()
 			var cfg Config
-			if err := addPresetProvider(&cfg, providerCreateInput{Name: tc.id, Preset: tc.id, Secret: "key", Routes: []providerRouteInput{{Name: tc.id, Upstream: up.URL + tc.base, AllowHTTP: true}}}); err != nil {
+			if err := addProvider(&cfg, providerCreateInput{Name: tc.name, Preset: tc.id, Secret: "key", Routes: []providerRouteInput{{Name: tc.name, Upstream: up.URL + tc.base, AllowHTTP: true}}}); err != nil {
 				t.Fatal(err)
 			}
-			cfg.Defaults = map[string]string{"classify": tc.id}
+			cfg.Defaults = map[string]string{"classify": tc.name}
 			configure(t, s, cfg, map[string]material{"key": {Value: "vendor-" + tc.id}})
 			server := httptest.NewServer(s)
 			defer server.Close()

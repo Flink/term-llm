@@ -48,9 +48,9 @@ Presets group routes that share a key or account: for example, Exa REST and Exa
 MCP are two routes of provider `exa`. Each provider belongs to one family:
 **Inference**, **Search**, **Media**, **Embeddings**, **Classification** or
 **Relay**. Non-relay routes can serve features across families.
-Search, media, embeddings and classification presets use their canonical
-provider names. Inference can have separately named providers such as
-`chatgpt-work`.
+Search, media and embeddings presets use their canonical provider names.
+Inference and classification presets can have separately named providers such
+as `chatgpt-work` and `jev-work`.
 
 The server computes one status dot across a provider's routes, including subpath
 rules. If several conditions apply, the first matching row wins:
@@ -657,6 +657,11 @@ approved independently of OpenAI chat and ChatGPT plans, even if you choose to
 reuse the OpenAI API key. If your OpenAI key requires organization or project
 headers, configure them on the proxy route, not the client.
 
+Set **Provider name** before creating the provider. For example, name a TypeSafe
+provider `jev-work` and select it with `term-llm classify models -p jev-work`.
+It can coexist with `typesafe`, have its own key and approvals, and serve as
+the Classification default. Built-in names are reserved. For the suggested names:
+
 | Proxy provider ID | `term-llm classify -p` | Default scoped requests |
 | --- | --- | --- |
 | `typesafe` | `typesafe` | `POST /v1/systemone`, `GET /v1/models` |
@@ -683,11 +688,11 @@ by the chosen endpoint.
 
 For a new client configuration, set the proxy URL and token and omit
 `proxy.providers` to discover approved classifiers. If you already have a
-`proxy.providers` allowlist, keep it and add the proxy provider ID from the
-table above. The IDs bind built-in classify selectors, not chat providers or
-custom classifier aliases. To keep a classifier direct in automatic mode,
-list its proxy ID in `proxy.direct` (for example, `openai-decisions`, not
-`openai`). Local model, timeout, and image-format settings still apply.
+`proxy.providers` allowlist, keep it and add the exact proxy provider name
+(for example, `jev-work`). Classifier grants don't bind chat providers.
+To keep a classifier direct, list its proxy ID in `proxy.direct` (for example,
+`openai-decisions`, not `openai`). Local model, timeout, and image-format
+settings still apply.
 
 To choose a default centrally, set **Client defaults → Classification** (or
 `defaults.classify` in the proxy YAML). This is opt-in and doesn't change the
@@ -706,10 +711,9 @@ Smoke-test TypeSafe with `term-llm classify models -p typesafe` and a classifica
 request using synthetic input. OpenAI Decisions and Clef list models locally,
 so test them with an actual request, not `classify models`.
 
-For a manual binding or a custom classification alias, set its `base_url` to the
-local route URL (do not append `/v1` or the model path), and its `api_key` to a
-reference to the scoped client token. Existing manual routes and grants are not
-rewritten by adding a preset.
+For a manual binding, set the classifier's `base_url` to the local route URL
+without `/v1` or the model path. Set `api_key` to a reference to the scoped
+client token. Adding a preset leaves existing routes and grants unchanged.
 
 ### Search and fetch presets
 
@@ -843,8 +847,8 @@ instead. If you also have a top-level `proxy` block, give it an explicit
 The proxy can set one default **route** per slot: `search`, `fetch`, `image`,
 `audio`, `music`, `transcription` or `classify`. Use **Client defaults**, or set
 `defaults` in the proxy YAML, for example `defaults: {search: exa-mcp, fetch: jina-reader, classify: typesafe}`.
-The route must belong to a canonically named provider and its profile must serve
-that slot. Naming a route distinguishes Exa REST from Exa MCP.
+The route's profile must serve that slot. Only `classify` accepts a custom
+provider name. Naming a route distinguishes Exa REST from Exa MCP.
 
 An explicit client selector such as `search.provider` or `search.fetch_provider`
 wins. Classification follows the same precedence: command-line `-p`, then local
@@ -876,10 +880,10 @@ Revocation itself takes effect on the proxy without a client restart.
 Discovery clients that send `X-Term-LLM-Proxy-Capabilities: classification`
 can also receive the `classification` family. Without that header, v2 omits
 classification providers so older clients can still discover their other routes.
-To receive `defaults.classify` as well, a discovery client must send both
-`classification` and `classification-default`. Older clients that only send
-`classification` can still use explicitly listed classifier routes, but won't
-receive the Classification default. Neither capability grants route access.
+Add `classification-default` to receive `defaults.classify` and
+`classification-names` to discover custom names. Clients ignore names that
+conflict with their own built-ins. Hidden routes cannot supply defaults.
+These capabilities do not grant route access.
 
 Discovery v1 (`/_proxy/client/v1/providers`) returns `410 Gone`. If v2 returns a
 status other than `200 OK`, the client checks v1: a v1 `200 OK` identifies an

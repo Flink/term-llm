@@ -135,7 +135,7 @@ func fetchProxyProvidersHTTP(root, token string) (*proxyDiscoveryCatalog, error)
 		req.Header.Set("Accept", "application/json")
 		if version == "v2" {
 			req.Header.Set(proxyprofile.ClassificationDiscoveryHeader,
-				proxyprofile.ClassificationDiscoveryCapability+", "+proxyprofile.ClassificationDefaultCapability)
+				proxyprofile.ClassificationDiscoveryCapability+", "+proxyprofile.ClassificationDefaultCapability+", "+proxyprofile.ClassificationNamesCapability)
 		}
 		return client.Do(req)
 	}
@@ -179,7 +179,7 @@ func validateDiscoveryPayload(payload proxyDiscoveryPayload) (*proxyDiscoveryCat
 	providerIDs := make(map[string]bool)
 	routeOwners := make(map[string]string)
 	prefixes := make(map[string]bool)
-	profiles := make(map[string]string)
+	profiles := make(map[string]proxyprofile.Profile)
 	skipped := make(map[string]bool)
 	for _, p := range payload.Providers {
 		if p.Family == "relay" {
@@ -202,12 +202,13 @@ func validateDiscoveryPayload(payload proxyDiscoveryPayload) (*proxyDiscoveryCat
 			if !validProxyLocalPrefix(r.LocalPrefix) || prefixes[r.LocalPrefix] {
 				return nil, fmt.Errorf("proxy route %q returned unsafe or duplicate local_prefix %q", r.Name, r.LocalPrefix)
 			}
-			routeOwners[r.Name], prefixes[r.LocalPrefix], profiles[r.Name] = p.ID, true, r.Profile
-			profile, found := proxyprofile.ByID(r.Profile)
-			if found || r.Profile == "" {
-				if err := validateDiscoveredClassificationRoute(p, r, profile); err != nil {
-					return nil, err
-				}
+			routeOwners[r.Name], prefixes[r.LocalPrefix] = p.ID, true
+			profile, found, err := discoveryRouteProfile(p, r)
+			if err != nil {
+				return nil, err
+			}
+			if found {
+				profiles[r.Name] = profile
 				known.Routes = append(known.Routes, r)
 			}
 		}
@@ -227,12 +228,11 @@ func validateDiscoveryPayload(payload proxyDiscoveryPayload) (*proxyDiscoveryCat
 		if _, exists := routeOwners[d.Route]; !exists || routeOwners[d.Route] != d.Provider {
 			return nil, fmt.Errorf("proxy discovery default for %q does not name a listed route of provider %q", slot, d.Provider)
 		}
-		profileID := profiles[d.Route]
-		p, known := proxyprofile.ByID(profileID)
-		if !known && profileID != "" {
-			continue // Ignore defaults for routes with future profiles as well.
+		p, known := profiles[d.Route]
+		if !known {
+			continue // Ignore defaults for routes this client cannot bind.
 		}
-		if !defaultProxySlot(slot) || p.Slots[slot] == "" || d.Provider != proxyprofile.CanonicalParent(profileID) {
+		if p.DefaultSelector(d.Provider, slot) == "" {
 			return nil, fmt.Errorf("proxy discovery default route %q cannot serve %q", d.Route, slot)
 		}
 		catalog.Defaults[slot] = d
@@ -240,12 +240,16 @@ func validateDiscoveryPayload(payload proxyDiscoveryPayload) (*proxyDiscoveryCat
 	return catalog, nil
 }
 
-func validateDiscoveredClassificationRoute(p proxyDiscoveredProvider, r proxyDiscoveredRoute, profile proxyprofile.Profile) error {
-	if (p.Family == "classification") != (profile.ClassifyProvider != "") ||
-		profile.ClassifyProvider != "" && (p.ID != profile.ID || r.WebSocket) {
-		return fmt.Errorf("proxy provider %q returned an invalid classification route %q", p.ID, r.Name)
+func discoveryRouteProfile(p proxyDiscoveredProvider, r proxyDiscoveredRoute) (proxyprofile.Profile, bool, error) {
+	profile, found := proxyprofile.ByID(r.Profile)
+	if !found && r.Profile != "" {
+		return profile, false, nil // Future profile.
 	}
-	return nil
+	classifier := profile.ClassifyProvider != ""
+	if (p.Family == "classification") != classifier || classifier && (len(p.Routes) != 1 || r.WebSocket) {
+		return profile, false, fmt.Errorf("proxy provider %q returned an invalid classification route %q", p.ID, r.Name)
+	}
+	return profile, !classifier || !proxyprofile.ReservedClassifierName(p.ID, profile.ID), nil
 }
 
 func validateDiscoveredProvider(p proxyDiscoveredProvider) error {

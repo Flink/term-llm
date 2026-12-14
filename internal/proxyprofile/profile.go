@@ -15,6 +15,9 @@ const ClassificationDiscoveryCapability = "classification"
 // ClassificationDefaultCapability allows the classify slot in discovery defaults.
 const ClassificationDefaultCapability = "classification-default"
 
+// ClassificationNamesCapability allows classifier IDs distinct from the route profile.
+const ClassificationNamesCapability = "classification-names"
+
 // Binding names a configuration API root and its corresponding credential.
 // An empty Key means the integration uses a delegated account or no vendor key.
 type Binding struct{ Root, Key string }
@@ -143,19 +146,16 @@ func All() []Profile {
 		},
 		{
 			ID: "typesafe", Family: "classification", Label: "TypeSafe", ClassifyProvider: "typesafe",
-			Slots:    map[string]string{"classify": "typesafe"},
 			Upstream: "https://api.typesafe.ai", Header: "Authorization", Prefix: "Bearer ", Billing: "pay_as_you_go",
 			Allow: []string{"POST =/v1/systemone", "GET =/v1/models"},
 		},
 		{
 			ID: "openai-decisions", Family: "classification", Label: "OpenAI Decisions", ClassifyProvider: "openai",
-			Slots:    map[string]string{"classify": "openai"},
 			Upstream: "https://api.openai.com/v1", Header: "Authorization", Prefix: "Bearer ", Billing: "unspecified",
 			Allow: []string{"POST =/decisions"},
 		},
 		{
 			ID: "cloudflare-clef", Family: "classification", Label: "Cloudflare Clef", ClassifyProvider: "cloudflare",
-			Slots:  map[string]string{"classify": "cloudflare"},
 			Header: "Authorization", Prefix: "Bearer ", Billing: "unspecified",
 			Allow: []string{"POST =/@cf/cloudflare/clef", "POST =/@cf/cloudflare/clef-flash"},
 		},
@@ -275,4 +275,38 @@ func CanonicalParent(id string) string {
 		return p.Parent
 	}
 	return id
+}
+
+// ReservedClassifierName keeps new aliases from shadowing built-in selectors
+// and integration IDs. Don't apply it when loading previously saved routes:
+// the set of built-ins can grow between releases.
+func ReservedClassifierName(provider, profile string) bool {
+	if provider == profile {
+		return false
+	}
+	if _, builtin := providerspec.Lookup(provider); builtin {
+		return true
+	}
+	for _, other := range All() {
+		if provider == other.ID || provider == other.ClassifyProvider {
+			return true
+		}
+	}
+	return false
+}
+
+// DefaultSelector returns the client selector when the route may set this default.
+func (p Profile) DefaultSelector(provider, slot string) string {
+	switch slot {
+	case "classify":
+		if p.ClassifyProvider != "" && provider != p.ID {
+			return provider
+		}
+		return p.ClassifyProvider
+	case "search", "fetch", "image", "audio", "music", "transcription":
+		if p.Slots[slot] != "" && provider == CanonicalParent(p.ID) {
+			return p.Slots[slot]
+		}
+	}
+	return ""
 }

@@ -168,21 +168,16 @@ it('groups classification presets and finds TypeSafe by searching for Jev', () =
 
   const name = getByLabelText(root, 'Provider name');
   expect(name).toHaveValue('typesafe');
-  expect(name).toHaveAttribute('readonly');
+  expect(name).not.toHaveAttribute('readonly');
   expect(root.querySelector('.provider-config-create')).toBeNull();
   expect(root).not.toHaveTextContent('Client config (term-llm)');
 });
 
-it('creates a classifier with a saved bearer secret and no inference config', async () => {
-  const { root, create } = setup();
-  const picker = openPicker(root);
-  fireEvent.input(getByRole(picker, 'searchbox', { name: 'Search providers' }), {
-    target: { value: 'jev' },
-  });
-  fireEvent.keyDown(getByRole(picker, 'searchbox', { name: 'Search providers' }), {
-    key: 'Enter',
-  });
-
+it('creates a TypeSafe alias with its own key alongside the canonical provider', async () => {
+  const { root, create } = setup(fixtureState());
+  choose(root, 'TypeSafe');
+  fireEvent.input(getByLabelText(root, 'Provider name'), { target: { value: 'team-jev' } });
+  fireEvent.change(getByLabelText(root, 'Credential source'), { target: { value: 'new' } });
   expect(getByLabelText(root, 'Credential source')).toHaveValue('new');
   expect(root.querySelectorAll('input[type=password]')).toHaveLength(1);
   fireEvent.input(getByLabelText(root, 'API key'), { target: { value: 'synthetic-key' } });
@@ -190,7 +185,7 @@ it('creates a classifier with a saved bearer secret and no inference config', as
 
   await waitFor(() =>
     expect(create).toHaveBeenCalledWith(7, {
-      name: 'typesafe',
+      name: 'team-jev',
       label: 'TypeSafe',
       preset: 'typesafe',
       value: 'synthetic-key',
@@ -210,17 +205,18 @@ it('requires an operator-provided root for a blank classification upstream', asy
   expect(getByLabelText(root, 'Credential source')).toHaveValue('new');
 
   const rootURL = 'https://api.cloudflare.com/client/v4/accounts/account-id/ai/run';
+  fireEvent.input(getByLabelText(root, 'Provider name'), { target: { value: 'team-clef' } });
   fireEvent.input(upstream, { target: { value: rootURL } });
   fireEvent.input(getByLabelText(root, 'API key'), { target: { value: 'synthetic-key' } });
   fireEvent.click(getByRole(root, 'button', { name: 'Create provider' }));
 
   await waitFor(() =>
     expect(create).toHaveBeenCalledWith(7, {
-      name: 'cloudflare-clef',
+      name: 'team-clef',
       label: 'Cloudflare Clef',
       preset: 'cloudflare-clef',
       value: 'synthetic-key',
-      routes: [{ name: 'cloudflare-clef', profile: 'cloudflare-clef', upstream: rootURL }],
+      routes: [{ name: 'team-clef', profile: 'cloudflare-clef', upstream: rootURL }],
     }),
   );
 });

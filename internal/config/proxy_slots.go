@@ -2,14 +2,6 @@ package config
 
 import "github.com/term-llm/term-llm/internal/proxyprofile"
 
-func defaultProxySlot(slot string) bool {
-	switch slot {
-	case "search", "fetch", "image", "audio", "music", "transcription", "classify":
-		return true
-	}
-	return false
-}
-
 func (c *Config) resolveProxySlots(file *fileSettings, defaults map[string]proxyDiscoveredDefault, served map[proxyDiscoveredDefault]proxyprofile.Profile) {
 	for _, slot := range []struct {
 		name, key, builtin string
@@ -26,7 +18,8 @@ func (c *Config) resolveProxySlots(file *fileSettings, defaults map[string]proxy
 		if file != nil && file.has(slot.key) || file == nil && *slot.selector != "" && *slot.selector != slot.builtin {
 			continue
 		}
-		if d := served[defaults[slot.name]].Slots[slot.name]; d != "" {
+		route := defaults[slot.name]
+		if d := served[route].DefaultSelector(route.Provider, slot.name); d != "" {
 			*slot.selector = d
 			continue
 		}

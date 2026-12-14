@@ -53,7 +53,7 @@ func TestProviderClientHeadersInjectedUpstreamNotAdvertised(t *testing.T) {
 		t.Fatal(err)
 	}
 	disc := httptest.NewRecorder()
-	s.clientProviders(disc, c, false, false)
+	s.clientProviders(disc, c, nil)
 	body := disc.Body.String()
 	if !strings.Contains(body, "CDCK/MoM") || strings.Contains(body, "X-Discourse-AI-Site") || strings.Contains(body, `"headers"`) {
 		t.Fatalf("discovery leaked or lost config: %s", body)

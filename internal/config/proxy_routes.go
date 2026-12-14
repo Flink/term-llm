@@ -50,10 +50,7 @@ func (c *Config) bindDiscoveredProxy(root, token string, catalog *proxyDiscovery
 	if err != nil {
 		return nil, err
 	}
-	classification, err := c.Classify.bindProxy(root, token, c.Proxy.Providers, catalog, direct, served)
-	if err != nil {
-		return nil, err
-	}
+	classification := c.Classify.bindProxy(root, token, c.Proxy.Providers, catalog, direct, served)
 	c.resolveProxySlots(file, catalog.Defaults, served)
 	return append(append(ancillary, bindings...), classification...), validateProviderModels(c)
 }

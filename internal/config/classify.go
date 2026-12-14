@@ -85,11 +85,16 @@ func ClassifyProviderTypes() []string {
 	return types
 }
 
-// ProviderNames returns configured classification providers plus the built-in providers.
+// ProviderNames returns local, proxy-managed and built-in classifiers.
 func (c ClassifyConfig) ProviderNames() []string {
 	names := ClassifyProviderTypes()
 	for name := range c.Providers {
 		if !isBuiltinClassifyProvider(name) {
+			names = append(names, name)
+		}
+	}
+	for name := range c.proxyBindings {
+		if _, local := c.Providers[name]; !local && !isBuiltinClassifyProvider(name) {
 			names = append(names, name)
 		}
 	}
@@ -112,11 +117,17 @@ func (c ClassifyConfig) ResolveProvider(name string) (ClassifyProviderConfig, er
 		name = ClassifyProviderTypeSafe
 	}
 	p, ok := c.Providers[name]
-	if !ok && !isBuiltinClassifyProvider(name) {
+	p.proxyBinding = c.proxyBindings[name]
+	if !ok && p.proxyBinding.provider == "" && !isBuiltinClassifyProvider(name) {
 		return p, fmt.Errorf("classify provider %q is not configured", name)
 	}
 	p.Type = strings.TrimSpace(p.Type)
-	if p.Type == "" && isBuiltinClassifyProvider(name) {
+	if b := p.proxyBinding; b.provider != "" {
+		if p.Type != "" && p.Type != b.backend {
+			return p, fmt.Errorf("proxy classification provider %q requires classify.providers.%s.type to be %q", b.provider, name, b.backend)
+		}
+		p.Type = b.backend
+	} else if p.Type == "" && isBuiltinClassifyProvider(name) {
 		p.Type = name
 	}
 	defaults, ok := classifyTypes[p.Type]
@@ -138,10 +149,6 @@ func (c ClassifyConfig) ResolveProvider(name string) (ClassifyProviderConfig, er
 	}
 	if p.TimeoutSeconds == 0 {
 		p.TimeoutSeconds = defaults.timeoutSeconds
-	}
-	p.proxyBinding = c.proxyBindings[name]
-	if p.proxyBinding.profile != "" && p.Type != name {
-		return p, fmt.Errorf("proxy classification provider %q requires classify.providers.%s.type to be %q", p.proxyBinding.profile, name, name)
 	}
 	return p, nil
 }

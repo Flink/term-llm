@@ -56,25 +56,23 @@ func mergeProviderConfigUpdates(providers map[string]Provider, updates map[strin
 func (s *Service) serveClientProviders(w http.ResponseWriter, r *http.Request) {
 	w.Header().Add("Vary", proxyprofile.ClassificationDiscoveryHeader)
 	s.serveClientQuery(w, r, func(w http.ResponseWriter, caller Caller) {
-		s.clientProviders(w, caller, supportsDiscoveryCapability(r.Header, proxyprofile.ClassificationDiscoveryCapability),
-			supportsDiscoveryCapability(r.Header, proxyprofile.ClassificationDefaultCapability))
+		s.clientProviders(w, caller, discoveryCapabilities(r.Header))
 	})
 }
 
-func supportsDiscoveryCapability(h http.Header, capability string) bool {
+func discoveryCapabilities(h http.Header) map[string]bool {
+	capabilities := make(map[string]bool)
 	for _, value := range h.Values(proxyprofile.ClassificationDiscoveryHeader) {
 		for token := range strings.SplitSeq(value, ",") {
-			if strings.TrimSpace(token) == capability {
-				return true
-			}
+			capabilities[strings.TrimSpace(token)] = true
 		}
 	}
-	return false
+	return capabilities
 }
 
 // clientProviders serves caller-token-authenticated discovery for granted
 // providers and their optional term-llm client_config metadata.
-func (s *Service) clientProviders(w http.ResponseWriter, caller Caller, classification, classificationDefault bool) {
+func (s *Service) clientProviders(w http.ResponseWriter, caller Caller, caps map[string]bool) {
 	c := s.snap.config
 	groups := providerRoutes(c)
 	granted := make(map[string]string)
@@ -92,8 +90,11 @@ func (s *Service) clientProviders(w http.ResponseWriter, caller Caller, classifi
 	providers := make([]clientProviderInfo, 0, len(byProvider))
 	for _, id := range slices.Sorted(maps.Keys(byProvider)) {
 		p := c.Providers[id]
-		family := providerFamily(p, primaryProfile(id, groups[id]))
-		if !classification && family == "classification" {
+		primary := primaryProfile(id, groups[id])
+		family := providerFamily(p, primary)
+		// Older clients reject the entire catalog if a classifier ID differs from its profile.
+		if family == "classification" && (!caps[proxyprofile.ClassificationDiscoveryCapability] ||
+			id != primary.ID && !caps[proxyprofile.ClassificationNamesCapability]) {
 			continue
 		}
 		routes := byProvider[id]
@@ -104,7 +105,7 @@ func (s *Service) clientProviders(w http.ResponseWriter, caller Caller, classifi
 	}
 	defaults := make(map[string]clientProviderDefault)
 	for slot, name := range c.Defaults {
-		if provider, ok := granted[name]; ok && (slot != "classify" || classificationDefault) {
+		if provider, ok := granted[name]; ok && (slot != "classify" || caps[proxyprofile.ClassificationDefaultCapability]) {
 			defaults[slot] = clientProviderDefault{provider, name}
 		}
 	}

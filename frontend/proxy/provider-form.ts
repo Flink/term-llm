@@ -31,7 +31,7 @@ export function providerForm(
   name.required = true;
   name.pattern = slugPattern;
   name.maxLength = 64;
-  name.readOnly = preset.family !== 'inference';
+  name.readOnly = preset.family !== 'inference' && preset.family !== 'classification';
   const label = input(preset.label);
   const form = el(
     'form',

@@ -20,8 +20,7 @@ let popoverSequence = 0;
 
 /** Route choices for one slot; the provider is omitted when the selector repeats it. */
 function slotOptions(state: ProxyState, slot: ProxyDefaultSlot): [string, string][] {
-  // `routeServes` emits these entries only for canonical providers, using
-  // the exact selector declared by that route's profile (not its name).
+  // Use the selector advertised by the route, which can differ from its profile ID.
   const prefix = `${slot}: `;
   const options: [string, string][] = [['', 'None']];
   const relays = new Set(

@@ -152,8 +152,9 @@ func (c *Config) directProxyExceptions(catalog *proxyDiscoveryCatalog) (map[stri
 		_, profile := proxyprofile.ByID(name)
 		builtin, builtinName := BuiltinProvider(name)
 		_, configured := c.Providers[name]
+		_, classifier := c.Classify.Providers[name]
 		_, discovered := catalog.Providers[name]
-		if seen[name] || !(profile || builtinName || configured || discovered) {
+		if seen[name] || !(profile || builtinName || configured || classifier || discovered) {
 			return nil, fmt.Errorf("proxy.direct must contain unique known integration names")
 		}
 		seen[name] = true
