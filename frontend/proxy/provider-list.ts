@@ -1,4 +1,5 @@
-import type { ProxyState } from '../src/api/proxy-client';
+import type { ProxyAdminRoute, ProxyProvider, ProxyState } from '../src/api/proxy-client';
+import { lastSeen } from './client-list';
 import { button, el, input } from './dom';
 import {
   providerApproval,
@@ -10,15 +11,199 @@ import {
 /** Lists stay scannable without a filter until they outgrow one screen. */
 export const FILTER_THRESHOLD = 8;
 
+export interface ProviderDotInfo {
+  state: 'untested' | 'green' | 'orange' | 'red' | 'grey';
+  className: string;
+  tooltip: string;
+  ariaLabel: string;
+}
+
+type ProviderStatusSubject = Pick<
+  ProxyProvider,
+  'status' | 'reason' | 'last_success_ms' | 'last_success_source' | 'last_test_ms' | 'last_test_ok'
+> & { routes?: ProxyAdminRoute[] };
+
+/** A provider is disabled only when none of its routes are enabled. */
+export function isProviderDisabled(provider: ProviderStatusSubject): boolean {
+  if (provider.routes) {
+    return provider.routes.length === 0 || provider.routes.every((route) => !route.enabled);
+  }
+  return provider.status === 'grey' && provider.reason === 'Disabled';
+}
+
+/**
+ * Passive verification and configuration status for a provider dot.
+ * The server-authoritative `status` always determines the dot color:
+ * grey stays grey even with expired `last_success_ms` or an expired failed test.
+ */
+export function providerDotStatus(
+  provider: ProviderStatusSubject,
+  now = new Date(),
+): ProviderDotInfo {
+  if (provider.status === 'red' || provider.status === 'orange') {
+    const fallback = provider.status === 'red' ? 'Needs attention' : 'Warning';
+    const tooltip = provider.reason || fallback;
+    return {
+      state: provider.status,
+      className: `provider-dot provider-dot-${provider.status}`,
+      tooltip,
+      ariaLabel: `Status: ${provider.status}${provider.reason ? `, ${provider.reason}` : ''}`,
+    };
+  }
+
+  if (isProviderDisabled(provider)) {
+    const tooltip = provider.reason || 'Disabled';
+    return {
+      state: 'grey',
+      className: 'provider-dot provider-dot-grey',
+      tooltip,
+      ariaLabel: `Status: grey, ${tooltip}`,
+    };
+  }
+  if (provider.status === 'green') {
+    const lastSuccess = provider.last_success_ms;
+    const lastTest = provider.last_test_ms;
+    let tooltip: string;
+    if (
+      lastSuccess &&
+      provider.last_success_source === 'request' &&
+      (!lastTest || lastSuccess >= lastTest || provider.last_test_ok !== true)
+    ) {
+      tooltip = `Last request succeeded · ${lastSeen(lastSuccess, now)}`;
+    } else if (provider.last_test_ok === true && lastTest) {
+      tooltip = `Last test passed · ${lastSeen(lastTest, now)}`;
+    } else if (lastSuccess && provider.last_success_source === 'test') {
+      tooltip = `Last test passed · ${lastSeen(lastSuccess, now)}`;
+    } else if (lastSuccess) {
+      tooltip = `Last verified · ${lastSeen(lastSuccess, now)}`;
+    } else if (provider.last_test_ok === true) {
+      tooltip = 'Last test passed';
+    } else {
+      tooltip = 'Verified';
+    }
+    return {
+      state: 'green',
+      className: 'provider-dot provider-dot-green',
+      tooltip,
+      ariaLabel: lastSuccess || provider.last_test_ok !== undefined ? tooltip : 'Status: green',
+    };
+  }
+
+  let tooltip = 'Not tested';
+  if (provider.last_success_ms) {
+    tooltip = `Not recently verified · last worked ${lastSeen(provider.last_success_ms, now)}`;
+  } else if (provider.last_test_ms) {
+    tooltip =
+      provider.last_test_ok === false
+        ? `Not recently verified · last test failed ${lastSeen(provider.last_test_ms, now)}`
+        : `Not recently verified · last tested ${lastSeen(provider.last_test_ms, now)}`;
+  }
+  return {
+    state: 'untested',
+    className: 'provider-dot provider-dot-grey',
+    tooltip,
+    ariaLabel: tooltip,
+  };
+}
+
+export function applyProviderDot(
+  dot: HTMLElement,
+  provider: ProviderStatusSubject,
+  decorative = false,
+): void {
+  const info = providerDotStatus(provider);
+  dot.className = info.className;
+  dot.title = info.tooltip;
+  if (decorative) {
+    dot.removeAttribute('role');
+    dot.removeAttribute('aria-label');
+    dot.setAttribute('aria-hidden', 'true');
+  } else {
+    dot.removeAttribute('aria-hidden');
+    dot.setAttribute('role', 'img');
+    dot.setAttribute('aria-label', info.ariaLabel);
+  }
+}
+
 export function providerDot(group: ProviderGroup): HTMLElement {
   const dot = el('span');
-  dot.className = `provider-dot provider-dot-${group.status}`;
-  dot.setAttribute('role', 'img');
-  dot.setAttribute(
-    'aria-label',
-    `Status: ${group.status}${group.reason ? `, ${group.reason}` : ''}`,
-  );
+  applyProviderDot(dot, group, false);
   return dot;
+}
+
+function listItemNote(
+  group: ProviderGroup,
+  partial: number,
+): { text: string; tone: string } | undefined {
+  if (group.status !== 'green' && group.reason) {
+    return { text: group.reason, tone: group.status };
+  }
+  if (partial) {
+    return {
+      text: `${partial} ${partial === 1 ? 'client needs' : 'clients need'} approval`,
+      tone: 'orange',
+    };
+  }
+  if (group.label !== group.id) {
+    return { text: group.label, tone: '' };
+  }
+  return undefined;
+}
+
+function listItemLabel(group: ProviderGroup, access: number, partial: number): string {
+  return [
+    providerTitle(group),
+    group.reason,
+    `${clientCount(access)} with access`,
+    partial ? `${partial} ${partial === 1 ? 'needs' : 'need'} approval` : '',
+  ]
+    .filter(Boolean)
+    .join(', ');
+}
+
+/**
+ * Updates the detail header dot/status pill and matching sidebar list row in place
+ * so server-authoritative health changes appear immediately without clearing manual test output.
+ */
+export function syncProviderStatus(
+  detail: HTMLElement,
+  group: ProviderGroup,
+  state: ProxyState,
+): void {
+  const title = detail.querySelector<HTMLElement>('.provider-detail-title');
+  if (title) {
+    const detailDot = title.querySelector<HTMLElement>('.provider-dot');
+    if (detailDot) applyProviderDot(detailDot, group, false);
+    const existingPill = title.querySelector<HTMLElement>('.provider-status');
+    if (group.reason) {
+      const pill = existingPill ?? el('span');
+      pill.textContent = group.reason;
+      pill.className = `provider-status provider-status-${group.status}`;
+      if (!existingPill) title.append(pill);
+    } else {
+      existingPill?.remove();
+    }
+  }
+  const workspace = detail.closest('.provider-workspace');
+  if (!workspace) return;
+  const { access, partial } = approvalCounts(group, state);
+  const note = listItemNote(group, partial);
+  const ariaLabel = listItemLabel(group, access, partial);
+  for (const item of workspace.querySelectorAll<HTMLElement>('.provider-list-item')) {
+    if (item.dataset.provider !== group.id) continue;
+    const listDot = item.querySelector<HTMLElement>('.provider-dot');
+    if (listDot) applyProviderDot(listDot, group, true);
+    const existingNote = item.querySelector<HTMLElement>('.provider-list-note');
+    if (note) {
+      const sub = existingNote ?? el('span');
+      sub.textContent = note.text;
+      sub.className = `provider-list-note${note.tone ? ` provider-list-note-${note.tone}` : ''}`;
+      if (!existingNote) item.append(sub);
+    } else {
+      existingNote?.remove();
+    }
+    item.setAttribute('aria-label', ariaLabel);
+  }
 }
 
 /** Clients with any access (the Access list) and those awaiting re-approval. */
@@ -97,35 +282,16 @@ export function providerList(options: ProviderListOptions): HTMLElement {
     item.dataset.routes = group.routes.map((route) => route.name).join(' ');
     item.setAttribute('aria-controls', detailID);
     if (group.id === options.selected) item.setAttribute('aria-current', 'true');
-    const dot = providerDot(group);
-    dot.removeAttribute('role');
-    dot.removeAttribute('aria-label');
-    dot.setAttribute('aria-hidden', 'true');
+    const dot = el('span');
+    applyProviderDot(dot, group, true);
     item.append(dot, name, count);
-    // One secondary line: what is wrong, else who is waiting, else the label.
-    const note =
-      group.status !== 'green' && group.reason
-        ? { text: group.reason, tone: group.status }
-        : partial
-          ? {
-              text: `${partial} ${partial === 1 ? 'client needs' : 'clients need'} approval`,
-              tone: 'orange',
-            }
-          : group.label !== group.id
-            ? { text: group.label, tone: '' }
-            : undefined;
+    const note = listItemNote(group, partial);
     if (note) {
       const sub = el('span', note.text);
       sub.className = `provider-list-note${note.tone ? ` provider-list-note-${note.tone}` : ''}`;
       item.append(sub);
     }
-    const described = [
-      providerTitle(group),
-      group.reason,
-      `${clientCount(access)} with access`,
-      partial ? `${partial} ${partial === 1 ? 'needs' : 'need'} approval` : '',
-    ].filter(Boolean);
-    item.setAttribute('aria-label', described.join(', '));
+    item.setAttribute('aria-label', listItemLabel(group, access, partial));
     return item;
   }
 

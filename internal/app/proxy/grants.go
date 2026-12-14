@@ -16,7 +16,7 @@ func (e inputError) Error() string { return string(e) }
 type routeClientValues map[string]grantscope.Values
 
 func encodeGrantValues(r activeRoute, input grantscope.Values) (string, error) {
-	if !r.relay && input != nil {
+	if !r.Relay && input != nil {
 		return "", inputError("client_values are only supported on relay routes")
 	}
 	values, err := grantscope.ClientValues(r.ClientValues, input)
@@ -78,7 +78,7 @@ func writeGrants(tx *sql.Tx, id string, grants []string, snap *snapshot, values 
 // are never rebound: changes in relay authority require explicit approval.
 func rebindGrants(tx *sql.Tx, snap *snapshot) error {
 	for _, r := range snap.routes {
-		if !r.relay {
+		if !r.Relay {
 			if _, err := tx.Exec("UPDATE grants SET authority=? WHERE route=? AND authority!=? AND authority NOT LIKE ?", r.authority, r.Name, r.authority, grantscope.RelayPrefix+"%"); err != nil {
 				return err
 			}

@@ -1,5 +1,5 @@
 // Test-only helpers for the Providers master–detail view.
-export type ProviderTabID = 'access' | 'connection' | 'config' | 'settings';
+export type ProviderTabID = 'access' | 'connection' | 'config' | 'settings' | 'test';
 
 /** The list row for the provider that owns `routeName`. */
 export function providerItem(root: ParentNode, routeName: string): HTMLButtonElement {

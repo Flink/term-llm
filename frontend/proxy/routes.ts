@@ -74,16 +74,17 @@ export function routesView(
 
   const heading = el('h2', 'Providers');
   heading.tabIndex = -1;
-  const attention = groups.filter((group) => group.status === 'red' || group.status === 'orange');
-  const summary = el(
-    'p',
-    `${groups.length} ${groups.length === 1 ? 'provider' : 'providers'}${attention.length ? ` · ${attention.length} ${attention.length === 1 ? 'needs' : 'need'} attention` : ''}`,
-  );
+  function summaryText() {
+    const count = groups.filter(
+      (group) => group.status === 'red' || group.status === 'orange',
+    ).length;
+    return `${groups.length} ${groups.length === 1 ? 'provider' : 'providers'}${count ? ` · ${count} ${count === 1 ? 'needs' : 'need'} attention` : ''}`;
+  }
+  const summary = el('p', summaryText());
   const introActions = el('div');
   introActions.className = 'providers-intro-actions';
   const intro = el('section', el('div', heading, summary), introActions);
   if (!groups.length) summary.hidden = true;
-  const summaryText = summary.textContent ?? '';
   intro.className = 'page-intro providers-intro';
   view.append(intro);
 
@@ -159,7 +160,7 @@ export function routesView(
       summary.hidden = !on && !groups.length;
       summary.textContent = on
         ? 'Adding a provider. Your other providers are back when you finish or cancel.'
-        : summaryText;
+        : summaryText();
       for (const node of view.children) {
         if (node !== intro && node !== composer && node instanceof HTMLElement) node.hidden = on;
       }
@@ -272,6 +273,9 @@ export function routesView(
         blocked: () => blocked(),
         editor,
         tab: prefs.tab,
+        onHealthChange() {
+          summary.textContent = summaryText();
+        },
         onTab(id) {
           // Hiding a show-once token behind another tab invites losing it.
           if (tokenShown()) return false;

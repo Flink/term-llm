@@ -9,7 +9,7 @@ import (
 // devicePresetRoute is the standard route a device sign-in creates
 // for one preset: the account replaces any static key substitution.
 func devicePresetRoute(preset routePreset, name, account string) Route {
-	r := preset.newRoute(account, name, "")
+	r := preset.NewRoute(account, name, "")
 	r.Account = account
 	return r
 }

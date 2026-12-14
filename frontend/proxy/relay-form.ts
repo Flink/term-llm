@@ -1,4 +1,10 @@
-import type { ProxyClient, ProxyHeaderRule, ProxyRoute, ProxyState } from '../src/api/proxy-client';
+import type {
+  ProxyClient,
+  ProxyHeaderRule,
+  ProxyProviderCreate,
+  ProxyRoute,
+  ProxyState,
+} from '../src/api/proxy-client';
 import {
   actions,
   button,
@@ -10,6 +16,7 @@ import {
   select,
   type UIContext,
 } from './dom';
+import { bindDraftTestEvents, draftTestSection } from './draft-test';
 import { requireProviderName, slugPattern } from './provider-name';
 import {
   credentialHeaders,
@@ -136,7 +143,7 @@ function tokenFields(route?: ProxyRoute) {
   };
 }
 
-function fixedHeaders(saved: [string, ProxyHeaderRule][]) {
+function fixedHeaders(saved: [string, ProxyHeaderRule][], onChange: () => void) {
   const rows = el('div');
   const controls: { header: HTMLInputElement; value: HTMLInputElement }[] = [];
   function add(name = '', value = '', focus = false) {
@@ -145,6 +152,7 @@ function fixedHeaders(saved: [string, ProxyHeaderRule][]) {
     const remove = button('Remove', () => {
       controls.splice(controls.indexOf(row), 1);
       node.remove();
+      onChange();
       addButton.focus();
     });
     const node = grid(
@@ -153,7 +161,10 @@ function fixedHeaders(saved: [string, ProxyHeaderRule][]) {
       actions(remove),
     );
     rows.append(node);
-    if (focus) row.header.focus();
+    if (focus) {
+      onChange();
+      row.header.focus();
+    }
   }
   const addButton = button('Add fixed header', () => add('', '', true));
   for (const [name, rule] of saved) add(name, rule.value);
@@ -251,7 +262,10 @@ export function relayForm(
         `Additional secret-backed headers from configuration are kept: ${preserved.map(([name]) => name).join(', ')}.`,
       ),
     );
-  const fixed = fixedHeaders(headers.filter(([, rule]) => rule.value !== undefined));
+  const fixed = fixedHeaders(
+    headers.filter(([, rule]) => rule.value !== undefined),
+    () => draftTest?.invalidate(),
+  );
   const slots = el('textarea');
   slots.rows = 3;
   slots.value = route?.client_values?.join('\n') ?? '';
@@ -322,134 +336,166 @@ export function relayForm(
     if (!validHeaderName(header))
       throw new RelayFieldError('Enter a valid, non-reserved HTTP header name.');
   }
+  type BuiltRelay =
+    | { mode: 'edit'; id: string; route: ProxyRoute }
+    | { mode: 'create'; id: string; create: Extract<ProxyProviderCreate, { family: 'relay' }> };
+  function buildRelay(): BuiltRelay {
+    const id = name.value.trim();
+    if (!route) {
+      try {
+        requireProviderName(id, state);
+      } catch (error) {
+        if (!(error instanceof Error)) throw error;
+        throw new RelayFieldError(error.message);
+      }
+    }
+    if (!validRelayUpstream(upstream.value.trim()))
+      throw new RelayFieldError(
+        'Enter an HTTPS upstream URL with a safe base path and no user info, query or fragment.',
+      );
+    const local = mount.value.trim() || (!route ? `/${id}/` : '');
+    if (
+      local === '/' ||
+      !local.startsWith('/') ||
+      !local.endsWith('/') ||
+      /[%?#\\\s]/.test(local) ||
+      local.includes('//') ||
+      !safeUpstreamPath(local)
+    )
+      throw new RelayFieldError('Enter a non-root local prefix ending in /, such as /forum/.');
+    const callerAuth = { header: token.header.value.trim(), prefix: token.prefix.value };
+    requireHeader(callerAuth.header);
+    if (!validHeaderValue(callerAuth.prefix, Infinity))
+      throw new RelayFieldError('Enter a valid client token prefix.');
+    const allowed = relayAllow(allow.value);
+    const slotNames = lines(slots.value);
+    const rate = limit.value ? Number(limit.value) : undefined;
+    if (
+      limit.validity.badInput ||
+      (rate !== undefined && (!Number.isInteger(rate) || rate < 1 || rate > 100000))
+    )
+      throw new RelayFieldError('Enter a whole-number rate limit between 1 and 100000.');
+    let value: string | undefined;
+    let secret: string | undefined;
+    const substitutions = new Map<string, ProxyHeaderRule>(preserved);
+    const managed = new Set(preserved.map(([header]) => header.toLowerCase()));
+    function setHeader(header: string, rule: ProxyHeaderRule) {
+      requireHeader(header);
+      const lower = header.toLowerCase();
+      if (managed.has(lower)) throw new RelayFieldError(`Header ${header} is already configured.`);
+      managed.add(lower);
+      substitutions.set(header, rule);
+    }
+    if (key.source.value !== 'none') {
+      if (key.source.value === 'new') {
+        value = key.password.value;
+        if (
+          !value.trim() ||
+          !validHeaderValue(value + key.prefix.value, 16384) ||
+          /\$[({]/.test(value)
+        )
+          throw new RelayFieldError(
+            'Enter a nonempty single-line API key without shell expansions (maximum 16 KiB with prefix).',
+          );
+      } else {
+        secret = key.secret.value;
+        if (!secret) throw new RelayFieldError('Choose a stored secret.');
+      }
+      if (!validHeaderValue(key.prefix.value, 16384))
+        throw new RelayFieldError('Enter a valid upstream key prefix.');
+      setHeader(key.header.value.trim(), {
+        secret: secret ?? id,
+        ...(key.prefix.value ? { prefix: key.prefix.value } : {}),
+      });
+    }
+    for (const { header, value } of fixed.controls) {
+      const name = header.value.trim();
+      // Preserve existing literal configuration but do not encourage putting new keys in it.
+      if (
+        (credentialHeaders.has(name.toLowerCase()) ||
+          name.toLowerCase() === callerAuth.header.toLowerCase()) &&
+        route?.set_headers[name]?.value !== value.value
+      )
+        throw new RelayFieldError(
+          `Use a stored secret instead of a new literal value for ${name}.`,
+        );
+      if (!validHeaderValue(value.value, 16384))
+        throw new RelayFieldError(`Enter a valid literal value for ${name} (maximum 16 KiB).`);
+      setHeader(name, { value: value.value });
+    }
+    if (slotNames.length > 8)
+      throw new RelayFieldError('Enter no more than 8 per-client header names.');
+    const reserved = new Set([...managed, ...credentialHeaders, callerAuth.header.toLowerCase()]);
+    for (const slot of slotNames) {
+      requireHeader(slot);
+      const lower = slot.toLowerCase();
+      if (reserved.has(lower))
+        throw new RelayFieldError(`Per-client header ${slot} is a duplicate or already managed.`);
+      reserved.add(lower);
+    }
+    const connection = {
+      upstream: upstream.value.trim(),
+      local_prefix: local,
+      enabled: enabled.checked,
+      caller_auth: callerAuth,
+      set_headers: Object.fromEntries(substitutions),
+      allow: allowed,
+      client_values: slotNames.length ? slotNames : undefined,
+      rate_limit_per_minute: rate,
+    };
+    if (route) {
+      return { mode: 'edit', id, route: { ...route, ...connection } };
+    }
+    return {
+      mode: 'create',
+      id,
+      create: {
+        name: id,
+        label: label.value.trim() || id,
+        family: 'relay',
+        route: connection,
+        ...(value !== undefined ? { value } : {}),
+        ...(secret ? { secret } : {}),
+      },
+    };
+  }
+  const draftTest = draftTestSection({
+    profile: 'relay',
+    api,
+    context,
+    getRevision: () => state.revision,
+    buildDraft: () => {
+      const built = buildRelay();
+      return built.mode === 'edit'
+        ? { route: built.route, replace: route!.name }
+        : { create: built.create };
+    },
+    getAllow: () => lines(allow.value),
+    getClientValueSlots: () => lines(slots.value),
+  });
+  bindDraftTestEvents(form, draftTest, (target) => target === label);
+  if (draftTest) form.append(draftTest.view);
   const save = relaySubmit(
     form,
     context,
     async () => {
-      const id = name.value.trim();
-      if (!route) {
-        try {
-          requireProviderName(id, state);
-        } catch (error) {
-          if (!(error instanceof Error)) throw error;
-          throw new RelayFieldError(error.message);
-        }
-      }
-      if (!validRelayUpstream(upstream.value.trim()))
-        throw new RelayFieldError(
-          'Enter an HTTPS upstream URL with a safe base path and no user info, query or fragment.',
-        );
-      const local = mount.value.trim() || (!route ? `/${id}/` : '');
-      if (
-        local === '/' ||
-        !local.startsWith('/') ||
-        !local.endsWith('/') ||
-        /[%?#\\\s]/.test(local) ||
-        local.includes('//') ||
-        !safeUpstreamPath(local)
-      )
-        throw new RelayFieldError('Enter a non-root local prefix ending in /, such as /forum/.');
-      const callerAuth = { header: token.header.value.trim(), prefix: token.prefix.value };
-      requireHeader(callerAuth.header);
-      if (!validHeaderValue(callerAuth.prefix, Infinity))
-        throw new RelayFieldError('Enter a valid client token prefix.');
-      const allowed = relayAllow(allow.value);
-      const slotNames = lines(slots.value);
-      const rate = limit.value ? Number(limit.value) : undefined;
-      if (
-        limit.validity.badInput ||
-        (rate !== undefined && (!Number.isInteger(rate) || rate < 1 || rate > 100000))
-      )
-        throw new RelayFieldError('Enter a whole-number rate limit between 1 and 100000.');
-      let value: string | undefined;
-      let secret: string | undefined;
-      const substitutions = new Map<string, ProxyHeaderRule>(preserved);
-      const managed = new Set(preserved.map(([header]) => header.toLowerCase()));
-      function setHeader(header: string, rule: ProxyHeaderRule) {
-        requireHeader(header);
-        const lower = header.toLowerCase();
-        if (managed.has(lower))
-          throw new RelayFieldError(`Header ${header} is already configured.`);
-        managed.add(lower);
-        substitutions.set(header, rule);
-      }
-      if (key.source.value !== 'none') {
-        if (key.source.value === 'new') {
-          value = key.password.value;
-          if (
-            !value.trim() ||
-            !validHeaderValue(value + key.prefix.value, 16384) ||
-            /\$[({]/.test(value)
-          )
-            throw new RelayFieldError(
-              'Enter a nonempty single-line API key without shell expansions (maximum 16 KiB with prefix).',
-            );
-        } else {
-          secret = key.secret.value;
-          if (!secret) throw new RelayFieldError('Choose a stored secret.');
-        }
-        if (!validHeaderValue(key.prefix.value, 16384))
-          throw new RelayFieldError('Enter a valid upstream key prefix.');
-        setHeader(key.header.value.trim(), {
-          secret: secret ?? id,
-          ...(key.prefix.value ? { prefix: key.prefix.value } : {}),
-        });
-      }
-      for (const { header, value } of fixed.controls) {
-        const name = header.value.trim();
-        // Preserve existing literal configuration but do not encourage putting new keys in it.
-        if (
-          (credentialHeaders.has(name.toLowerCase()) ||
-            name.toLowerCase() === callerAuth.header.toLowerCase()) &&
-          route?.set_headers[name]?.value !== value.value
-        )
-          throw new RelayFieldError(
-            `Use a stored secret instead of a new literal value for ${name}.`,
-          );
-        if (!validHeaderValue(value.value, 16384))
-          throw new RelayFieldError(`Enter a valid literal value for ${name} (maximum 16 KiB).`);
-        setHeader(name, { value: value.value });
-      }
-      if (slotNames.length > 8)
-        throw new RelayFieldError('Enter no more than 8 per-client header names.');
-      const reserved = new Set([...managed, ...credentialHeaders, callerAuth.header.toLowerCase()]);
-      for (const slot of slotNames) {
-        requireHeader(slot);
-        const lower = slot.toLowerCase();
-        if (reserved.has(lower))
-          throw new RelayFieldError(`Per-client header ${slot} is a duplicate or already managed.`);
-        reserved.add(lower);
-      }
-      const connection = {
-        upstream: upstream.value.trim(),
-        local_prefix: local,
-        enabled: enabled.checked,
-        caller_auth: callerAuth,
-        set_headers: Object.fromEntries(substitutions),
-        allow: allowed,
-        client_values: slotNames.length ? slotNames : undefined,
-        rate_limit_per_minute: rate,
-      };
-      if (route) {
+      draftTest?.invalidate();
+      const built = buildRelay();
+      if (built.mode === 'edit') {
         await api.config(
           state,
           state.routes.map((candidate) =>
-            candidate.name === route.name ? { ...route, ...connection } : candidate,
+            candidate.name === route!.name ? built.route : candidate,
           ),
         );
       } else {
-        await api.createProvider(state.revision, {
-          name: id,
-          label: label.value.trim() || id,
-          family: 'relay',
-          route: connection,
-          ...(value !== undefined ? { value } : {}),
-          ...(secret ? { secret } : {}),
-        });
+        await api.createProvider(state.revision, built.create);
         clearPassword(key.password);
       }
-      await context.refresh(`route:${route?.name ?? id}`);
-      context.announce(`${route ? 'Saved' : 'Created'} relay ${id}. No upstream request was made.`);
+      await context.refresh(`route:${route?.name ?? built.id}`);
+      context.announce(
+        `${route ? 'Saved' : 'Created'} relay ${built.id}. No upstream request was made.`,
+      );
     },
     route ? 'Save relay' : 'Create relay',
   );

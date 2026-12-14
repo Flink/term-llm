@@ -333,3 +333,105 @@ it('re-approves changed values from Clients and supports an explicitly empty slo
     4,
   );
 });
+
+it('sends a one-click GET from the Test tab with preselected approved client and keeps dry run under Connection', async () => {
+  const bob: ProxyCaller = {
+    id: 'c_bob',
+    name: 'Bob',
+    created: 2,
+    grants: [],
+    created_by: '',
+    external_id: '',
+    revoked: false,
+  };
+  const { root, api } = setup({
+    ...state,
+    callers: [bob, granted],
+    providers: [{ ...state.providers[0], status: 'grey', testable: false }],
+  });
+  const test = vi.spyOn(api, 'testProvider').mockResolvedValue({
+    ok: true,
+    status: 200,
+    latency_ms: 140,
+    message: 'HTTP 200 OK',
+    health: {
+      status: 'green',
+      reason: '',
+      last_success_ms: Date.now(),
+      last_success_source: 'test',
+      last_test_ms: Date.now(),
+      last_test_ok: true,
+    },
+  });
+  // Opening the Test tab never sends a request automatically.
+  const testPanel = openTab(root, 'Test');
+  expect(test).not.toHaveBeenCalled();
+  // Approved client is preselected even though Bob is newer.
+  expect(getByLabelText(testPanel, 'Client headers')).toHaveValue(granted.id);
+  expect(getByLabelText(testPanel, 'Path')).toHaveValue('/t/');
+  submit(testPanel, 'Send GET');
+  await waitFor(() =>
+    expect(test).toHaveBeenCalledWith('forum', { path: '/t/', client_id: 'c_alice' }),
+  );
+  expect(getByRole(testPanel, 'status')).toHaveTextContent('✓ HTTP 200 OK');
+  expect(getByRole(testPanel, 'status')).toHaveTextContent('140 ms');
+  // Dots update in place while keeping the manual result visible.
+  expect(root.querySelector('.provider-detail-title .provider-dot')).toHaveClass(
+    'provider-dot-green',
+  );
+  expect(root.querySelector('.provider-list-item .provider-dot')).toHaveClass('provider-dot-green');
+  expect(getByRole(testPanel, 'status')).toHaveTextContent('✓ HTTP 200 OK');
+
+  // Selecting an unapproved client blocks submission inline with a link to Access.
+  fireEvent.change(getByLabelText(testPanel, 'Client headers'), { target: { value: bob.id } });
+  expect(getByRole(testPanel, 'status')).toBeEmptyDOMElement();
+  submit(testPanel, 'Send GET');
+  expect(getByRole(testPanel, 'status')).toHaveTextContent(
+    'This client needs approval under Access',
+  );
+  expect(test).toHaveBeenCalledTimes(1);
+});
+
+it('omits the client selector when a relay needs no client_values and switches path per GET rule', async () => {
+  const multiRuleRoute: ProxyAdminRoute = {
+    ...route,
+    allow: ['GET =/health', 'GET /t/*', 'POST =/posts.json'],
+    client_values: [],
+  };
+  const { root, api } = setup({
+    ...state,
+    callers: [],
+    routes: [multiRuleRoute],
+    providers: [{ ...state.providers[0], status: 'grey', testable: undefined }],
+  });
+  const test = vi.spyOn(api, 'testProvider').mockResolvedValue({
+    ok: true,
+    status: 200,
+    latency_ms: 88,
+    message: 'HTTP 200 OK',
+  });
+  const testPanel = openTab(root, 'Test');
+  expect(testPanel.querySelector('select[id]')).not.toBeNull();
+  expect(queryByRole(testPanel, 'combobox', { name: 'Client headers' })).toBeNull();
+  expect(getByLabelText(testPanel, 'Path')).toHaveValue('/health');
+  fireEvent.change(getByLabelText(testPanel, 'Rule'), { target: { value: 'GET /t/*' } });
+  expect(getByLabelText(testPanel, 'Path')).toHaveValue('/t/');
+  fill(testPanel, 'Path', '/t/42');
+  submit(testPanel, 'Send GET');
+  await waitFor(() => expect(test).toHaveBeenCalledWith('forum', { path: '/t/42' }));
+  expect(getByRole(testPanel, 'status')).toHaveTextContent(
+    'GET https://forum.example.test/api/t/42',
+  );
+});
+
+it('shows testing unavailable for a relay whose allow list permits no GET requests', () => {
+  const postOnly: ProxyAdminRoute = { ...route, allow: ['POST =/hooks'], client_values: [] };
+  const { root } = setup({
+    ...state,
+    routes: [postOnly],
+    providers: [{ ...state.providers[0], status: 'grey', testable: undefined }],
+  });
+  const testPanel = openTab(root, 'Test');
+  expect(testPanel).toHaveTextContent('does not allow GET requests');
+  expect(queryByRole(testPanel, 'button', { name: 'Send GET' })).toBeNull();
+});

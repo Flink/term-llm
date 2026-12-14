@@ -68,7 +68,7 @@ func TestNativeUsageSourcesBoundFixtures(t *testing.T) {
 		usageTestRoute("subscription-grok", "https://cli-chat-proxy.grok.com/v1", "grok-slot", ""),
 		usageTestRoute("router", "https://openrouter.ai/api/v1", "", "routing"),
 		usageTestRoute("worker-only", "https://opencode.ai/zen/go/v1", "", ""),
-		openCode.newRoute("go-plan", "go-plan", "opencode"),
+		openCode.NewRoute("go-plan", "go-plan", "opencode"),
 	}}, map[string]material{"routing": {Value: "openrouter-bound"}, "opencode": {Value: "opencode-bound"}})
 
 	type step struct {

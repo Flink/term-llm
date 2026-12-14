@@ -156,6 +156,7 @@ it('lists one row per provider and shows only the selected provider’s detail',
     ['Connection', 'false'],
     ['Client config', 'false'],
     ['Settings', 'false'],
+    ['Test', 'false'],
   ]);
   expect(getByRole(detail, 'tabpanel')).toHaveTextContent('jarvis');
   expect(getByRole(detail, 'tabpanel')).not.toHaveTextContent('revoked');
@@ -166,14 +167,20 @@ it('lists one row per provider and shows only the selected provider’s detail',
   expect(getByRole(detail, 'button', { name: 'Edit chatgpt' })).toBeVisible();
 });
 
-it('offers Test connection only for providers the server can test', () => {
-  const state = snapshot();
+it('places Test as the last tab instead of in the header and gates profile tests on testable', () => {
+  const state = snapshot({
+    routes: [chat, usage, media, { ...openai, profile: 'openai' }],
+  });
   state.providers[0].testable = true;
   const { root } = fixture(state);
   const chatgpt = getByRole(root, 'region', { name: 'chatgpt (ChatGPT)' });
+  // No header test panel; testing lives in the Test tab.
+  expect(chatgpt.querySelector('.provider-detail-head button')).toBeNull();
+  openProvider(root, chat.name, 'test');
   expect(getByRole(chatgpt, 'button', { name: 'Test connection for chatgpt' })).toBeVisible();
-  const openaiDetail = openProvider(root, openai.name, 'connection');
+  const openaiDetail = openProvider(root, openai.name, 'test');
   expect(queryByRole(openaiDetail, 'button', { name: /Test connection/ })).toBeNull();
+  expect(openaiDetail).toHaveTextContent('No automatic test is available');
 });
 
 it('renames a provider from Settings without repeating an unchanged label', async () => {
@@ -276,11 +283,11 @@ it('moves between tabs with arrow, Home and End keys', () => {
   expect(connection).toHaveAttribute('tabindex', '0');
   expect(access).toHaveAttribute('tabindex', '-1');
   fireEvent.keyDown(connection, { key: 'End' });
-  expect(getByRole(root, 'tab', { name: 'Settings' })).toHaveFocus();
+  expect(getByRole(root, 'tab', { name: 'Test' })).toHaveFocus();
   fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' });
   expect(access).toHaveFocus();
   fireEvent.keyDown(access, { key: 'ArrowLeft' });
-  expect(getByRole(root, 'tab', { name: 'Settings' })).toHaveFocus();
+  expect(getByRole(root, 'tab', { name: 'Test' })).toHaveFocus();
   fireEvent.keyDown(document.activeElement!, { key: 'Home' });
   expect(access).toHaveAttribute('aria-selected', 'true');
   expect(getByRole(root, 'tabpanel')).toBe(

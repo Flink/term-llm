@@ -7,64 +7,25 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/term-llm/term-llm/internal/app/proxy/forwardhttp"
 	"github.com/term-llm/term-llm/internal/app/proxy/grantscope"
+	"github.com/term-llm/term-llm/internal/app/proxy/providerplan"
 	"github.com/term-llm/term-llm/internal/fileprivacy"
-	"github.com/term-llm/term-llm/internal/proxyprofile"
 	"gopkg.in/yaml.v3"
 )
 
 const maxConfig = 1 << 20
 
-var slug = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
+var slug = providerplan.Slug
 
-type Auth struct {
-	Header string `json:"header" yaml:"header"`
-	Prefix string `json:"prefix" yaml:"prefix,omitempty"`
-}
-type HeaderRule = forwardhttp.HeaderRule
-
-// RouteRule maps a canonical subpath of the parent mount to one fixed upstream.
-// Caller authentication and allow policies apply only to the selected rule.
-type RouteRule struct {
-	PathPrefix string                `json:"path_prefix" yaml:"path_prefix"`
-	Upstream   string                `json:"upstream" yaml:"upstream"`
-	CallerAuth Auth                  `json:"caller_auth" yaml:"caller_auth"`
-	SetHeaders map[string]HeaderRule `json:"set_headers" yaml:"set_headers"`
-	Allow      []string              `json:"allow,omitempty" yaml:"allow,omitempty"`
-}
-
-type Route struct {
-	ClientValues       []string `json:"client_values,omitempty" yaml:"client_values,omitempty"`
-	RateLimitPerMinute *int     `json:"rate_limit_per_minute,omitempty" yaml:"rate_limit_per_minute,omitempty"`
-	relay              bool
-	Rules              []RouteRule           `json:"rules,omitempty" yaml:"rules,omitempty"`
-	Billing            string                `json:"billing,omitempty" yaml:"billing,omitempty"`
-	Account            string                `json:"account,omitempty" yaml:"account,omitempty"`
-	WebSocket          bool                  `json:"websocket,omitempty" yaml:"websocket,omitempty"`
-	Allow              []string              `json:"allow,omitempty" yaml:"allow,omitempty"`
-	Redirects          string                `json:"redirects,omitempty" yaml:"redirects,omitempty"`
-	Usage              string                `json:"usage,omitempty" yaml:"usage,omitempty"`
-	Name               string                `json:"name" yaml:"name"`
-	Provider           string                `json:"provider" yaml:"provider"`
-	Profile            string                `json:"profile,omitempty" yaml:"profile,omitempty"`
-	LocalPrefix        string                `json:"local_prefix" yaml:"local_prefix"`
-	Upstream           string                `json:"upstream" yaml:"upstream"`
-	Enabled            bool                  `json:"enabled" yaml:"enabled"`
-	AllowHTTP          bool                  `json:"allow_insecure_http" yaml:"allow_insecure_http,omitempty"`
-	CallerAuth         Auth                  `json:"caller_auth" yaml:"caller_auth"`
-	SetHeaders         map[string]HeaderRule `json:"set_headers" yaml:"set_headers"`
-	RequestIDHeader    string                `json:"request_id_header,omitempty" yaml:"request_id_header,omitempty"`
-}
-type Provider struct {
-	Label  string                             `json:"label" yaml:"label"`
-	Family string                             `json:"family,omitempty" yaml:"family,omitempty"`
-	Client *proxyprofile.ClientProviderConfig `json:"client,omitempty" yaml:"client,omitempty"`
-}
+type Auth = providerplan.Auth
+type HeaderRule = providerplan.HeaderRule
+type RouteRule = providerplan.RouteRule
+type Route = providerplan.Route
+type Provider = providerplan.Provider
 type SecretRef struct {
 	File   string `json:"file,omitempty" yaml:"file,omitempty"`
 	Stored string `json:"stored,omitempty" yaml:"stored,omitempty"`
@@ -80,6 +41,7 @@ type Config struct {
 }
 type material struct{ Value string }
 type activeRoute struct {
+	healthFingerprint string
 	Route
 	target             *url.URL
 	origin             string
@@ -266,7 +228,7 @@ func compileWithDiscovery(c Config, revision int64, secrets map[string]material,
 		if err := validatePrefix(*r, s.routes); err != nil {
 			return nil, err
 		}
-		r.relay = c.Providers[r.Provider].Family == relayFamily
+		r.Relay = c.Providers[r.Provider].Family == relayFamily
 		ar, err := compileRoute(r, secrets, &discovery)
 		if err != nil {
 			return nil, fmt.Errorf("route %s: %w", r.Name, err)
@@ -276,6 +238,7 @@ func compileWithDiscovery(c Config, revision int64, secrets map[string]material,
 		for i := range ar.rules {
 			ar.rules[i].headers = client.MergeUpstreamHeaders(ar.rules[i].headers)
 		}
+		ar.healthFingerprint = routeHealthFingerprint(ar, secrets)
 		s.routes = append(s.routes, ar)
 	}
 	s.upstreams = discovery.resolved
@@ -315,7 +278,7 @@ func routeScope(r Route) grantscope.Scope {
 	for key, v := range r.SetHeaders {
 		scope.Rules = append(scope.Rules, grantscope.HeaderRule{Header: strings.ToLower(key), Secret: v.Secret, Prefix: v.Prefix, Value: v.Value})
 	}
-	if r.relay {
+	if r.Relay {
 		scope.CallerAuthHeader = strings.ToLower(r.CallerAuth.Header)
 		scope.CallerAuthPrefix = r.CallerAuth.Prefix
 		scope.Redirects = r.Redirects

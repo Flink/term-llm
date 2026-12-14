@@ -78,7 +78,7 @@ func (s *Service) clientProviders(w http.ResponseWriter, caller Caller, caps map
 	granted := make(map[string]string)
 	byProvider := make(map[string][]clientProviderRoute)
 	for _, ar := range s.snap.routes {
-		if !ar.Enabled || ar.relay {
+		if !ar.Enabled || ar.Relay {
 			continue
 		}
 		var authority string

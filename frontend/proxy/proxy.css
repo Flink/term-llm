@@ -802,25 +802,20 @@ button.provider-list-item[aria-current='true'] {
   content: '\b7';
 }
 
-.provider-check {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 0.6rem;
-  margin: -0.4rem 0 0.9rem;
+.test-get {
+  align-items: end;
 }
 
-.provider-check-result {
+.test-get .field {
+  flex: 1 1 10rem;
   margin: 0;
-  font-size: 0.85rem;
-  color: var(--muted);
 }
 
-.provider-check-result[data-state='ok'] {
+.test-pass {
   color: var(--ok);
 }
 
-.provider-check-result[data-state='failed'] {
+.test-fail {
   color: var(--down);
 }
 
@@ -2831,11 +2826,11 @@ header .actions button {
   height: 0.65rem;
   align-self: center;
   border-radius: 50%;
-  background: var(--muted);
+  background: color-mix(in srgb, var(--muted) 45%, var(--border));
 }
 
 .provider-dot-green {
-  background: #2d9b59;
+  background: #059669;
 }
 
 .provider-dot-orange {

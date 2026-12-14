@@ -127,11 +127,9 @@ type envelopeError struct {
 	Message string `json:"message"`
 }
 
-// Classify evaluates the state and images against typed questions.
-func (c *Client) Classify(ctx context.Context, req classify.Request) (*classify.Response, error) {
-	if c == nil {
-		return nil, errors.New("cloudflare: nil client")
-	}
+// EncodeRequest validates req and encodes it in the Cloudflare Clef wire
+// format.
+func EncodeRequest(req classify.Request) ([]byte, error) {
 	if err := validateRequest(req); err != nil {
 		return nil, err
 	}
@@ -144,16 +142,23 @@ func (c *Client) Classify(ctx context.Context, req classify.Request) (*classify.
 	if err != nil {
 		return nil, fmt.Errorf("cloudflare: encode request: %w", err)
 	}
-	respBody, err := c.http.Do(ctx, http.MethodPost, modelPathPrefix+model, body, req.State)
-	if err != nil {
-		return nil, err
-	}
+	return body, nil
+}
+
+// DecodeResponse decodes and validates a Cloudflare Workers AI Clef response.
+func DecodeResponse(respBody []byte, req classify.Request) (*classify.Response, error) {
+	return decodeResponse(respBody, req, func(msg string, state json.RawMessage) string {
+		return transport.Truncate(classify.Redact(msg, state))
+	})
+}
+
+func decodeResponse(respBody []byte, req classify.Request, redact func(string, json.RawMessage) string) (*classify.Response, error) {
 	var env envelope
 	if err := json.Unmarshal(respBody, &env); err != nil {
 		return nil, fmt.Errorf("cloudflare: decode response: %w", err)
 	}
 	if env.Success != nil && !*env.Success {
-		return nil, fmt.Errorf("cloudflare: request failed: %s", c.http.Redact(envelopeMessage(env.Errors), req.State))
+		return nil, fmt.Errorf("cloudflare: request failed: %s", redact(envelopeMessage(env.Errors), req.State))
 	}
 	result := bytes.TrimSpace(env.Result)
 	if len(result) == 0 || classify.IsJSONNull(result) {
@@ -168,6 +173,23 @@ func (c *Client) Classify(ctx context.Context, req classify.Request) (*classify.
 		return nil, err
 	}
 	return &resp, nil
+}
+
+// Classify evaluates the state and images against typed questions.
+func (c *Client) Classify(ctx context.Context, req classify.Request) (*classify.Response, error) {
+	if c == nil {
+		return nil, errors.New("cloudflare: nil client")
+	}
+	body, err := EncodeRequest(req)
+	if err != nil {
+		return nil, err
+	}
+	model := strings.TrimSpace(req.Model)
+	respBody, err := c.http.Do(ctx, http.MethodPost, modelPathPrefix+model, body, req.State)
+	if err != nil {
+		return nil, err
+	}
+	return decodeResponse(respBody, req, c.http.Redact)
 }
 
 func validateRequest(req classify.Request) error {

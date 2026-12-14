@@ -91,6 +91,36 @@ func NewClient(opts Options) (*Client, error) {
 	return &Client{http: client, imageHTTP: imageHTTP, imageFormat: opts.ImageFormat}, nil
 }
 
+// EncodeRequest validates req and encodes it in the TypeSafe System One wire
+// format.
+func EncodeRequest(req classify.Request) ([]byte, error) {
+	if err := req.Validate(); err != nil {
+		return nil, err
+	}
+	wire, err := (&Client{imageFormat: ImageFormatAssets}).wireRequest(req)
+	if err != nil {
+		return nil, err
+	}
+	body, err := json.Marshal(wire)
+	if err != nil {
+		return nil, fmt.Errorf("typesafe: encode request: %w", err)
+	}
+	return body, nil
+}
+
+// DecodeResponse decodes and validates a TypeSafe System One classify response.
+func DecodeResponse(respBody []byte, req classify.Request) (*classify.Response, error) {
+	var resp classify.Response
+	if err := json.Unmarshal(respBody, &resp); err != nil {
+		return nil, fmt.Errorf("typesafe: decode classify response: %w", err)
+	}
+	resp.Raw = append(json.RawMessage(nil), respBody...)
+	if err := resp.Validate(req); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
 // Classify evaluates a state against typed questions.
 func (c *Client) Classify(ctx context.Context, req classify.Request) (*classify.Response, error) {
 	if c == nil {
@@ -115,15 +145,7 @@ func (c *Client) Classify(ctx context.Context, req classify.Request) (*classify.
 	if err != nil {
 		return nil, err
 	}
-	var resp classify.Response
-	if err := json.Unmarshal(respBody, &resp); err != nil {
-		return nil, fmt.Errorf("typesafe: decode classify response: %w", err)
-	}
-	resp.Raw = append(json.RawMessage(nil), respBody...)
-	if err := resp.Validate(req); err != nil {
-		return nil, err
-	}
-	return &resp, nil
+	return DecodeResponse(respBody, req)
 }
 
 // ListModels lists models available to the account.

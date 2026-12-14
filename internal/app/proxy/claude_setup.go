@@ -197,7 +197,7 @@ func (s *Service) chooseNativeSetupRoute(c Config, p nativeSetupProvider, preset
 	var route Route
 	for i := 1; ; i++ {
 		name := nativeSetupName(preset.ID, i)
-		route = preset.newRoute(name, name, "")
+		route = preset.NewRoute(name, name, "")
 		if !used[name] && providerSlugAvailable(c, name, preset.ID) && validatePrefix(route, s.snap.routes) == nil {
 			break
 		}

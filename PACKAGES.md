@@ -46,7 +46,9 @@ One line per root-module package, generated from package doc comments by `make d
 - `internal/app/proxy/nativeusage/poll` — maintains a bounded, in-memory cache of native subscription usage.
 - `internal/app/proxy/pathpolicy` — validates escaped request paths and matches route allow rules.
 - `internal/app/proxy/pricing` — calculates frozen money snapshots from usage and rate cards.
-- `internal/app/proxy/providercheck` — tests a proxy route end to end with a read-only model-list request.
+- `internal/app/proxy/providercheck` — runs bounded, profile-specific connection tests against compiled proxy destinations.
+- `internal/app/proxy/providerhealth` — tracks passive runtime health and manual test results for proxy providers.
+- `internal/app/proxy/providerplan` — builds and validates candidate proxy provider routes without activating them.
 - `internal/app/proxy/requesthistory` — builds indexed query predicates for proxy request history.
 - `internal/app/proxy/requestmeta` — passively observes bounded, allowlisted HTTP inference settings.
 - `internal/app/proxy/usagetap` — observes bounded provider response events without I/O or retaining response bodies.

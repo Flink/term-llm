@@ -68,7 +68,7 @@ func listCallers(ctx context.Context, db callerReader, snap *snapshot, where str
 	relays := make(map[string]*activeRoute)
 	if snap != nil {
 		for i := range snap.routes {
-			if r := &snap.routes[i]; r.relay {
+			if r := &snap.routes[i]; r.Relay {
 				relays[r.Name] = r
 			}
 		}
@@ -91,7 +91,7 @@ func listCallers(ctx context.Context, db callerReader, snap *snapshot, where str
 // Non-relay Access retains its prior grant-list behavior. A relay grant is
 // shown as approved only when the current scope and all slot values are present.
 func projectRelayAccess(c *Caller, route *activeRoute, authority, raw string) bool {
-	if route == nil || !route.relay {
+	if route == nil || !route.Relay {
 		return true
 	}
 	values, ok := grantscope.DecodeValues(route.ClientValues, raw)

@@ -1,5 +1,6 @@
 import { nativeProvider } from './native';
 import { accountDialog, accountStateLabel } from './accounts';
+import { bindDraftTestEvents, draftTestSection } from './draft-test';
 import { secretForm } from './security';
 import { presetUpstreamHint } from './route-presets';
 import { companionRouteName } from './route-companions';
@@ -264,6 +265,7 @@ export function routeForm(
             account.append(option);
             account.value = stored.name;
             previewRoute();
+            draftTest?.invalidate();
           }),
         ),
       );
@@ -355,6 +357,7 @@ export function routeForm(
         changedSharedSecret = true;
         refreshSharedSecret();
         previewRoute();
+        draftTest?.invalidate();
       });
     });
     const keyBlock = el(
@@ -577,6 +580,7 @@ export function routeForm(
               selected = stored;
               secret.value = '';
               rows.forEach((row) => row.update());
+              draftTest?.invalidate();
             }),
           ),
         );
@@ -605,6 +609,7 @@ export function routeForm(
         node.remove();
         credentialBlock.remove();
         previewRoute();
+        draftTest?.invalidate();
       }),
     );
     substitutions.append(node);
@@ -627,7 +632,10 @@ export function routeForm(
       headerControls.append(
         el('h3', 'Upstream headers'),
         substitutions,
-        button('Add substitution', () => addHeader()),
+        button('Add substitution', () => {
+          addHeader();
+          draftTest?.invalidate();
+        }),
       );
       (preset || needsAccount ? advanced : form).append(headerControls);
     }
@@ -667,12 +675,14 @@ export function routeForm(
           rows.forEach((r) => r.update());
         }
         if (clientConfigYAML) clientConfigYAML.value = parsed.config_yaml;
+        draftTest?.invalidate();
         const stripped = parsed.stripped?.length
           ? ` Stripped local-only fields: ${parsed.stripped.join(', ')}.`
           : '';
         importNotice.textContent = `Imported${parsed.name ? ` ${parsed.name}` : ''}.${stripped}${parsed.upstream ? ' Configure or select the upstream API key above.' : ''}`;
         importNotice.hidden = false;
         previewRoute();
+        draftTest?.invalidate();
         context.announce(importNotice.textContent);
       }, importButton);
     });
@@ -689,175 +699,191 @@ export function routeForm(
     clientConfigDisclosure.className = 'provider-config-create';
     form.append(clientConfigDisclosure);
   }
+  function buildRoute(): ProxyRoute {
+    if (!name.value.trim()) throw new Error('Enter a route name.');
+    if (!rulesMode && !isSRVUpstream(upstream.value)) {
+      const url = new URL(upstream.value);
+      if (
+        !['https:', 'http:'].includes(url.protocol) ||
+        url.username ||
+        url.password ||
+        url.hash ||
+        url.search
+      )
+        throw new Error('Use an HTTP(S) upstream URL without credentials, a query or a fragment.');
+      if (url.protocol === 'http:' && !http.checked)
+        throw new Error('Explicitly allow insecure HTTP, or use HTTPS.');
+    }
+    // Clients append /chat/completions themselves; an endpoint URL here
+    // would forward to .../chat/completions/chat/completions and 404.
+    const endpoint = /\/chat\/completions\/*$/;
+    if (!rulesMode && endpoint.test(upstream.value.trim()))
+      throw new Error(
+        `Use the API base URL, not the chat endpoint: ${upstream.value.trim().replace(endpoint, '')}`,
+      );
+    if (
+      !local.value.startsWith('/') ||
+      !local.value.endsWith('/') ||
+      local.value === '/' ||
+      local.value.includes('//') ||
+      /[%\\\s]/.test(local.value) ||
+      local.value.split('/').some((s) => s === '.' || s === '..')
+    )
+      throw new Error(
+        'Use a canonical non-root local path ending in /, without escapes or dot segments.',
+      );
+    if (
+      ['/_proxy/', '/healthz/', '/assets/'].some(
+        (p) => local.value.startsWith(p) || p.startsWith(local.value),
+      )
+    )
+      throw new Error('That local prefix is reserved for proxy administration or health.');
+    if (
+      state.routes.some(
+        (r) =>
+          r !== route &&
+          (r.local_prefix.startsWith(local.value) || local.value.startsWith(r.local_prefix)),
+      )
+    )
+      throw new Error('Local prefixes cannot overlap another route. Choose a distinct path.');
+    if (state.routes.some((r) => r !== route && r.name === name.value.trim()))
+      throw new Error('Route names must be unique.');
+    const setHeaders: ProxyRoute['set_headers'] = Object.create(null);
+    const ruleHeaders = new Map<SubpathRow, ProxyRoute['set_headers']>();
+    if (rulesMode) {
+      const seen = new Set<string>();
+      for (const row of ruleRows) {
+        const srv = isSRVUpstream(row.upstream.value);
+        const url = srv ? undefined : new URL(row.upstream.value);
+        if (
+          !srv &&
+          (!['https:', 'http:'].includes(url!.protocol) ||
+            url!.username ||
+            url!.password ||
+            url!.hash ||
+            url!.search)
+        )
+          throw new Error(
+            'Use an HTTP(S) upstream URL or valid SRV reference for every subpath rule, without credentials, a query or a fragment.',
+          );
+        if (url?.protocol === 'http:' && !http.checked)
+          throw new Error('Explicitly allow insecure HTTP, or use HTTPS for every subpath rule.');
+        const subpath = row.path.value;
+        if (
+          !subpath.startsWith('/') ||
+          !subpath.endsWith('/') ||
+          subpath.includes('//') ||
+          /[%\\\s]/.test(subpath) ||
+          subpath.split('/').some((s) => s === '.' || s === '..')
+        )
+          throw new Error('Use a canonical subpath ending in /, without escapes or dot segments.');
+        if (seen.has(subpath)) throw new Error('Subpath rules must have unique paths.');
+        seen.add(subpath);
+        ruleHeaders.set(row, { ...row.source.set_headers });
+      }
+      if (keyRules.length && changedSharedSecret) {
+        const secret = state.secrets.find((s) => s.name === sharedSecret);
+        if (!secret)
+          throw new Error('Select a stored secret for the subpath rules, or add one first.');
+        for (const row of keyRules) {
+          const headers = ruleHeaders.get(row)!;
+          const header = ruleCredentialHeader(row.source) || row.source.caller_auth.header;
+          if (!header) throw new Error('Every key-bearing subpath rule needs a credential header.');
+          headers[header] = {
+            ...(headers[header] ?? {}),
+            secret: secret.name,
+            prefix: headers[header]?.prefix ?? row.source.caller_auth.prefix,
+          };
+        }
+      }
+    } else {
+      if (!header.value.trim()) throw new Error('Enter a local client authentication header.');
+      for (const row of rows) {
+        const headerName = row.header.value.trim();
+        if (!headerName) throw new Error('Enter a header name for every substitution.');
+        if (Object.keys(setHeaders).some((key) => key.toLowerCase() === headerName.toLowerCase()))
+          throw new Error('Header substitutions must have unique names.');
+        if (row.kind.value === 'secret') {
+          const secret = state.secrets.find((s) => s.name === row.secret.value);
+          if (!secret && (row.secret.value !== row.savedSecret || enabled.checked))
+            throw new Error('Choose an existing secret.');
+          setHeaders[headerName] = {
+            secret: row.secret.value,
+            prefix: row.prefix.value,
+          };
+        } else setHeaders[headerName] = { value: row.value.value };
+      }
+    }
+    // An untouched account keeps its saved value even when it is unavailable;
+    // any new choice must be an existing account of the required kind.
+    if (needsAccount && (account.value !== route?.account || !account.value)) {
+      const chosen = (state.accounts ?? []).find((a) => a.name === account.value);
+      if (!chosen || chosen.kind !== accountKind)
+        throw new Error(
+          `Choose an existing ${accountKind ?? 'trusted'} account, or connect a new one first.`,
+        );
+    }
+    const next: ProxyRoute = {
+      // Preserve redirect policy and other configuration not exposed here.
+      ...route,
+      billing: billing.value as ProxyBilling,
+      ...(needsAccount ? { account: account.value } : {}),
+      // Untouched controls keep the saved representation exactly.
+      websocket: websocket[1].checked || (route?.websocket === false ? false : undefined),
+      usage: usage.value === 'auto' ? 'auto' : route?.usage === 'off' ? 'off' : undefined,
+      name: name.value.trim(),
+      provider: route?.provider ?? provider?.id ?? name.value.trim(),
+      profile: route?.profile ?? defaults?.id,
+      allow: rulesMode ? undefined : readAllow(allow),
+      local_prefix: local.value,
+      // Rules carry every destination; the backend rejects parent
+      // upstream/caller_auth/set_headers/allow when rules exist.
+      upstream: rulesMode ? '' : upstream.value,
+      enabled: route ? enabled.checked : true,
+      allow_insecure_http: http.checked,
+      caller_auth: rulesMode
+        ? { header: '', prefix: '' }
+        : { header: header.value, prefix: prefix.value },
+      set_headers: rulesMode ? {} : setHeaders,
+      request_id_header: requestID.value || undefined,
+      ...(rulesMode
+        ? {
+            rules: ruleRows.map((row) => ({
+              ...row.source,
+              path_prefix: row.path.value,
+              upstream: row.upstream.value,
+              allow: readAllow(row.allow),
+              set_headers: ruleHeaders.get(row)!,
+            })),
+          }
+        : {}),
+    };
+    if (!route && !provider) requireProviderName(next.provider, state);
+    if (state.providers.some((item) => item.id === next.name && item.id !== next.provider))
+      throw new Error('Route name belongs to another provider.');
+    return next;
+  }
+  const draftTest = draftTestSection({
+    profile: route?.profile ?? defaults?.id ?? '',
+    api,
+    context,
+    getRevision: () => state.revision,
+    buildDraft: () => ({
+      route: buildRoute(),
+      ...(clientConfigYAML?.value.trim() ? { config_yaml: clientConfigYAML.value.trim() } : {}),
+      ...(route ? { replace: route.name } : {}),
+    }),
+    getAllow: () =>
+      rulesMode ? ruleRows.flatMap((row) => readAllow(row.allow) ?? []) : readAllow(allow),
+  });
+  bindDraftTestEvents(form, draftTest, (target) => target === billing || target === usage);
+  if (draftTest) form.append(draftTest.view);
   const save = submit(
     form,
     context,
     async () => {
-      if (!rulesMode && !isSRVUpstream(upstream.value)) {
-        const url = new URL(upstream.value);
-        if (
-          !['https:', 'http:'].includes(url.protocol) ||
-          url.username ||
-          url.password ||
-          url.hash ||
-          url.search
-        )
-          throw new Error(
-            'Use an HTTP(S) upstream URL without credentials, a query or a fragment.',
-          );
-        if (url.protocol === 'http:' && !http.checked)
-          throw new Error('Explicitly allow insecure HTTP, or use HTTPS.');
-      }
-      // Clients append /chat/completions themselves; an endpoint URL here
-      // would forward to .../chat/completions/chat/completions and 404.
-      const endpoint = /\/chat\/completions\/*$/;
-      if (!rulesMode && endpoint.test(upstream.value.trim()))
-        throw new Error(
-          `Use the API base URL, not the chat endpoint: ${upstream.value.trim().replace(endpoint, '')}`,
-        );
-      if (
-        !local.value.startsWith('/') ||
-        !local.value.endsWith('/') ||
-        local.value === '/' ||
-        local.value.includes('//') ||
-        /[%\\\s]/.test(local.value) ||
-        local.value.split('/').some((s) => s === '.' || s === '..')
-      )
-        throw new Error(
-          'Use a canonical non-root local path ending in /, without escapes or dot segments.',
-        );
-      if (
-        ['/_proxy/', '/healthz/', '/assets/'].some(
-          (p) => local.value.startsWith(p) || p.startsWith(local.value),
-        )
-      )
-        throw new Error('That local prefix is reserved for proxy administration or health.');
-      if (
-        state.routes.some(
-          (r) =>
-            r !== route &&
-            (r.local_prefix.startsWith(local.value) || local.value.startsWith(r.local_prefix)),
-        )
-      )
-        throw new Error('Local prefixes cannot overlap another route. Choose a distinct path.');
-      if (state.routes.some((r) => r !== route && r.name === name.value.trim()))
-        throw new Error('Route names must be unique.');
-      const setHeaders: ProxyRoute['set_headers'] = Object.create(null);
-      const ruleHeaders = new Map<SubpathRow, ProxyRoute['set_headers']>();
-      if (rulesMode) {
-        const seen = new Set<string>();
-        for (const row of ruleRows) {
-          const srv = isSRVUpstream(row.upstream.value);
-          const url = srv ? undefined : new URL(row.upstream.value);
-          if (
-            !srv &&
-            (!['https:', 'http:'].includes(url!.protocol) ||
-              url!.username ||
-              url!.password ||
-              url!.hash ||
-              url!.search)
-          )
-            throw new Error(
-              'Use an HTTP(S) upstream URL or valid SRV reference for every subpath rule, without credentials, a query or a fragment.',
-            );
-          if (url?.protocol === 'http:' && !http.checked)
-            throw new Error('Explicitly allow insecure HTTP, or use HTTPS for every subpath rule.');
-          const subpath = row.path.value;
-          if (
-            !subpath.startsWith('/') ||
-            !subpath.endsWith('/') ||
-            subpath.includes('//') ||
-            /[%\\\s]/.test(subpath) ||
-            subpath.split('/').some((s) => s === '.' || s === '..')
-          )
-            throw new Error(
-              'Use a canonical subpath ending in /, without escapes or dot segments.',
-            );
-          if (seen.has(subpath)) throw new Error('Subpath rules must have unique paths.');
-          seen.add(subpath);
-          ruleHeaders.set(row, { ...row.source.set_headers });
-        }
-        if (keyRules.length && changedSharedSecret) {
-          const secret = state.secrets.find((s) => s.name === sharedSecret);
-          if (!secret)
-            throw new Error('Select a stored secret for the subpath rules, or add one first.');
-          for (const row of keyRules) {
-            const headers = ruleHeaders.get(row)!;
-            const header = ruleCredentialHeader(row.source) || row.source.caller_auth.header;
-            if (!header)
-              throw new Error('Every key-bearing subpath rule needs a credential header.');
-            headers[header] = {
-              ...(headers[header] ?? {}),
-              secret: secret.name,
-              prefix: headers[header]?.prefix ?? row.source.caller_auth.prefix,
-            };
-          }
-        }
-      } else
-        for (const row of rows) {
-          if (
-            Object.keys(setHeaders).some(
-              (key) => key.toLowerCase() === row.header.value.trim().toLowerCase(),
-            )
-          )
-            throw new Error('Header substitutions must have unique names.');
-          if (row.kind.value === 'secret') {
-            const secret = state.secrets.find((s) => s.name === row.secret.value);
-            if (!secret && (row.secret.value !== row.savedSecret || enabled.checked))
-              throw new Error('Choose an existing secret.');
-            setHeaders[row.header.value.trim()] = {
-              secret: row.secret.value,
-              prefix: row.prefix.value,
-            };
-          } else setHeaders[row.header.value.trim()] = { value: row.value.value };
-        }
-      // An untouched account keeps its saved value even when it is unavailable;
-      // any new choice must be an existing account of the required kind.
-      if (needsAccount && account.value !== route?.account) {
-        const chosen = (state.accounts ?? []).find((a) => a.name === account.value);
-        if (!chosen || chosen.kind !== accountKind)
-          throw new Error(
-            `Choose an existing ${accountKind ?? 'trusted'} account, or connect a new one first.`,
-          );
-      }
-      const next: ProxyRoute = {
-        // Preserve redirect policy and other configuration not exposed here.
-        ...route,
-        billing: billing.value as ProxyBilling,
-        ...(needsAccount ? { account: account.value } : {}),
-        // Untouched controls keep the saved representation exactly.
-        websocket: websocket[1].checked || (route?.websocket === false ? false : undefined),
-        usage: usage.value === 'auto' ? 'auto' : route?.usage === 'off' ? 'off' : undefined,
-        name: name.value.trim(),
-        provider: route?.provider ?? provider?.id ?? name.value.trim(),
-        profile: route?.profile ?? defaults?.id,
-        allow: rulesMode ? undefined : readAllow(allow),
-        local_prefix: local.value,
-        // Rules carry every destination; the backend rejects parent
-        // upstream/caller_auth/set_headers/allow when rules exist.
-        upstream: rulesMode ? '' : upstream.value,
-        enabled: route ? enabled.checked : true,
-        allow_insecure_http: http.checked,
-        caller_auth: rulesMode
-          ? { header: '', prefix: '' }
-          : { header: header.value, prefix: prefix.value },
-        set_headers: rulesMode ? {} : setHeaders,
-        request_id_header: requestID.value || undefined,
-        ...(rulesMode
-          ? {
-              rules: ruleRows.map((row) => ({
-                ...row.source,
-                path_prefix: row.path.value,
-                upstream: row.upstream.value,
-                allow: readAllow(row.allow),
-                set_headers: ruleHeaders.get(row)!,
-              })),
-            }
-          : {}),
-      };
-      if (!route && !provider) requireProviderName(next.provider, state);
-      if (state.providers.some((item) => item.id === next.name && item.id !== next.provider))
-        throw new Error('Route name belongs to another provider.');
+      draftTest?.invalidate();
+      const next = buildRoute();
       const rawClientYAML = clientConfigYAML?.value.trim();
       const nextRoutes = route
         ? state.routes.map((item) => (item === route ? next : item))

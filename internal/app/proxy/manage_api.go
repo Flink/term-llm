@@ -314,7 +314,7 @@ func (s *Service) projectManageRoutes(ctx context.Context) ([]manageRouteInfo, e
 			AccountState: accountStates[route.Account],
 			CallerAuth:   manageAuthInfo(route.CallerAuth), Rules: make([]manageRuleInfo, 0, len(route.rules)),
 		}
-		if route.relay {
+		if route.Relay {
 			entry.Family, entry.ClientValues, entry.RateLimitPerMinute = relayFamily, route.ClientValues, route.RateLimitPerMinute
 		}
 		for _, rule := range route.rules {

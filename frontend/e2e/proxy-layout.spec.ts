@@ -64,7 +64,7 @@ function providerRoutePrefix(detail: Locator, routeName: string): Locator {
   return detail.locator(`.provider-detail-routes code[data-focus="route:${routeName}"]`);
 }
 
-type ProviderTab = 'access' | 'connection' | 'config' | 'settings';
+type ProviderTab = 'access' | 'connection' | 'config' | 'settings' | 'test';
 
 function providerTab(detail: Locator, tab: ProviderTab): Locator {
   return detail.locator(`[role="tab"][data-tab="${tab}"]`);
@@ -358,7 +358,9 @@ for (const [id, label, upstream, header, prefix] of [
       label: customLabel,
       secret: 'provider-key',
     });
-    await expect(page.getByRole('status')).toContainText('No upstream request was made');
+    await expect(page.locator('#proxy-app > [role="status"]')).toContainText(
+      'No upstream request was made',
+    );
   });
 }
 
@@ -427,7 +429,9 @@ test('OpenCode Go preset is one route with one shared key and three subpath mapp
     label: 'OpenCode Go',
     secret: 'opencode-go-key',
   });
-  await expect(page.getByRole('status')).toContainText('No upstream request was made');
+  await expect(page.locator('#proxy-app > [role="status"]')).toContainText(
+    'No upstream request was made',
+  );
 });
 
 test('adds a missing API key without leaving or resetting the route', async ({
@@ -484,7 +488,9 @@ test('adds a missing API key without leaving or resetting the route', async ({
   await expect(page.getByLabel('Local prefix', { exact: true })).toHaveValue('/my-custom-path/');
   await expect(page.getByRole('heading', { name: 'Custom endpoint' })).toBeVisible();
   await expect(page.getByLabel('Secret name', { exact: true })).toHaveValue('my-venice-key');
-  await expect(page.getByRole('status')).toContainText('Your route is not saved yet');
+  await expect(page.locator('#proxy-app > [role="status"]')).toContainText(
+    'Your route is not saved yet',
+  );
   const saved = page.waitForRequest('http://proxy.test/_proxy/api/config');
   await page.getByRole('button', { name: 'Save route', exact: true }).click();
   expect((await saved).postDataJSON()).toEqual({
@@ -1496,7 +1502,8 @@ for (const width of [1440, 390]) {
       await expect(selected).toHaveAttribute('data-provider', 'native');
       await expect(providerTab(selected, 'access')).toHaveAttribute('aria-selected', 'true');
       await expect(selected.locator('.provider-status-red')).toHaveText('Sign-in needed');
-      await expect(selected.getByRole('tab')).toHaveCount(4);
+      await expect(selected.getByRole('tab')).toHaveCount(5);
+      await expect(selected.getByRole('tab').last()).toHaveText('Test');
       await expect(selected.getByRole('tabpanel')).toHaveCount(1);
       for (const [routeName, label] of [
         ['native', 'Claude Code'],
@@ -1741,10 +1748,10 @@ for (const width of [1440, 390]) {
       await expect(addDevice).toHaveCount(0);
       // The operator finishes sign-in outside this browser UI.
       state.accounts![0].state = 'ready';
-      state.providers[0].status = 'green';
+      state.providers[0].status = 'grey';
       state.providers[0].reason = '';
       await page.getByRole('button', { name: 'Refresh state', exact: true }).click();
-      await expect(detail.getByRole('img', { name: 'Status: green' })).toBeVisible();
+      await expect(detail.locator('.provider-dot-grey')).toBeVisible();
       await addDevice.click();
       await expect(workerCommand).toHaveValue(launcher(workerToken));
       await expect(operatorCommand).toHaveCount(0);
@@ -2194,6 +2201,8 @@ for (const { id, label, issuer, verificationURL, upstream } of [
           label,
           routes: [id],
           testable: true,
+          last_success_ms: Date.now(),
+          last_success_source: 'test',
         });
         state.accounts = [
           { name: `${id}-account`, kind: id, state: 'ready', generation: 1, updated: 1 },
@@ -2262,17 +2271,20 @@ for (const { id, label, issuer, verificationURL, upstream } of [
     const prefix = providerRoutePrefix(detail, id);
     await expect(prefix).toBeFocused();
     await expect(item).toHaveAttribute('aria-current', 'true');
-    await expect(detail.getByRole('img', { name: 'Status: green' })).toBeVisible();
+    await expect(detail.locator('.provider-dot-green')).toBeVisible();
     await expect(detail.locator('.route-access-empty')).toHaveText('No clients approved yet.');
     await expect(item.locator('.provider-list-count')).toHaveText('0');
     await expect(code).toHaveCount(0);
     expect(approvals).toEqual([]);
     // Sign-in confirms the connection itself; the button re-runs the same check.
+    await providerTab(detail, 'test').click();
     expect(tests).toBe(1);
     await detail.getByRole('button', { name: `Test connection for ${id}`, exact: true }).click();
-    await expect(detail.locator('.provider-check-result')).toHaveText(
-      '✓ Connected — 3 models available (model-a, model-b, model-c) · 120 ms',
-    );
+    const result = detail.getByRole('tabpanel').getByRole('status');
+    await expect(result).toContainText('Connected — 3 models available');
+    await expect(result).toContainText('model-a, model-b, model-c');
+    await expect(result).toContainText('120 ms');
+    await providerTab(detail, 'access').click();
     expect(tests).toBe(2);
     const access = detail.locator('.route-access');
     await access.getByLabel('Desktop', { exact: true }).check();

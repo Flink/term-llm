@@ -12,6 +12,19 @@ export interface ProviderTab {
 
 let tabSequence = 0;
 
+export function setTabTone(control: HTMLElement, tone: ProviderTab['tone']) {
+  control.querySelector('.provider-tab-mark')?.remove();
+  control.querySelector('.visually-hidden')?.remove();
+  if (!tone) return;
+  // Tabs have presentational children: name the state in text, not an img.
+  const mark = el('span');
+  mark.className = `provider-tab-mark provider-tab-mark-${tone}`;
+  mark.setAttribute('aria-hidden', 'true');
+  const note = el('span', ', needs attention');
+  note.className = 'visually-hidden';
+  control.append(mark, note);
+}
+
 /**
  * WAI-ARIA tabs with a roving tab stop. Every panel stays mounted so
  * half-finished forms survive switching; `onSelect` may veto a switch (for
@@ -40,15 +53,7 @@ export function providerTabs(
       count.className = 'provider-tab-count';
       control.append(' ', count);
     }
-    if (tab.tone) {
-      // Tabs have presentational children: name the state in text, not an img.
-      const mark = el('span');
-      mark.className = `provider-tab-mark provider-tab-mark-${tab.tone}`;
-      mark.setAttribute('aria-hidden', 'true');
-      const note = el('span', ', needs attention');
-      note.className = 'visually-hidden';
-      control.append(mark, note);
-    }
+    setTabTone(control, tab.tone);
     tab.panel.id = `${control.id}-panel`;
     tab.panel.setAttribute('role', 'tabpanel');
     tab.panel.setAttribute('aria-labelledby', control.id);
@@ -97,4 +102,15 @@ export function providerTabs(
   const view = el('div', list, ...tabs.map((tab) => tab.panel));
   view.className = 'provider-tabset';
   return view;
+}
+
+/** Switches to a tab within `root` through its normal button handler so vetoes apply. */
+export function activateProviderTab(root: ParentNode, id: string, focus = true): boolean {
+  const control = [...root.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(
+    (tab) => tab.dataset.tab === id,
+  );
+  if (!control) return false;
+  control.click();
+  if (focus) control.focus();
+  return true;
 }

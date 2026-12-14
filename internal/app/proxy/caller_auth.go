@@ -31,7 +31,7 @@ func (s *store) authorizeRoute(token string, r activeRoute) (Caller, grantscope.
 	caller := Caller{Tag: tag}
 	var raw string
 	err := s.authorizeStmt.QueryRow(hash, r.Name, r.authority).Scan(&caller.ID, &caller.Name, &raw)
-	if err != nil || !r.relay {
+	if err != nil || !r.Relay {
 		return caller, nil, err
 	}
 	values, ok := grantscope.DecodeValues(r.ClientValues, raw)

@@ -5,6 +5,7 @@ import type {
   ProxyState,
 } from '../src/api/proxy-client';
 import { accountDialog, accountStateLabel } from './accounts';
+import { bindDraftTestEvents, draftTestSection } from './draft-test';
 import {
   actions,
   button,
@@ -95,6 +96,7 @@ export function providerForm(
             option.value = stored.name;
             account.append(option);
             account.value = stored.name;
+            draftTest?.invalidate();
           });
         }),
       );
@@ -122,55 +124,77 @@ export function providerForm(
     );
   }
   if (preset.note) form.append(el('p', preset.note));
+  function buildCreate(): Extract<ProxyProviderCreate, { preset: string }> {
+    const id = name.readOnly ? preset.id : name.value.trim();
+    requireProviderName(id, state);
+    if (!preset.rules?.length && !upstream.value.trim()) {
+      throw new Error('Enter an upstream base URL.');
+    }
+    const request: Extract<ProxyProviderCreate, { preset: string }> = {
+      name: id,
+      label: label.value.trim(),
+      preset: preset.id,
+    };
+    if (
+      kind &&
+      !state.accounts?.some(
+        (candidate) => candidate.kind === kind && candidate.name === account.value,
+      )
+    )
+      throw new Error(`Choose a saved ${kind} account.`);
+    if (usesKey && source.value === 'new') {
+      if (state.secrets.some((s) => s.name === id))
+        throw new Error(
+          `A secret named ${id} already exists. Choose an existing secret or a different provider name.`,
+        );
+      if (!value.value.trim()) throw new Error('Enter an API key.');
+      request.value = value.value;
+    } else if (usesKey && source.value === 'existing') {
+      if (!secret.value) throw new Error('Choose a secret.');
+      request.secret = secret.value;
+    }
+    if (kind || upstream.value !== preset.upstream || allowHTTP.checked) {
+      // The server picks companion routes in the common case. Explicit route
+      // choices are required to attach an account or override an upstream.
+      request.routes = [
+        {
+          name: id,
+          profile: preset.id,
+          ...(kind ? { account: account.value } : {}),
+          ...(upstream.value ? { upstream: upstream.value.trim() } : {}),
+          ...(allowHTTP.checked ? { allow_insecure_http: true } : {}),
+        },
+      ];
+      for (const companion of preset.companions ?? []) {
+        request.routes.push({
+          name: id === preset.id ? companion : `${id}-${companion.replace(`${preset.id}-`, '')}`,
+          profile: companion,
+          ...(kind ? { account: account.value } : {}),
+        });
+      }
+    }
+    return request;
+  }
+  const draftTest = draftTestSection({
+    profile: preset.id,
+    api,
+    context,
+    getRevision: () => state.revision,
+    buildDraft: () => ({ create: buildCreate() }),
+    getAllow: () => preset.allow,
+  });
+  bindDraftTestEvents(form, draftTest, (target) => target === label);
+  if (draftTest) form.append(draftTest.view);
   const save = submit(
     form,
     context,
     async () => {
-      const id = name.readOnly ? preset.id : name.value.trim();
-      requireProviderName(id, state);
-      const request: Extract<ProxyProviderCreate, { preset: string }> = {
-        name: id,
-        label: label.value.trim(),
-        preset: preset.id,
-      };
-      if (
-        kind &&
-        !state.accounts?.some(
-          (candidate) => candidate.kind === kind && candidate.name === account.value,
-        )
-      )
-        throw new Error(`Choose a saved ${kind} account.`);
-      if (usesKey && source.value === 'new') {
-        if (state.secrets.some((s) => s.name === id))
-          throw new Error(
-            `A secret named ${id} already exists. Choose an existing secret or a different provider name.`,
-          );
-        request.value = value.value;
-        clearPassword(value);
-      } else if (usesKey && source.value === 'existing') request.secret = secret.value;
-      if (kind || upstream.value !== preset.upstream || allowHTTP.checked) {
-        // The server picks companion routes in the common case. Explicit route
-        // choices are required to attach an account or override an upstream.
-        request.routes = [
-          {
-            name: id,
-            profile: preset.id,
-            ...(kind ? { account: account.value } : {}),
-            ...(upstream.value ? { upstream: upstream.value.trim() } : {}),
-            ...(allowHTTP.checked ? { allow_insecure_http: true } : {}),
-          },
-        ];
-        for (const companion of preset.companions ?? []) {
-          request.routes.push({
-            name: id === preset.id ? companion : `${id}-${companion.replace(`${preset.id}-`, '')}`,
-            profile: companion,
-            ...(kind ? { account: account.value } : {}),
-          });
-        }
-      }
+      draftTest?.invalidate();
+      const request = buildCreate();
+      if (usesKey && source.value === 'new') clearPassword(value);
       await api.createProvider(state.revision, request);
-      await context.refresh(`route:${id}`);
-      context.announce(`Created provider ${id}. No upstream request was made.`);
+      await context.refresh(`route:${request.name}`);
+      context.announce(`Created provider ${request.name}. No upstream request was made.`);
     },
     'Create provider',
   );

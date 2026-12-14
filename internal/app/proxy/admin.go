@@ -258,6 +258,8 @@ func (s *Service) adminAPI(w http.ResponseWriter, r *http.Request, path string, 
 		s.parseProviderConfig(w, r)
 	case path == "state" && r.Method == "GET":
 		s.state(w, sess)
+	case path == "provider-test" && r.Method == http.MethodPost:
+		s.providerDraftAPI(w, r)
 	case path == "providers" && r.Method == http.MethodPost:
 		s.createProvider(w, r)
 	case strings.HasPrefix(path, "providers/") && strings.HasSuffix(path, "/test") && r.Method == http.MethodPost:
@@ -396,7 +398,8 @@ func (s *Service) state(w http.ResponseWriter, sess session) {
 	if s.opts.ConfigFile != "" {
 		mode = "file"
 	}
-	accounts, err := s.store.accountInfos()
+	identities := map[string]string{}
+	accounts, err := s.store.accountInfosWithHealth(identities)
 	if err != nil {
 		fail(w, 503, "Could not read account metadata")
 		return
@@ -406,7 +409,7 @@ func (s *Service) state(w http.ResponseWriter, sess session) {
 		fail(w, 503, "Money settings unavailable")
 		return
 	}
-	providers, routes := s.snap.adminProviders(accounts)
+	providers, routes := s.snap.adminProvidersWithHealth(accounts, identities, s.health)
 	jsonReply(w, 200, map[string]any{"has_requests": hasRequests, "has_native_usage": s.nativeUsage.HasSources(), "accounts": accounts, "money": money, "mode": mode, "auth": s.opts.Auth, "bearer": sess.bearer, "revision": s.snap.revision, "routes": routes, "providers": providers, "defaults": s.snap.config.Defaults, "strip_request_headers": s.snap.config.StripRequestHeaders, "secrets": secrets, "callers": callers, "admin_keys": adminKeys, "csrf": sess.csrf, "retention_days": s.opts.RetentionDays, "presets": routePresets})
 }
 func (s *Service) updateConfig(w http.ResponseWriter, c Config, revision int64) {

@@ -286,10 +286,34 @@ export interface ProxyProvider {
   config_yaml?: string;
   /** The provider has an enabled route that "Test connection" can check. */
   testable?: boolean;
+  last_success_ms?: number;
+  last_success_source?: 'request' | 'test';
+  last_test_ms?: number;
+  last_test_ok?: boolean;
 }
 
-/** Summary of a read-only model-list request sent with the provider's real credentials. */
+export interface ProxyProviderTestOptions {
+  input?: string;
+  path?: string;
+  client_id?: string;
+  client_values?: ProxyClientValues;
+}
+
+export type ProxyProviderTestDraft =
+  | { create: ProxyProviderCreate }
+  | { route: ProxyRoute; replace?: string; value?: string; secret?: string; config_yaml?: string };
+
+/** Bounded result of an explicit upstream operation. */
 export interface ProxyProviderCheck {
+  health?: Pick<
+    ProxyProvider,
+    | 'status'
+    | 'reason'
+    | 'last_success_ms'
+    | 'last_success_source'
+    | 'last_test_ms'
+    | 'last_test_ok'
+  >;
   ok: boolean;
   route?: string;
   status?: number;
@@ -868,8 +892,21 @@ export class ProxyClient {
   ): Promise<{ revision: number }> {
     return this.request(`providers/${encodeURIComponent(name)}`, 'PUT', { revision, label });
   }
-  testProvider(name: string): Promise<ProxyProviderCheck> {
-    return this.request(`providers/${encodeURIComponent(name)}/test`, 'POST', {});
+  testProvider(name: string, options: ProxyProviderTestOptions = {}): Promise<ProxyProviderCheck> {
+    return this.request(`providers/${encodeURIComponent(name)}/test`, 'POST', options);
+  }
+  testProviderDraft(
+    revision: number,
+    draft: ProxyProviderTestDraft,
+    options: ProxyProviderTestOptions = {},
+  ): Promise<ProxyProviderCheck> {
+    // Route editors start with an admin projection. Never send its display-only fields.
+    if ('route' in draft) {
+      const route: ProxyRoute & Partial<ProxyAdminRoute> = { ...draft.route };
+      delete route.serves;
+      draft = { ...draft, route };
+    }
+    return this.request('provider-test', 'POST', { revision, draft, ...options });
   }
   previewRelay(
     name: string,

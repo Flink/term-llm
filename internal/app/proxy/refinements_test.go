@@ -429,7 +429,7 @@ func TestStoredSecretRotationDoesNotImplicitlyReloadFileSecrets(t *testing.T) {
 		t.Fatal(rr.Body.String())
 	}
 	state := proxyResponse[struct{ Providers []adminProviderInfo }](t, adminRequest(s, "GET", "state", nil, cookie, csrf), 200)
-	if len(state.Providers) != 1 || state.Providers[0].Status != "green" {
+	if len(state.Providers) != 1 || state.Providers[0].Status != "grey" || state.Providers[0].Reason != "" {
 		t.Fatalf("file-backed secret missing from provider health: %+v", state.Providers)
 	}
 	if err := os.WriteFile(file, []byte("file-new"), 0600); err != nil {

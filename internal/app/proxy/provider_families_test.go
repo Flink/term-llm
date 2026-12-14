@@ -76,13 +76,13 @@ func TestStoredProviderStatusPrecedence(t *testing.T) {
 		account                           AccountInfo
 	}{
 		{name: "disabled and missing key", upstream: "https://example.test", disabled: true, key: true, state: "red", reason: "API key missing"},
-		{name: "loopback", upstream: "http://127.1.2.3", state: "green"},
-		{name: "loopback ipv6", upstream: "http://[::1]", state: "green"},
-		{name: "localhost", upstream: "http://localhost", state: "green"},
+		{name: "loopback", upstream: "http://127.1.2.3", state: "grey"},
+		{name: "loopback ipv6", upstream: "http://[::1]", state: "grey"},
+		{name: "localhost", upstream: "http://localhost", state: "grey"},
 		{name: "unencrypted before partly disabled", upstream: "http://example.test", partly: true, state: "orange", reason: "Unencrypted upstream"},
 		{name: "partly disabled", upstream: "https://example.test", partly: true, state: "orange", reason: "Partly disabled"},
 		{name: "all disabled", upstream: "http://example.test", disabled: true, state: "grey", reason: "Disabled"},
-		{name: "file-backed key from snapshot", upstream: "https://example.test", key: true, configured: true, state: "green"},
+		{name: "file-backed key from snapshot", upstream: "https://example.test", key: true, configured: true, state: "grey"},
 		{name: "unknown account state", upstream: "https://example.test", account: AccountInfo{Name: "a", State: "unknown"}, state: "red", reason: "Sign-in needed"},
 		{name: "legacy native", upstream: "https://example.test", account: AccountInfo{Name: "a", Kind: "claude-bin", State: "ready"}, state: "red", reason: "Migration needed"},
 		{name: "expired token", upstream: "https://example.test", account: AccountInfo{Name: "a", State: "ready", AuthMode: "token_only", ExpiresAt: time.Now().Unix() - 60}, state: "red", reason: "Sign-in needed"},
@@ -119,7 +119,7 @@ func TestProviderDiscoveryV2ExactRoutes(t *testing.T) {
 		if !ok {
 			t.Fatal(id)
 		}
-		return p.newRoute(provider, name, "")
+		return p.NewRoute(provider, name, "")
 	}
 	var attempts atomic.Int32
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { attempts.Add(1) }))
@@ -189,7 +189,7 @@ func TestProviderAdminAtomicLifecycle(t *testing.T) {
 		Providers []adminProviderInfo `json:"providers"`
 		Routes    []adminRouteInfo    `json:"routes"`
 	}](t, adminRequest(s, "GET", "state", nil, cookie, csrf), 200)
-	if len(state.Providers) != 1 || state.Providers[0].Label != "Renamed label" || state.Providers[0].Family != "search" || state.Providers[0].Status != "green" || len(state.Routes) != 2 || state.Routes[1].Provider != "exa" || state.Routes[1].Profile != "exa-mcp" || !slices.Contains(state.Routes[1].Serves, "search.exa_mcp.url") {
+	if len(state.Providers) != 1 || state.Providers[0].Label != "Renamed label" || state.Providers[0].Family != "search" || state.Providers[0].Status != "grey" || state.Providers[0].Reason != "" || len(state.Routes) != 2 || state.Routes[1].Provider != "exa" || state.Routes[1].Profile != "exa-mcp" || !slices.Contains(state.Routes[1].Serves, "search.exa_mcp.url") {
 		t.Fatalf("incorrect admin state: %+v", state)
 	}
 	request("PUT", "defaults", map[string]any{"revision": s.snap.revision, "defaults": map[string]string{"search": "exa-mcp"}}, 200)
@@ -261,7 +261,7 @@ func TestSearchPresetsForwardOnlyVendorCredentials(t *testing.T) {
 			if !ok {
 				t.Fatal("missing preset")
 			}
-			r := preset.newRoute(tt.provider, tt.profile, "shared")
+			r := preset.NewRoute(tt.provider, tt.profile, "shared")
 			r.AllowHTTP, r.Upstream = true, up.URL
 			configure(t, s, Config{Routes: []Route{r}}, map[string]material{"shared": {Value: "vendor-key"}})
 			server := httptest.NewServer(s)

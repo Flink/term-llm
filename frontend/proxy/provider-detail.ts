@@ -20,12 +20,12 @@ import {
   providerTitle,
   type ProviderGroup,
 } from './provider-groups';
-import { approvalCounts, providerDot } from './provider-list';
+import { approvalCounts, providerDot, syncProviderStatus } from './provider-list';
 import { providerRouteAction } from './provider-onboarding';
 import { providerAccess } from './provider-access';
-import { providerCheck } from './provider-check';
 import { providerConfigSection } from './provider-config';
-import { providerTabs, type ProviderTab } from './provider-tabs';
+import { activateProviderTab, providerTabs, setTabTone, type ProviderTab } from './provider-tabs';
+import { providerTestPanel } from './provider-test';
 import { routeForm } from './route-form';
 import { relayForm } from './relay-form';
 import { relayPreview } from './relay-preview';
@@ -51,6 +51,7 @@ export interface ProviderDetailDeps {
   editor: RouteEditorSlot;
   tab: string;
   onTab: (id: string) => boolean;
+  onHealthChange: () => void;
   onDeleted: (id: string) => void;
 }
 
@@ -170,9 +171,6 @@ export function providerDetail(group: ProviderGroup, deps: ProviderDetailDeps): 
   }
   meta.append(prefixes);
   if (relay) meta.append(el('span', group.routes[0].upstream));
-  // Read-only: it never changes configuration, so file-managed proxies get it too.
-  const check =
-    !relay && group.testable ? providerCheck(group.id, api, componentContext()) : undefined;
 
   // ------------------------------------------------------------- access
   const access = el('div', providerAccess(group, state, api, componentContext()));
@@ -408,7 +406,8 @@ export function providerDetail(group: ProviderGroup, deps: ProviderDetailDeps): 
 
   // ------------------------------------------------------------- tabs
   // Mark the tab that holds the fix: shared native sign-in lives on Access.
-  const tone = group.status === 'red' ? 'down' : group.status === 'orange' ? 'warn' : undefined;
+  const tone = (): ProviderTab['tone'] =>
+    group.status === 'red' ? 'down' : group.status === 'orange' ? 'warn' : undefined;
   const nativeSignIn = group.routes.some((route) => {
     if (!routeNativeProvider(route, state)) return false;
     return routeSharedNativeAccount(route, state)?.state !== 'ready';
@@ -418,13 +417,13 @@ export function providerDetail(group: ProviderGroup, deps: ProviderDetailDeps): 
       id: 'access',
       label: 'Access',
       count: approvalCounts(group, state).access,
-      tone: nativeSignIn ? tone : undefined,
+      tone: nativeSignIn ? tone() : undefined,
       panel: access,
     },
     {
       id: 'connection',
       label: 'Connection',
-      tone: nativeSignIn ? undefined : tone,
+      tone: nativeSignIn ? undefined : tone(),
       panel: connection,
     },
   ];
@@ -438,13 +437,47 @@ export function providerDetail(group: ProviderGroup, deps: ProviderDetailDeps): 
   if (!readonly) tabs.push({ id: 'settings', label: 'Settings', panel: settingsPanel() });
 
   const head = el('div', title, meta);
-  if (check) head.append(check);
   head.className = 'provider-detail-head';
-  const view = el(
-    'section',
-    head,
-    providerTabs(`${providerName(group)} settings`, tabs, deps.tab, deps.onTab),
-  );
+  const view = el('section', head);
+  const test = providerTestPanel(group, {
+    state,
+    api,
+    context: componentContext(),
+    openTab(id) {
+      activateProviderTab(view, id);
+    },
+    onResult(result) {
+      // Only apply server-authoritative health; local denials omit `health`.
+      const health = result.health;
+      if (!health) return;
+      const apply = (target: {
+        status: typeof group.status;
+        reason: string;
+        last_test_ms?: number;
+        last_test_ok?: boolean;
+        last_success_ms?: number;
+        last_success_source?: 'request' | 'test';
+      }) => {
+        target.status = health.status;
+        target.reason = health.reason;
+        target.last_success_ms = health.last_success_ms;
+        target.last_success_source = health.last_success_source;
+        target.last_test_ms = health.last_test_ms;
+        target.last_test_ok = health.last_test_ok;
+      };
+      apply(group);
+      const stored = state.providers.find((provider) => provider.id === group.id);
+      if (stored) apply(stored);
+      syncProviderStatus(view, group, state);
+      const tab = view.querySelector<HTMLElement>(
+        `[role="tab"][data-tab="${nativeSignIn ? 'access' : 'connection'}"]`,
+      );
+      if (tab) setTabTone(tab, tone());
+      deps.onHealthChange();
+    },
+  });
+  tabs.push({ id: 'test', label: 'Test', panel: test });
+  view.append(providerTabs(`${providerName(group)} settings`, tabs, deps.tab, deps.onTab));
   view.className = 'provider-detail';
   view.dataset.provider = group.id;
   // Shared native setup refreshes with this key; focus lands on the heading.

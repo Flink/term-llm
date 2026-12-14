@@ -70,11 +70,9 @@ func (c *Client) ListModels(context.Context) (*classify.ModelsResponse, error) {
 	}}}, nil
 }
 
-// Classify evaluates the state and images against typed questions.
-func (c *Client) Classify(ctx context.Context, req classify.Request) (*classify.Response, error) {
-	if c == nil {
-		return nil, errors.New("openai decisions: nil client")
-	}
+// EncodeRequest validates req and encodes it in the OpenAI Decisions wire
+// format.
+func EncodeRequest(req classify.Request) ([]byte, error) {
 	wire, err := buildRequest(req)
 	if err != nil {
 		return nil, err
@@ -83,15 +81,28 @@ func (c *Client) Classify(ctx context.Context, req classify.Request) (*classify.
 	if err != nil {
 		return nil, fmt.Errorf("openai decisions: encode request: %w", err)
 	}
+	return body, nil
+}
+
+// DecodeResponse decodes and validates an OpenAI Decisions response.
+func DecodeResponse(body []byte, req classify.Request) (*classify.Response, error) {
+	return convertResponse(body, req)
+}
+
+// Classify evaluates the state and images against typed questions.
+func (c *Client) Classify(ctx context.Context, req classify.Request) (*classify.Response, error) {
+	if c == nil {
+		return nil, errors.New("openai decisions: nil client")
+	}
+	body, err := EncodeRequest(req)
+	if err != nil {
+		return nil, err
+	}
 	respBody, err := c.http.Do(ctx, http.MethodPost, decisionsPath, body, req.State)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := convertResponse(respBody, req)
-	if err != nil {
-		return nil, err
-	}
-	return resp, nil
+	return DecodeResponse(respBody, req)
 }
 
 // --- request mapping -------------------------------------------------------

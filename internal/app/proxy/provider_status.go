@@ -2,65 +2,159 @@ package proxy
 
 import (
 	"maps"
-	"net/netip"
+	"net/http"
 	"slices"
-	"strings"
-	"time"
 
+	"github.com/term-llm/term-llm/internal/app/proxy/providercheck"
+	"github.com/term-llm/term-llm/internal/app/proxy/providerhealth"
 	"github.com/term-llm/term-llm/internal/proxyprofile"
 )
 
 func providerStatus(id string, routes []activeRoute, accounts map[string]AccountInfo, secrets map[string]material) (string, string) {
-	var signIn, migration, refreshing, insecure, disabled, enabled bool
-	now := time.Now().Unix()
+	sum := providerhealth.Evaluate(nil, providerRouteSpecs(id, routes, secrets, accounts, nil), accountStatesMap(accounts))
+	return sum.Status, sum.Reason
+}
+
+func accountStatesMap(accounts map[string]AccountInfo) map[string]providerhealth.AccountState {
+	out := make(map[string]providerhealth.AccountState, len(accounts))
+	for name, a := range accounts {
+		out[name] = providerhealth.AccountState{State: a.State, AuthMode: a.AuthMode, ExpiresAt: a.ExpiresAt, MigrationNeeded: nativeProviderForKind(a.Kind) != nil && a.AuthMode != claudeSharedMode}
+	}
+	return out
+}
+
+func routeHealthFingerprint(r activeRoute, secrets map[string]material) string {
+	dests := r.destinations()
+	specs := make([]providerhealth.DestinationSpec, 0, len(dests))
+	for _, d := range dests {
+		rules := make(map[string]providerhealth.HeaderRuleSpec, len(d.SetHeaders))
+		for k, rule := range d.SetHeaders {
+			_, has := secrets[rule.Secret]
+			rules[k] = providerhealth.HeaderRuleSpec{Secret: rule.Secret, Prefix: rule.Prefix, Value: rule.Value, HasSecret: rule.Secret == "" || has}
+		}
+		targetURL := ""
+		if d.target != nil {
+			targetURL = d.target.String()
+		}
+		specs = append(specs, providerhealth.DestinationSpec{PathPrefix: d.pathPrefix, Upstream: d.Upstream, TargetURL: targetURL, Allow: d.Allow, SetHeaders: rules, Headers: d.headers})
+	}
+	return providerhealth.RouteFingerprint(providerhealth.RouteFingerprintInput{Provider: r.Provider, Profile: r.Profile, Account: r.Account, Redirects: r.Redirects, WebSocket: r.WebSocket, Allow: r.Allow, ClientValues: r.ClientValues, Destinations: specs})
+}
+
+func accountHealthIdentity(a accountRecord) string {
+	return providerhealth.AccountIdentity(a.Name, a.Kind, a.AuthMode, a.identityVersion, a.operator.Region, a.endpoint, a.claudeSharedID, a.credentials.AccountID)
+}
+
+func providerRouteSpecs(id string, routes []activeRoute, secrets map[string]material, accounts map[string]AccountInfo, identities map[string]string) []providerhealth.RouteSpec {
+	var out []providerhealth.RouteSpec
 	for _, r := range routes {
 		if r.Provider != id {
 			continue
 		}
-		disabled, enabled = disabled || !r.Enabled, enabled || r.Enabled
-		if r.Account != "" {
-			a := accounts[r.Account]
-			if nativeProviderForKind(a.Kind) != nil && a.AuthMode != claudeSharedMode {
-				migration = true
-			} else {
-				signIn = signIn || a.State != "ready" && a.State != "refreshing" || a.AuthMode == "token_only" && a.ExpiresAt > 0 && a.ExpiresAt <= now
-				refreshing = refreshing || a.State == "refreshing"
-			}
-		}
+		var missingSecret, insecure bool
 		for _, dest := range r.destinations() {
 			for _, rule := range dest.SetHeaders {
 				if _, ok := secrets[rule.Secret]; rule.Secret != "" && !ok {
-					return "red", "API key missing"
+					missingSecret = true
 				}
 			}
-			insecure = insecure || r.Enabled && unencryptedUpstream(dest)
+			insecure = insecure || (dest.target != nil && providerhealth.UnencryptedUpstream(dest.target.Scheme, dest.target.Hostname()))
+		}
+		fp := r.healthFingerprint
+		out = append(out, providerhealth.RouteSpec{Name: r.Name, Enabled: r.Enabled, Account: r.Account, MissingSecret: missingSecret, InsecureHTTP: insecure, RouteFingerprint: fp, IdentityKey: providerhealth.IdentityKey(fp, identities[r.Account]), AccountGeneration: accounts[r.Account].Generation})
+	}
+	return out
+}
+
+func (s *Service) reconcileHealthLocked() {
+	if s.health == nil || s.snap == nil {
+		return
+	}
+	fps := make(map[string]string, len(s.snap.routes))
+	for _, r := range s.snap.routes {
+		fps[r.Name] = r.healthFingerprint
+	}
+	s.health.Reconcile(fps)
+}
+
+func (s *Service) resolveLiveHealthRoute(snap *snapshot, routeName string, custody *accountTransport, requireReady bool) (string, string, int64, bool) {
+	if s == nil || s.health == nil || snap == nil || routeName == "" {
+		return "", "", 0, false
+	}
+	oldRoute := snap.routeByName(routeName)
+	if oldRoute == nil || !oldRoute.Enabled {
+		return "", "", 0, false
+	}
+	s.mu.RLock()
+	curSnap := s.snap
+	s.mu.RUnlock()
+	if curSnap == nil {
+		return "", "", 0, false
+	}
+	curRoute := curSnap.routeByName(routeName)
+	if curRoute == nil || !curRoute.Enabled {
+		return "", "", 0, false
+	}
+	curFP := curRoute.healthFingerprint
+	if oldRoute.healthFingerprint != curFP {
+		return "", "", 0, false
+	}
+	if curRoute.Account == "" {
+		return curFP, curFP, 0, true
+	}
+	a, err := s.store.account(curRoute.Account)
+	if err != nil || (custody != nil && custody.dispatched && a.identityVersion != custody.identityVersion) || (requireReady && a.State != "ready") {
+		return "", "", 0, false
+	}
+	return curFP, providerhealth.IdentityKey(curFP, accountHealthIdentity(a)), a.Generation, true
+}
+
+func (r activeRoute) usesProviderCredential() bool {
+	if len(r.ClientValues) > 0 {
+		return false
+	}
+	if r.Account != "" {
+		return true
+	}
+	for _, rule := range r.SetHeaders {
+		if rule.Secret != "" {
+			return true
 		}
 	}
-	switch {
-	case signIn:
-		return "red", "Sign-in needed"
-	case migration:
-		return "red", "Migration needed"
-	case !enabled:
-		return "grey", "Disabled"
-	case refreshing:
-		return "orange", "Refreshing sign-in"
-	case insecure:
-		return "orange", "Unencrypted upstream"
-	case disabled:
-		return "orange", "Partly disabled"
-	default:
-		return "green", ""
+	return false
+}
+
+func (s *Service) recordDispatchHealth(snap *snapshot, ar activeRoute, custody *accountTransport, rec *Record, upstreamAuth string, refusedRedirect bool, transportErr error) {
+	if rec == nil || rec.Method == http.MethodOptions || rec.Method == http.MethodHead {
+		return
+	}
+	// OpenRouter serves public catalog requests even when a key is invalid.
+	if ar.Profile == "openrouter" && rec.Method == http.MethodGet && rec.Path != "/key" {
+		return
+	}
+	if (rec.Status == http.StatusUnauthorized || rec.Status == http.StatusForbidden) && !ar.usesProviderCredential() {
+		return
+	}
+	if fp, key, gen, ok := s.resolveLiveHealthRoute(snap, ar.Name, custody, false); ok {
+		s.health.RecordDispatch(ar.Name, fp, key, gen, providerhealth.DispatchObservation{Status: rec.Status, Outcome: rec.Outcome, UpstreamAuth: upstreamAuth, RefusedRedirect: refusedRedirect, TransportErr: transportErr, Usage: rec.Usage, ResponseMeta: rec.ResponseMeta})
 	}
 }
 
-func unencryptedUpstream(r activeRoute) bool {
-	if r.target == nil || r.target.Scheme != "http" {
-		return false
+func (s *Service) recordWebSocketTurnHealth(snap *snapshot, routeName string, custody *accountTransport, rec Record) {
+	if fp, key, _, ok := s.resolveLiveHealthRoute(snap, routeName, custody, false); ok {
+		s.health.RecordWebSocketTurn(routeName, fp, key, providerhealth.TurnObservation{Outcome: rec.Outcome, Usage: rec.Usage, ResponseMeta: rec.ResponseMeta})
 	}
-	host := r.target.Hostname()
-	ip, _ := netip.ParseAddr(host)
-	return !strings.EqualFold(host, "localhost") && !ip.Unmap().IsLoopback()
+}
+
+// recordProviderTest records a saved provider check when its route and credentials still match active config.
+func (s *Service) recordProviderTest(snap *snapshot, custody *accountTransport, result providercheck.Result) {
+	routeName := result.Route
+	if result.Local || routeName == "" {
+		return
+	}
+	if fp, key, gen, ok := s.resolveLiveHealthRoute(snap, routeName, custody, result.OK); ok {
+		s.health.RecordTest(routeName, fp, key, gen, result)
+	}
 }
 
 type adminRouteInfo struct {
@@ -105,25 +199,29 @@ type adminProviderInfo struct {
 	ID         string                             `json:"id"`
 	Label      string                             `json:"label"`
 	Family     string                             `json:"family"`
-	Status     string                             `json:"status"`
-	Reason     string                             `json:"reason"`
 	Routes     []string                           `json:"routes"`
 	Config     *proxyprofile.ClientProviderConfig `json:"config,omitempty"`
 	ConfigYAML string                             `json:"config_yaml,omitempty"`
 	Testable   bool                               `json:"testable,omitempty"`
+	providerhealth.Summary
 }
 
 func (s *snapshot) adminProviders(accounts []AccountInfo) ([]adminProviderInfo, []adminRouteInfo) {
+	return s.adminProvidersWithHealth(accounts, nil, nil)
+}
+
+func (s *snapshot) adminProvidersWithHealth(accounts []AccountInfo, identities map[string]string, health *providerhealth.Tracker) ([]adminProviderInfo, []adminRouteInfo) {
 	groups := providerRoutes(s.config)
 	infos := make([]adminProviderInfo, 0, len(groups))
 	byName := accountsByName(accounts)
+	accountStates := accountStatesMap(byName)
 	families := make(map[string]string, len(groups))
 	for _, id := range slices.Sorted(maps.Keys(s.config.Providers)) {
 		p := s.config.Providers[id]
 		family := providerFamily(p, primaryProfile(id, groups[id]))
 		families[id] = family
-		state, reason := providerStatus(id, s.routes, byName, s.secrets)
-		info := adminProviderInfo{ID: id, Label: p.Label, Family: family, Status: state, Reason: reason, Config: p.Client}
+		sum := providerhealth.Evaluate(health, providerRouteSpecs(id, s.routes, s.secrets, byName, identities), accountStates)
+		info := adminProviderInfo{ID: id, Label: p.Label, Family: family, Summary: sum, Config: p.Client}
 		_, _, info.Testable = probeRoute(id, s.routes)
 		for _, r := range groups[id] {
 			info.Routes = append(info.Routes, r.Name)

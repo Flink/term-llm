@@ -81,7 +81,7 @@ func TestMistralRoutePersistsUsageAndCatalogPrice(t *testing.T) {
 				CallerAuth: Auth{Header: "Authorization", Prefix: "Bearer "},
 				SetHeaders: map[string]HeaderRule{"Authorization": {Secret: "key", Prefix: "Bearer "}}, Billing: "pay_as_you_go"}
 			if tc.preset {
-				r = preset.newRoute("fixture-provider", r.Name, "key")
+				r = preset.NewRoute("fixture-provider", r.Name, "key")
 			}
 			if tc.disable {
 				r.Usage = "off"

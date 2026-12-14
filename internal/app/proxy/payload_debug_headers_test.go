@@ -31,7 +31,7 @@ func TestPayloadDebugShowsWhetherOpenCodeGoKeyWasSent(t *testing.T) {
 				http.Error(w, "fixture upstream error", http.StatusUnauthorized)
 			}))
 			defer up.Close()
-			r := openCodeGoPreset(t).newRoute("opencode-go", "opencode-go", tc.secret)
+			r := openCodeGoPreset(t).NewRoute("opencode-go", "opencode-go", tc.secret)
 			r.AllowHTTP = true
 			for i := range r.Rules {
 				r.Rules[i].Upstream = up.URL

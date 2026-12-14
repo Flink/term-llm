@@ -45,7 +45,7 @@ func (s *Service) previewRelay(w http.ResponseWriter, r *http.Request, provider 
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	for _, ar := range s.snap.routes {
-		if ar.relay && ar.Provider == provider {
+		if ar.Relay && ar.Provider == provider {
 			s.replyRelayPreview(w, r, ar, in.ClientID, in.Method, u)
 			return
 		}
@@ -54,10 +54,7 @@ func (s *Service) previewRelay(w http.ResponseWriter, r *http.Request, provider 
 }
 
 func (s *Service) replyRelayPreview(w http.ResponseWriter, r *http.Request, ar activeRoute, client, method string, u *url.URL) {
-	var raw sql.NullString
-	var revoked bool
-	err := s.store.db.QueryRowContext(r.Context(), `SELECT c.revoked,g.client_values FROM callers c
-		LEFT JOIN grants g ON g.caller=c.id AND g.route=? AND g.authority=? WHERE c.id=?`, ar.Name, ar.authority, client).Scan(&revoked, &raw)
+	values, granted, revoked, err := s.relayClientValues(r, ar, client)
 	if errors.Is(err, sql.ErrNoRows) {
 		fail(w, 404, "Client not found")
 		return
@@ -66,8 +63,15 @@ func (s *Service) replyRelayPreview(w http.ResponseWriter, r *http.Request, ar a
 		fail(w, 503, "Could not read client approval")
 		return
 	}
-	values, granted := grantscope.DecodeValues(ar.ClientValues, raw.String)
 	mask := func(v string) string { return s.redactPath(url.PathEscape(v), "", s.snap) }
 	out := ar.relayHeaders().Preview(ar.target, u, method, ar.Allow, ar.SetHeaders, values, ar.Enabled, granted, revoked, mask)
 	jsonReply(w, 200, out)
+}
+
+func (s *Service) relayClientValues(r *http.Request, ar activeRoute, client string) (values grantscope.Values, granted, revoked bool, err error) {
+	var raw sql.NullString
+	err = s.store.db.QueryRowContext(r.Context(), `SELECT c.revoked,g.client_values FROM callers c
+  LEFT JOIN grants g ON g.caller=c.id AND g.route=? AND g.authority=? WHERE c.id=?`, ar.Name, ar.authority, client).Scan(&revoked, &raw)
+	values, granted = grantscope.DecodeValues(ar.ClientValues, raw.String)
+	return
 }

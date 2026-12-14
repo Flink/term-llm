@@ -1,37 +1,19 @@
 package proxy
 
 import (
-	"cmp"
 	"context"
 	"maps"
 	"net/http"
 	"slices"
 	"strings"
 
-	"github.com/term-llm/term-llm/internal/proxyprofile"
+	"github.com/term-llm/term-llm/internal/app/proxy/providerplan"
 )
 
-type providerCreateInput struct {
-	Family   string               `json:"family,omitempty"`
-	Route    *Route               `json:"route,omitempty"`
-	Revision int64                `json:"revision"`
-	Name     string               `json:"name"`
-	Label    string               `json:"label"`
-	Preset   string               `json:"preset"`
-	Routes   []providerRouteInput `json:"routes"`
-	Value    string               `json:"value,omitempty"`
-	Secret   string               `json:"secret,omitempty"`
-}
+type providerCreateInput = providerplan.Create
+type providerRouteInput = providerplan.RouteInput
 
-type providerRouteInput struct {
-	Name        string `json:"name"`
-	Profile     string `json:"profile"`
-	LocalPrefix string `json:"local_prefix,omitempty"`
-	Upstream    string `json:"upstream,omitempty"`
-	Account     string `json:"account,omitempty"`
-	AllowHTTP   bool   `json:"allow_insecure_http,omitempty"`
-	Enabled     *bool  `json:"enabled,omitempty"`
-}
+var routeSecretReferences = providerplan.SecretReferences
 
 func (s *Service) createProvider(w http.ResponseWriter, r *http.Request) {
 	var in providerCreateInput
@@ -43,125 +25,55 @@ func (s *Service) createProvider(w http.ResponseWriter, r *http.Request) {
 	if !s.checkConfigEdit(w, in.Revision) {
 		return
 	}
-	c := s.snap.config
-	if !slug.MatchString(in.Name) {
-		fail(w, 400, "Provider name must be a slug")
-		return
-	}
-	if _, exists := c.Providers[in.Name]; exists {
-		fail(w, 409, "Provider name already exists")
-		return
-	}
-	secrets := maps.Clone(s.snap.secrets)
-	var addSecret string
-	if in.Value != "" {
-		if _, exists := secrets[in.Name]; exists || in.Secret != "" || len(secrets) >= 256 {
-			fail(w, 409, "Cannot create a new secret; choose an existing secret or another provider name")
-			return
-		}
-		if !validSecretValue(in.Value) {
-			fail(w, 400, "Enter a nonempty single-line secret (maximum 16 KiB)")
-			return
-		}
-		addSecret, in.Secret = in.Name, in.Name
-		secrets[in.Name] = material{Value: in.Value}
-	} else if _, exists := secrets[in.Secret]; in.Secret != "" && !exists {
-		fail(w, 400, "Secret does not exist")
-		return
-	}
-	if err := addProvider(&c, in); err != nil {
-		fail(w, 400, err.Error())
+	c, secrets, addSecret, ok := s.snap.prepareProvider(w, in)
+	if !ok {
 		return
 	}
 	s.commitProviderEdit(w, r, c, secrets, addSecret, nil, http.StatusCreated)
 }
 
-func addProvider(c *Config, in providerCreateInput) error {
-	if in.Family == "" && in.Route == nil {
-		preset, ok := routePresetByID(in.Preset)
-		if !ok {
-			return inputError("Unknown provider preset")
+// prepareProvider is shared by creation and testing. It only changes private copies.
+func (snap *snapshot) prepareProvider(w http.ResponseWriter, in providerCreateInput) (Config, map[string]material, string, bool) {
+	c := snap.config
+	if !slug.MatchString(in.Name) {
+		fail(w, 400, "Provider name must be a slug")
+		return Config{}, nil, "", false
+	}
+	if _, exists := c.Providers[in.Name]; exists {
+		fail(w, 409, "Provider name already exists")
+		return Config{}, nil, "", false
+	}
+	secrets := make(map[string]material, len(snap.secrets)+1)
+	maps.Copy(secrets, snap.secrets)
+	var addSecret string
+	if in.Value != "" {
+		if _, exists := secrets[in.Name]; exists || in.Secret != "" || len(secrets) >= 256 {
+			fail(w, 409, "Cannot create a new secret; choose an existing secret or another provider name")
+			return Config{}, nil, "", false
 		}
-		if preset.Family == "classification" && proxyprofile.ReservedClassifierName(in.Name, preset.ID) {
-			return inputError("Classifier name is reserved by a built-in integration; choose another name")
+		if !validSecretValue(in.Value) {
+			fail(w, 400, "Enter a nonempty single-line secret (maximum 16 KiB)")
+			return Config{}, nil, "", false
 		}
-		return addPresetProvider(c, in, preset)
+		addSecret, in.Secret = in.Name, in.Name
+		secrets[in.Name] = material{Value: in.Value}
+	} else if _, exists := secrets[in.Secret]; in.Secret != "" && !exists {
+		fail(w, 400, "Secret does not exist")
+		return Config{}, nil, "", false
 	}
-	if in.Family != relayFamily || in.Route == nil || in.Preset != "" || len(in.Routes) != 0 {
-		return inputError("A relay provider requires family relay and one route, not a preset")
+	if err := addProvider(&c, in); err != nil {
+		fail(w, 400, err.Error())
+		return Config{}, nil, "", false
 	}
-	r := *in.Route
-	if r.Provider != "" && r.Provider != in.Name {
-		return inputError("The relay route must belong to the new provider")
-	}
-	r.Provider = in.Name
-	if r.Name == "" {
-		r.Name = in.Name
-	}
-	if in.Secret != "" && !slices.Contains(routeSecretReferences([]Route{r})[in.Secret], r.Name) {
-		return inputError("The relay route must reference the selected secret in set_headers")
-	}
-	c.Routes = append(slices.Clone(c.Routes), r)
-	c.Providers = maps.Clone(c.Providers)
-	if c.Providers == nil {
-		c.Providers = make(map[string]Provider)
-	}
-	c.Providers[in.Name] = Provider{Family: relayFamily, Label: strings.TrimSpace(in.Label)}
-	return nil
+	return c, secrets, addSecret, true
 }
 
-func addPresetProvider(c *Config, in providerCreateInput, preset routePreset) error {
-	offered := providerPresetCompanions(preset)
-	if len(in.Routes) == 0 {
-		for _, profile := range offered {
-			name := profile
-			if profile == in.Preset {
-				name = in.Name
-			} else if in.Name != in.Preset {
-				name = in.Name + "-" + strings.TrimPrefix(profile, in.Preset+"-")
-			}
-			in.Routes = append(in.Routes, providerRouteInput{Name: name, Profile: profile})
-		}
+func addProvider(c *Config, in providerCreateInput) error {
+	plan := providerplan.Plan{Routes: c.Routes, Providers: c.Providers}
+	if err := plan.Add(in, routePresets); err != nil {
+		return err
 	}
-	c.Routes = slices.Clone(c.Routes)
-	var account string
-	for _, choice := range in.Routes {
-		if choice.Profile == "" {
-			choice.Profile = in.Preset
-		}
-		if !slices.Contains(offered, choice.Profile) {
-			return inputError("Route profile is not part of this preset")
-		}
-		p, _ := routePresetByID(choice.Profile)
-		usesKey := p.AccountKind == "" && (p.Auth.Header != "" || len(p.Rules) != 0)
-		if (p.AccountKind != "") != (choice.Account != "") || in.Secret != "" && !usesKey {
-			return inputError("The selected preset does not support that credential source")
-		}
-		if account != "" && choice.Account != account {
-			return inputError("All provider routes must use the same account")
-		}
-		account = choice.Account
-		if usesKey && in.Secret == "" && p.ID != "vllm" && p.ID != "openai-compatible" {
-			return inputError("This preset requires a secret")
-		}
-		r := p.newRoute(in.Name, choice.Name, in.Secret)
-		r.Account, r.AllowHTTP = choice.Account, choice.AllowHTTP || p.Billing == "local"
-		if choice.LocalPrefix != "" {
-			r.LocalPrefix = choice.LocalPrefix
-		}
-		if choice.Upstream != "" && len(r.Rules) == 0 {
-			r.Upstream = choice.Upstream
-		}
-		if choice.Enabled != nil {
-			r.Enabled = *choice.Enabled
-		}
-		c.Routes = append(c.Routes, r)
-	}
-	c.Providers = maps.Clone(c.Providers)
-	if c.Providers == nil {
-		c.Providers = make(map[string]Provider)
-	}
-	c.Providers[in.Name] = Provider{Label: cmp.Or(strings.TrimSpace(in.Label), preset.Label)}
+	c.Routes, c.Providers = plan.Routes, plan.Providers
 	return nil
 }
 
@@ -290,26 +202,4 @@ func (s *store) saveProviderEdit(ctx context.Context, next *snapshot, add string
 		return err
 	}
 	return tx.Commit()
-}
-
-func routeSecretReferences(routes []Route) map[string][]string {
-	out := make(map[string][]string)
-	for _, r := range routes {
-		keys := make(map[string]bool)
-		add := func(headers map[string]HeaderRule) {
-			for _, h := range headers {
-				if h.Secret != "" {
-					keys[h.Secret] = true
-				}
-			}
-		}
-		add(r.SetHeaders)
-		for _, child := range r.Rules {
-			add(child.SetHeaders)
-		}
-		for name := range keys {
-			out[name] = append(out[name], r.Name)
-		}
-	}
-	return out
 }

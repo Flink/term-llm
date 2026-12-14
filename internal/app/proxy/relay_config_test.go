@@ -120,7 +120,7 @@ routes:
 		t.Fatal(err)
 	}
 	defer next.Close()
-	if r := next.snap.routes[0]; !r.relay || len(r.ClientValues) != 1 || *r.RateLimitPerMinute != 2 {
+	if r := next.snap.routes[0]; !r.Relay || len(r.ClientValues) != 1 || *r.RateLimitPerMinute != 2 {
 		t.Fatalf("operator relay not compiled: %+v", r)
 	}
 }

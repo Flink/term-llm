@@ -16,7 +16,7 @@ import (
 // compileRoute keeps one public parent and one authority for all destinations.
 // Selected copies inherit the parent's identity, accounting and lifecycle policy.
 func compileRoute(r *Route, secrets map[string]material, discovery *upstreamDiscovery) (activeRoute, error) {
-	if r.relay {
+	if r.Relay {
 		r.Redirects, r.Usage = "refuse", "off"
 		r.ClientValues = grantscope.HeaderNames(r.ClientValues)
 	}
@@ -193,7 +193,7 @@ func (r activeRoute) upstreamPath(escaped string) string {
 // token or a caller-supplied vendor key into this destination.
 func stripRouteHeaders(h http.Header, r activeRoute, extra forwardhttp.HeaderFilter) {
 	extra.Strip(h)
-	if r.relay {
+	if r.Relay {
 		r.relayHeaders().Strip(h)
 		return
 	}

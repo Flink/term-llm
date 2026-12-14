@@ -10,10 +10,10 @@ func providerTestRoute(t *testing.T, id, ref string) Route {
 	}
 	var r Route
 	if p.AccountKind != "" {
-		r = p.newRoute(id, id, "")
+		r = p.NewRoute(id, id, "")
 		r.Account = ref
 	} else {
-		r = p.newRoute(id, id, ref)
+		r = p.NewRoute(id, id, ref)
 	}
 	if p.Family != "inference" || id == "chatgpt-backend" || id == "chatgpt-openai" {
 		r.Provider = canonicalTestProfile(id)

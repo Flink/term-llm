@@ -115,15 +115,20 @@ clients with access to the selected route and no explicit local selector.
 Embeddings deliberately have no proxy default.
 
 The **Add provider** picker groups presets by family. Inference names can be
-edited at creation; other families use canonical names. Key-backed presets send
+edited at creation, as can classification names; other families use canonical names. Key-backed presets send
 one new key or an existing secret name to `POST /_proxy/api/providers`; the
 server creates the provider, its routes and any new secret together. For an
 advanced route edit, **Add API key** opens the Secrets form without discarding
 the draft. Those secret and route writes are separate. Route saves do not probe
-an upstream.
+an upstream. Explicit draft tests post a revision and a candidate provider or
+route to `POST /_proxy/api/provider-test`, without committing it. The last
+**Test** tab sends `POST /_proxy/api/providers/{id}/test` for a saved provider.
+Use the server's health and timestamp fields for the dots, not the existence of
+a credential. No background probes run when viewing a provider.
 
 **Relay to an HTTPS API** creates a relay without a preset. Relays have one
-HTTPS route and no client config or automatic connection test. **Connection**
+HTTPS route and no client config. **Test** can send a single allowed GET
+using the upstream base and an operator-specified relative path. **Connection**
 uses a relay-specific editor and dry run (no upstream request). Add new keys
 atomically at creation, then add or rotate write-only keys in **Secrets** and
 select them in **Connection**. **Access** and **Clients** require a value for

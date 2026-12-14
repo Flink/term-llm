@@ -19,6 +19,7 @@ func (s *Service) openNativeUsage() {
 // calls this before sharing the service; otherwise the caller holds s.mu.
 func (s *Service) publishSnapshotLocked(next *snapshot) {
 	s.snap = next
+	s.reconcileHealthLocked()
 	s.reconcileNativeUsageLocked()
 }
 

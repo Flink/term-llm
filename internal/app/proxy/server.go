@@ -22,6 +22,7 @@ import (
 	"github.com/term-llm/term-llm/internal/app/proxy/forwardhttp"
 	"github.com/term-llm/term-llm/internal/app/proxy/grantscope"
 	"github.com/term-llm/term-llm/internal/app/proxy/nativeusage/poll"
+	"github.com/term-llm/term-llm/internal/app/proxy/providerhealth"
 	"github.com/term-llm/term-llm/internal/modelsdev"
 	"github.com/term-llm/term-llm/internal/passkeyauth"
 	"github.com/term-llm/term-llm/internal/secrettext"
@@ -46,6 +47,7 @@ type session struct {
 type Service struct {
 	pricing           *modelsdev.Client
 	nativeUsage       *poll.Cache
+	health            *providerhealth.Tracker
 	payloadDebug      *payloadDebugger
 	debugMu           sync.Mutex // guards lazy capture initialization and shutdown
 	debugClosing      bool
@@ -181,6 +183,11 @@ func Open(opts Options) (*Service, error) {
 	_ = s.pricing.Load() // Cached-only startup; a missing catalog never blocks serving.
 	s.ResponseTap = ObserveResponseUsage
 	s.openNativeUsage()
+	s.health, err = providerhealth.Open(opts.StateDir)
+	if err != nil {
+		log.Print("proxy: provider health state unavailable; starting unverified")
+	}
+	s.reconcileHealthLocked()
 	return s, nil
 }
 func (s *Service) activateInitial(file *Config) error {
@@ -228,7 +235,8 @@ func (s *Service) Close() error {
 			}
 			authErr = s.passkey.unlock()
 		}
-		s.closeErr = errors.Join(authErr, debugErr, s.store.close())
+		healthErr := s.health.Close()
+		s.closeErr = errors.Join(authErr, debugErr, healthErr, s.store.close())
 	})
 	return s.closeErr
 }
@@ -314,7 +322,7 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if route.relay {
+	if route.Relay {
 		w = forwardhttp.IsolateRelayResponse(w)
 	}
 	if !claudeForwardRouteMatches(r, *route) {
@@ -362,7 +370,7 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request) {
 	started := time.Now()
 	rec := Record{App: s.redactPath(boundedAttribution(r.Header.Get("X-Term-LLM-Proxy-App")), token, snap), ID: id, Started: started.UnixMilli(), CallerID: caller.ID, CallerName: caller.Name, Tag: caller.Tag, Route: ar.Name, Revision: snap.revision, Method: r.Method, Path: s.redactPath("/"+path, token, snap), LocalPrefix: ar.LocalPrefix, Peer: peer, Outcome: "unknown"}
 	var entry string
-	if ar.relay {
+	if ar.Relay {
 		entry = rec.SetRelayMatch(ar.origin, "/"+path, ar.Allow, s.relayHistoryRedactor(token, snap))
 	}
 	rec.Money = pendingRequestMoney(ar.Route.Billing)
@@ -383,7 +391,7 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request) {
 	s.mu.RUnlock()
 	w.Header().Set("X-Term-LLM-Proxy-Request-ID", id)
 	path = ar.upstreamPath(r.URL.EscapedPath())
-	if ar.relay {
+	if ar.Relay {
 		spool, status, outcome, message := s.relayRates.Admit(w, r, ar.relayHeaders(), caller.ID, ar.Name, entry, ar.RateLimitPerMinute, s.opts.StateDir, s.opts.MaxBody, started.Add(s.opts.RequestTimeout))
 		if spool != nil {
 			r = r.WithContext(r.Context())
@@ -403,7 +411,7 @@ func (s *Service) forward(w http.ResponseWriter, r *http.Request) {
 }
 
 func duplicateRouteHeaders(ar activeRoute, header, trailer http.Header) bool {
-	if ar.relay {
+	if ar.Relay {
 		return ar.relayHeaders().Duplicate(header, trailer)
 	}
 	return forwardhttp.DuplicateFixedHeaders(header, ar.headers)
@@ -497,6 +505,9 @@ func (s *Service) dispatch(w http.ResponseWriter, r *http.Request, ar activeRout
 	var socket *countingSocket
 	var finishTurns func() bool
 	var custody *accountTransport
+	var upstreamAuth string
+	var refusedRedirect bool
+	var transportErr error
 	defer func() {
 		panicked := recover()
 		// ReverseProxy closes an upgraded backend asynchronously. Close it here too
@@ -547,6 +558,9 @@ func (s *Service) dispatch(w http.ResponseWriter, r *http.Request, ar activeRout
 		if finishTurns == nil || !finishTurns() {
 			s.finishDispatchRecord(rec, ar.Route)
 		}
+		if socket == nil {
+			s.recordDispatchHealth(snap, ar, custody, rec, upstreamAuth, refusedRedirect, transportErr)
+		}
 		s.active.Delete(rec.ID)
 		if panicked != nil {
 			panic(panicked)
@@ -578,7 +592,11 @@ func (s *Service) dispatch(w http.ResponseWriter, r *http.Request, ar activeRout
 			}
 			resp.Header.Del("Set-Cookie")
 			resp.Trailer.Del("Set-Cookie")
+			if ar.Account != "" {
+				upstreamAuth = resp.Header.Get("X-Term-LLM-Proxy-Upstream-Auth")
+			}
 			if ar.Redirects == "refuse" && forwardhttp.RefusedRedirect(resp.StatusCode) {
+				refusedRedirect = true
 				resp.Body.Close()
 				resp.StatusCode, resp.Status = 502, "502 Bad Gateway"
 				resp.Header = http.Header{"Content-Type": {"text/plain; charset=utf-8"}, "X-Term-LLM-Proxy-Redirect": {"refused"}}
@@ -587,7 +605,7 @@ func (s *Service) dispatch(w http.ResponseWriter, r *http.Request, ar activeRout
 				resp.ContentLength = -1
 				resp.TransferEncoding = nil
 			}
-			if ar.relay {
+			if ar.Relay {
 				forwardhttp.StripRelayResponseTrailers(resp.Trailer)
 			}
 			if s.ResponseTap != nil && ar.Usage == "auto" {
@@ -598,7 +616,7 @@ func (s *Service) dispatch(w http.ResponseWriter, r *http.Request, ar activeRout
 				if !upgrade || !ok {
 					return fmt.Errorf("unsupported upstream upgrade")
 				}
-				finishTurns = s.logWebSocketTurns(resp, *rec, ar.Route)
+				finishTurns = s.logWebSocketTurns(resp, *rec, ar.Route, snap, custody)
 				capture.wrapResponse(resp)
 				duplex = resp.Body.(io.ReadWriteCloser)
 				socket = &countingSocket{ReadWriteCloser: duplex}
@@ -606,7 +624,7 @@ func (s *Service) dispatch(w http.ResponseWriter, r *http.Request, ar activeRout
 				resp.Body = socket
 			} else {
 				capture.wrapResponse(resp)
-				resp.Body = &forwardhttp.CookieFreeBody{ReadCloser: resp.Body, Response: resp, Relay: ar.relay}
+				resp.Body = &forwardhttp.CookieFreeBody{ReadCloser: resp.Body, Response: resp, Relay: ar.Relay}
 			}
 			resp.Header.Set("X-Term-LLM-Proxy-Request-ID", rec.ID)
 			if resp.StatusCode >= 400 {
@@ -630,6 +648,7 @@ func (s *Service) dispatch(w http.ResponseWriter, r *http.Request, ar activeRout
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			transportErr = err
 			outcome = "transport_error"
 			if errors.Is(err, errAccountUnavailable) {
 				outcome = "upstream_auth"

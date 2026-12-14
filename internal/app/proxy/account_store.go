@@ -77,6 +77,11 @@ func scanAccount(row interface{ Scan(...any) error }) (accountRecord, error) {
 	return a, nil
 }
 func (s *store) accountInfos() ([]AccountInfo, error) {
+	return s.accountInfosWithHealth(nil)
+}
+
+// Derive optional health identities from the same rows as the public status.
+func (s *store) accountInfosWithHealth(identities map[string]string) ([]AccountInfo, error) {
 	rows, err := s.db.Query("SELECT " + accountColumns + " FROM accounts ORDER BY name")
 	if err != nil {
 		return nil, err
@@ -87,6 +92,9 @@ func (s *store) accountInfos() ([]AccountInfo, error) {
 		a, err := scanAccount(rows)
 		if err != nil {
 			return nil, err
+		}
+		if identities != nil {
+			identities[a.Name] = accountHealthIdentity(a)
 		}
 		out = append(out, a.AccountInfo)
 	}

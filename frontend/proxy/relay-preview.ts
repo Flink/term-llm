@@ -1,6 +1,6 @@
 import type { ProxyClient, ProxyRelayPreview, ProxyState } from '../src/api/proxy-client';
 import { clientLabel, duplicateSuffixes, sortCallers } from './client-list';
-import { actions, badge, el, field, input, select, type UIContext } from './dom';
+import { actions, badge, disclosure, el, field, input, select, type UIContext } from './dom';
 import { headerToken, RelayFieldError, relaySubmit } from './relay-fields';
 
 const reasons: Record<NonNullable<ProxyRelayPreview['reason']>, string> = {
@@ -17,15 +17,14 @@ export function relayPreview(
   api: ProxyClient,
   context: UIContext,
 ): HTMLElement {
-  const panel = el(
-    'section',
-    el('h3', 'Dry run'),
+  const panel = disclosure(
+    'Dry run (advanced)',
     el(
       'p',
       'Check what a request would do without contacting the upstream or using rate-limit capacity.',
     ),
   );
-  panel.className = 'provider-section';
+  panel.className = 'provider-section relay-dry-run';
   if (!state.callers.length) {
     panel.append(el('p', 'Create a client before running a preview.'));
     return panel;

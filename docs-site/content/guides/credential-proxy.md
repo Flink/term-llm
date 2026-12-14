@@ -59,18 +59,23 @@ rules. If several conditions apply, the first matching row wins:
 | --- | --- |
 | Red | **API key missing** (even on a disabled route), **Sign-in needed** (account not ready or refreshing, or a token-only account has expired), or **Migration needed** (legacy native account), in that order. |
 | Grey | **Disabled** — all routes are disabled. |
+| Red | The upstream rejected the credentials. |
 | Orange | **Refreshing sign-in**, **Unencrypted upstream** (an enabled route uses HTTP outside loopback), or **Partly disabled**, in that order. |
-| Green | None of the above. |
+| Orange | A temporary upstream problem, such as repeated server errors or rate limiting. |
+| Green | A client request completed successfully or a manual test passed in the last 24 hours. |
+| Grey | No recent success for the current connection. This is not a failure. |
 
-The dot describes the active configuration, not upstream connectivity or client
-approval. Save and reload errors are reported separately.
+The proxy learns from traffic rather than polling upstreams. Refresh the page
+state to see new activity. A successful request is evidence for the route used,
+not a guarantee that every operation or client works. A change to credentials
+or destination invalidates old evidence; renaming a label does not.
 
 **Providers** lists every provider by family with its dot, any reason, and how
 many clients have access; a filter appears once the list is long. Selecting a
 provider opens its tabs: **Access** (approve, create or remove clients),
 **Connection** (routes, upstream credentials and accounts), **Client config**
-(inference providers' term-llm settings) and **Settings** (label and
-**Delete provider**). Each route's facts say which credential the client sends
+(inference providers' term-llm settings), **Settings** (label and
+**Delete provider**) and **Test** (upstream checks). Each route's facts say which credential the client sends
 and which one the proxy adds upstream.
 
 Approving a client for a provider authorizes all of that provider's current
@@ -172,15 +177,30 @@ that way can't be reconnected through sign-in.
 
 ## Test a provider's connection
 
-Use **Test connection** at the top of a provider's page to confirm that it
-works end to end. The proxy sends a read-only model-list request through the
-provider's main route. It uses the route's real upstream credentials, including
-account refresh, and reports the HTTP status, model count, a few model IDs and
-the latency. Upstream response bodies and credentials are never shown. The test
-follows the route's access policy: if `allow` doesn't permit listing models, the
-proxy says the route can't be tested automatically instead of bypassing the
-policy. The button appears for built-in inference providers with an enabled
-route. Search, media, custom and relay routes don't have an automatic test.
+Before creating or editing a provider, use the test button on the form to try
+its current settings. The proxy sends a real request using those credentials
+but doesn't save the draft or replace a stored key. Fix the URL or key and
+retry in place. Only **Create provider** or **Save route** applies the change.
+
+For an existing provider, open the last tab, **Test**. Opening the tab does not
+send a request. The available operation depends on the route:
+
+- **Inference** normally lists models without generating a response. A public
+  model list proves reachability, not access to a specific model. OpenRouter
+  tests the key directly because its catalog is public.
+- **Classification** asks the classifier to route a short message to Billing
+  or Technical. **Search** requests one result. You can change the sample.
+  These requests may consume credits or quota, as can an embedding test.
+- **Voyage and Jina** embed a short sample. **ElevenLabs** lists voices
+  without generating audio.
+- **Relay and custom routes** can send an allowed GET to a relative path.
+  Choose a path that requires authentication if you want to check a key. A
+  successful public endpoint only proves that endpoint is reachable.
+
+The proxy enforces the route's policy and reports a short result, not the raw
+upstream body. An unexpected reply such as an HTML page is not a successful
+model-list check, even with HTTP 200. To verify a client's token and permissions,
+make the request from that client and inspect **Requests**.
 
 ## Relay any HTTPS API
 
@@ -204,7 +224,13 @@ client or make HTTP requests directly to the relay mount.
    A new token is shown only once. The proxy sets the upstream API key and the
    fixed and per-client headers; clients do not need to send those values.
 
-In **Connection → Dry run**, select a client and enter an HTTP method and
+To contact the service, open **Test**, enter a path such as `/t/123` (not a
+full URL or the local mount), then select **Send GET**. If the relay uses
+per-client headers, choose an approved client. A draft uses temporary header
+values instead. This sends one request to the configured upstream, without
+following redirects. No preview or extra confirmation is required.
+
+For a local preview instead, in **Connection → Dry run**, select a client and enter an HTTP method and
 path relative to the relay mount, such as `/t/123?sort=date`. The preview
 shows whether the request would be allowed, the matched entry, the upstream
 URL when available, and the managed headers with secrets redacted. It never

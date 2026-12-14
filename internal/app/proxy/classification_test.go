@@ -70,7 +70,7 @@ func TestClassificationProviderCreationAndState(t *testing.T) {
 			t.Fatalf("missing %s from admin state", id)
 		}
 		provider, route, preset := state.Providers[pi], state.Routes[ri], state.Presets[ci]
-		if provider.Family != "classification" || provider.Status != "green" || !slices.Equal(provider.Routes, []string{id}) {
+		if provider.Family != "classification" || provider.Status != "grey" || provider.Reason != "" || !slices.Equal(provider.Routes, []string{id}) {
 			t.Errorf("wrong provider state: %+v", provider)
 		}
 		root := "classify.providers." + p.ClassifyProvider
@@ -124,7 +124,7 @@ func TestClassificationProviderShape(t *testing.T) {
 		{"client hints", func(c *Config) { c.Providers["typesafe"] = Provider{Client: &proxyprofile.ClientProviderConfig{}} }, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := Config{Providers: map[string]Provider{"typesafe": {}}, Routes: []Route{p.newRoute("typesafe", "classifier-route", "")}}
+			c := Config{Providers: map[string]Provider{"typesafe": {}}, Routes: []Route{p.NewRoute("typesafe", "classifier-route", "")}}
 			tc.edit(&c)
 			if err := validateConfigStructure(c); (err == nil) != tc.valid {
 				t.Fatalf("valid = %v, got %v", tc.valid, err)
@@ -138,14 +138,14 @@ func TestClassificationDiscoveryNegotiatesWithoutChangingGrants(t *testing.T) {
 	var cfg Config
 	for _, id := range append([]string{"openai", "exa"}, classifierIDs...) {
 		p, _ := routePresetByID(id)
-		r := p.newRoute(id, id, "")
+		r := p.NewRoute(id, id, "")
 		if id == "cloudflare-clef" {
 			r.Upstream, r.Enabled = "https://api.cloudflare.com/client/v4/accounts/abc/ai/run/", false
 		}
 		cfg.Routes = append(cfg.Routes, r)
 	}
 	p, _ := routePresetByID("typesafe")
-	cfg.Routes = append(cfg.Routes, p.newRoute("jev-work", "jev-work", ""))
+	cfg.Routes = append(cfg.Routes, p.NewRoute("jev-work", "jev-work", ""))
 	cfg.Defaults = map[string]string{"search": "exa", "classify": "typesafe"}
 	configure(t, s, cfg, nil)
 
