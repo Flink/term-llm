@@ -224,6 +224,6 @@ func (s *Service) issuePasskeySession(w http.ResponseWriter, recordID string) {
 		fail(w, 503, "Could not create browser session")
 		return
 	}
-	s.authCookie(w, "tlp_admin", issued.Token, int(passkeyauth.SessionAbsoluteLifetime/time.Second))
+	s.authCookie(w, "tlp_admin", issued.Token, int(s.passkey.sessions.Lifetimes().Absolute/time.Second))
 	jsonReply(w, 200, map[string]string{"csrf": sessionCSRF(issued.Token)})
 }

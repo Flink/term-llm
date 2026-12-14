@@ -107,6 +107,7 @@ var serviceApp = service.App{Hooks: service.Hooks{
 	ResolveHubAuthMode:          apphub.ResolveAuthMode,
 	ValidateBind:                apphub.ValidateBind,
 	IsLoopbackHost:              appserver.IsLoopbackHost,
+	ValidateSessionFlags:        validatePasskeySessionFlags,
 	ValidateWebPasskeyTransport: appserve.ValidateWebPasskeyTransport,
 	NormalizeBasePath:           appserve.NormalizeBasePath,
 	NormalizeHubBasePath:        apphub.NormalizeBasePath,

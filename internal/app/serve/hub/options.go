@@ -5,6 +5,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	appserver "github.com/term-llm/term-llm/internal/app/serve/server"
 	"github.com/term-llm/term-llm/internal/appdata"
@@ -30,6 +31,8 @@ type Options struct {
 	RecoveryTokenFile     string
 	PrintBootstrapToken   bool
 	PasskeyTrustedProxies []string
+	PasskeySessionIdle    time.Duration
+	PasskeySessionMaxAge  time.Duration
 }
 
 // ValidateBind rejects unauthenticated public binds. A Hub with bearer auth

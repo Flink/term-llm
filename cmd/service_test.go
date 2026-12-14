@@ -16,6 +16,12 @@ func TestServiceLaunchParsing(t *testing.T) {
 	}{
 		{name: "web default", kind: "web", auth: "passkey", url: "http://localhost:8080/ui/"},
 		{name: "hub default", kind: "hub", auth: "passkey", url: "http://localhost:8090/hub/"},
+		{name: "long Hub sessions", kind: "hub", args: []string{"--passkey-session-idle", "720h", "--passkey-session-max-age", "2160h"}, auth: "passkey", url: "http://localhost:8090/hub/"},
+		{name: "idle above Hub default maximum", kind: "hub", args: []string{"--passkey-session-idle", "720h"}, bad: true},
+		{name: "Web maximum below idle", kind: "web", args: []string{"--passkey-session-max-age", "1h"}, bad: true},
+		{name: "zero Web idle", kind: "web", args: []string{"--passkey-session-idle", "0"}, bad: true},
+		{name: "zero Hub maximum", kind: "hub", args: []string{"--passkey-session-max-age", "0s"}, bad: true},
+		{name: "bearer with passkey timeout", kind: "hub", args: []string{"--auth", "bearer", "--passkey-session-idle", "1h"}, bad: true},
 		{name: "custom port", kind: "web", args: []string{"--auth", "bearer", "--port", "8181"}, auth: "bearer", url: "http://localhost:8181/ui/"},
 		{name: "public Hub", kind: "hub", args: []string{"--public-url", "https://hub.example.com/hub/"}, auth: "passkey", url: "https://hub.example.com/hub/"},
 		{name: "reverse bearer", kind: "web", args: []string{"--auth", "bearer", "--hub-connect", "reverse", "--hub-register", "--hub-url", "https://hub.example.com/hub/", "--hub-node-id", "laptop"}, auth: "bearer", url: "http://localhost:8080/ui/"},

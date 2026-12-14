@@ -746,7 +746,7 @@ func (s *Handler) setShortCookie(w http.ResponseWriter, name, value string) {
 	http.SetCookie(w, &http.Cookie{Name: s.cookieName(name), Value: value, Path: s.passkey.Endpoint.CookiePath, HttpOnly: true, Secure: s.passkey.Endpoint.Secure, SameSite: http.SameSiteStrictMode, MaxAge: 300, Expires: time.Now().Add(5 * time.Minute)})
 }
 func (s *Handler) SetSessionCookie(w http.ResponseWriter, issued passkeyauth.IssuedSession) {
-	max := int(passkeyauth.SessionAbsoluteLifetime.Seconds())
+	max := int(s.passkey.Sessions.Lifetimes().Absolute.Seconds())
 	if max < 1 {
 		max = 1
 	}

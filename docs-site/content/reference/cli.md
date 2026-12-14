@@ -1361,6 +1361,8 @@ Run the agent as a server (web, api, jobs, Telegram, or any combination)
 | `--passkey-auth-file` | string | Private Web passkey store (default: &lt;data-dir&gt;/web-auth/auth.json) |
 | `--passkey-bootstrap-token-file` | string | Private file containing the first-passkey setup secret |
 | `--passkey-recovery-token-file` | string | Private file containing a short-lived passkey recovery secret |
+| `--passkey-session-idle` | duration | Passkey session timeout without requests (default 12h; min 1m; cannot exceed --passkey-session-max-age) |
+| `--passkey-session-max-age` | duration | Maximum passkey session age since login, regardless of activity (default 168h; max 9600h) |
 | `--passkey-trusted-proxy` | stringSlice | Trusted proxy IP/CIDR for passkey rate limits (repeatable; never determines the public origin) |
 | `--port` | int | Bind port |
 | `--print-passkey-bootstrap-token` | bool | Explicitly allow printing the one-time setup code to non-interactive output |
@@ -1402,6 +1404,8 @@ Run the term-llm Hub: one dashboard over many term-llm web nodes
 | `--passkey-auth-file` | string | Passkey credential store (default: &lt;data-dir&gt;/hub/auth.json) |
 | `--passkey-bootstrap-token-file` | string | Private file containing the first-passkey setup secret |
 | `--passkey-recovery-token-file` | string | Private file containing a short-lived passkey recovery secret |
+| `--passkey-session-idle` | duration | Passkey session timeout without requests (default 12h; min 1m; cannot exceed --passkey-session-max-age) |
+| `--passkey-session-max-age` | duration | Maximum passkey session age since login, regardless of activity (default 168h; max 9600h) |
 | `--passkey-trusted-proxy` | stringSlice | Trusted reverse-proxy IP or CIDR allowed to supply X-Forwarded-For (repeatable) |
 | `--port` | int | Port to bind |
 | `--print-passkey-bootstrap-token` | bool | Print a generated first-passkey setup code even when output is not interactive (unsafe for service logs) |

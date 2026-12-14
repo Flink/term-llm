@@ -83,6 +83,7 @@ func bindServeFlags(cmd *cobra.Command, opts *ServeOptions) {
 	cmd.Flags().BoolVar(&opts.AllowNoAuth, "allow-no-auth", false, "Disable auth (alias for --no-auth)")
 	_ = cmd.Flags().MarkHidden("allow-no-auth")
 	cmd.Flags().StringVar(&opts.AuthMode, "auth", "bearer", "Auth mode: bearer, passkey (web only), or none")
+	bindPasskeySessionFlags(cmd.Flags(), &opts.PasskeySessionIdle, &opts.PasskeySessionMaxAge)
 	cmd.Flags().StringVar(&opts.BasePath, "base-path", "/ui", "URL prefix the UI uses for session URLs (e.g. /chat)")
 	cmd.Flags().StringVar(&opts.PublicURL, "public-url", "", "Browser-visible URL required for passkeys, also used for OAuth callbacks (defaults to $TERM_LLM_SERVE_PUBLIC_URL or the authenticated request origin)")
 	cmd.Flags().StringVar(&opts.Title, "title", "", "Override the web UI sidebar title (defaults to agent name or Chat)")
@@ -167,6 +168,9 @@ func servePlatformCompletion(cmd *cobra.Command, args []string, toComplete strin
 }
 
 func runServe(cmd *cobra.Command, args []string) error {
+	if err := validatePasskeySessionFlags(cmd.Flags(), serveFlags.AuthMode); err != nil {
+		return err
+	}
 	invocation := captureServeInvocation(cmd, &serveFlags)
 	warnDeprecatedEnableWidgets(invocation.Flags.EnableWidgets, invocation.Stderr)
 

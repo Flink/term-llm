@@ -12,12 +12,17 @@ import (
 type Options struct {
 	UserName, DisplayName string
 	TrustedProxies        []string
+	SessionLifetimes      passkeyauth.SessionLifetimes
 	Bootstrap             func(bool) ([]byte, string, error)
 	Recovery              func(bool) ([]byte, error)
 }
 
 // Open centralizes private storage, locking and secret lifetimes.
 func Open(stderr io.Writer, endpoint passkeyauth.Endpoint, authFile string, opts Options) (_ *Runtime, _ string, cleanup func() error, err error) {
+	// Validate before creating the private directory, lock, or credential store.
+	if _, err := opts.SessionLifetimes.Resolve(); err != nil {
+		return nil, "", nil, err
+	}
 	unlockPasskeyState, err := lockHubPasskeyState(authFile)
 	if err != nil {
 		return nil, "", nil, err
@@ -37,6 +42,7 @@ func Open(stderr io.Writer, endpoint passkeyauth.Endpoint, authFile string, opts
 		Path:            sessionFile,
 		RPID:            endpoint.RPID,
 		UserID:          authStore.User().ID,
+		Lifetimes:       opts.SessionLifetimes,
 		ValidCredential: authStore.HasCredential,
 		Warnf:           func(format string, args ...any) { fmt.Fprintf(stderr, "SECURITY: "+format+"\n", args...) },
 	})

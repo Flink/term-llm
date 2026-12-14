@@ -16,7 +16,7 @@ func resolveWebPasskeyEndpoint(basePathExplicit bool, opts Options) (passkeyauth
 	if opts.Token != "" || os.Getenv("TERM_LLM_SERVE_TOKEN") != "" {
 		return passkeyauth.Endpoint{}, fmt.Errorf("--auth passkey does not accept --token or TERM_LLM_SERVE_TOKEN; use bearer mode for API clients")
 	}
-	if err := validateWebPasskeyTransport(opts.HubURL, opts.HubRegister, opts.HubConnect, opts.CORSOrigins); err != nil {
+	if err := ValidateWebPasskeyTransport(opts.HubURL, opts.HubRegister, opts.HubConnect, opts.CORSOrigins); err != nil {
 		return passkeyauth.Endpoint{}, err
 	}
 	publicURL := strings.TrimSpace(opts.PublicURL)
@@ -54,6 +54,7 @@ func openWebPasskeys(stderr io.Writer, endpoint passkeyauth.Endpoint, opts *Opti
 	}
 	runtime, display, cleanup, err := browserauth.Open(stderr, endpoint, authFile, browserauth.Options{
 		UserName: "Web operator", DisplayName: "term-llm Web", TrustedProxies: opts.PasskeyTrustedProxies,
+		SessionLifetimes: passkeyauth.SessionLifetimes{Idle: opts.PasskeySessionIdle, Absolute: opts.PasskeySessionMaxAge},
 		Bootstrap: func(needed bool) ([]byte, string, error) {
 			return browserauth.ResolveBootstrapSecret(stderr, needed, opts.PasskeyBootstrapFile, "TERM_LLM_SERVE_BOOTSTRAP_TOKEN", opts.PrintPasskeyBootstrap, stderr)
 		},
@@ -65,8 +66,4 @@ func openWebPasskeys(stderr io.Writer, endpoint passkeyauth.Endpoint, opts *Opti
 		return nil, "", nil, err
 	}
 	return browserauth.NewWebHandler(runtime), display, cleanup, nil
-}
-
-func validateWebPasskeyTransport(hubURL string, register bool, connect string, cors []string) error {
-	return ValidateWebPasskeyTransport(hubURL, register, connect, cors)
 }

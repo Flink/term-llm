@@ -31,6 +31,7 @@ type Hooks struct {
 	ResolveHubAuthMode          func(mode string) (string, error)
 	ValidateBind                func(host string, port int, auth bool) error
 	IsLoopbackHost              func(host string) bool
+	ValidateSessionFlags        func(*pflag.FlagSet, string) error
 	ValidateWebPasskeyTransport func(hubURL string, register bool, connect string, cors []string) error
 	NormalizeBasePath           func(string) (string, error)
 	NormalizeHubBasePath        func(string) (string, error)

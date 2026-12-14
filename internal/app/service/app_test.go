@@ -205,6 +205,7 @@ func testApp() App {
 		ResolveHubAuthMode:          func(mode string) (string, error) { return mode, nil },
 		ValidateBind:                func(string, int, bool) error { return nil },
 		IsLoopbackHost:              func(string) bool { return true },
+		ValidateSessionFlags:        func(*pflag.FlagSet, string) error { return nil },
 		ValidateWebPasskeyTransport: func(string, bool, string, []string) error { return nil },
 		NormalizeBasePath:           func(p string) (string, error) { return p, nil },
 		NormalizeHubBasePath:        func(p string) (string, error) { return p, nil },

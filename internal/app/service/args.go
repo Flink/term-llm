@@ -75,14 +75,7 @@ func (a App) parseServiceLaunch(kind string, args []string) (userservice.Spec, e
 	if !fs.Changed("auth") && !fs.Changed("no-auth") && !fs.Changed("allow-no-auth") {
 		setDefault("auth", "passkey")
 	}
-	mode, _ := fs.GetString("auth")
-	var err error
-	if kind == "web" {
-		none, _ := fs.GetBool("no-auth")
-		mode, err = a.ResolveWebAuthMode(fs.Changed("auth"), mode, fs.Changed("no-auth") || fs.Changed("allow-no-auth"), none)
-	} else {
-		mode, err = a.ResolveHubAuthMode(mode)
-	}
+	mode, err := a.resolveLaunchAuth(kind, fs)
 	if err != nil {
 		return s, err
 	}
@@ -169,6 +162,21 @@ func (a App) parseServiceLaunch(kind string, args []string) (userservice.Spec, e
 	s.BasePath = base
 	s.AuthFile = authFile
 	return s, nil
+}
+
+func (a App) resolveLaunchAuth(kind string, fs *pflag.FlagSet) (string, error) {
+	mode, _ := fs.GetString("auth")
+	var err error
+	if kind == "web" {
+		none, _ := fs.GetBool("no-auth")
+		mode, err = a.ResolveWebAuthMode(fs.Changed("auth"), mode, fs.Changed("no-auth") || fs.Changed("allow-no-auth"), none)
+	} else {
+		mode, err = a.ResolveHubAuthMode(mode)
+	}
+	if err != nil {
+		return "", err
+	}
+	return mode, a.ValidateSessionFlags(fs, mode)
 }
 
 // ParseLaunch validates serve launch arguments and returns the service spec.

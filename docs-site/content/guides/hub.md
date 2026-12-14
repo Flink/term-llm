@@ -86,15 +86,26 @@ a shared directory's permissions.
 
 The Security panel can add/name multiple passkeys, remove any non-final
 credential, show the active session count, revoke other sessions, and sign out.
-Adding or deleting a passkey requires a fresh passkey assertion. Sessions have a
-12-hour idle and seven-day absolute lifetime. The browser receives a host-only,
-HttpOnly, SameSite=Strict cookie scoped to the Hub mount; only its SHA-256 hash
-is stored. Session activity checkpoints are rate-limited to five-minute
-intervals and written atomically; security changes such as logout and revocation
-are written immediately. Recent-auth grants for sensitive credential changes
-remain process-local and must be renewed after a restart. Hub retains at most 1,024
-active browser sessions; if that defensive limit is ever reached, stop Hub and
-remove `sessions.json` to sign out every browser before restarting.
+Adding or deleting a passkey requires a fresh passkey assertion.
+
+By default, sessions expire after 12 hours without requests or seven days after
+sign-in, whichever comes first. For 30 days idle and 90 days total, use
+`--passkey-session-idle 720h --passkey-session-max-age 2160h`. Both flags take
+Go durations from one minute to 400 days. The idle timeout cannot exceed the
+maximum age, so set both flags to allow more than seven days idle.
+
+On restart, the Hub applies new limits only to sessions that haven't expired.
+Existing cookies keep their original expiry. Sign in again to get a cookie with
+the new maximum age.
+
+The browser receives a host-only, HttpOnly, SameSite=Strict cookie scoped to
+the Hub mount; only its SHA-256 hash is stored. The Hub checkpoints activity
+at most once every five minutes or half the idle timeout, whichever is shorter.
+It writes logout and revocation changes immediately. Recent-auth grants for
+sensitive credential changes remain process-local and must be renewed after a
+restart. Hub retains at most 1,024 active browser sessions; if that defensive
+limit is ever reached, stop Hub and remove `sessions.json` to sign out every
+browser before restarting.
 
 Native clients sign in to a passkey Hub through the system browser using the
 same approval flow as the Web UI, under the Hub mount (for example

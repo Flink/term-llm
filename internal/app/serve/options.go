@@ -69,6 +69,8 @@ type Options struct {
 	PasskeyRecoveryFile    string
 	PrintPasskeyBootstrap  bool
 	PasskeyTrustedProxies  []string
+	PasskeySessionIdle     time.Duration
+	PasskeySessionMaxAge   time.Duration
 }
 
 // Validate checks the server limits before configuration or listener setup.

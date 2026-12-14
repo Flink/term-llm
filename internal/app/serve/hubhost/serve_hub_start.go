@@ -139,7 +139,8 @@ func runServeHubWith(parentCtx context.Context, deps hubDeps, opts *apphub.Optio
 		var closePasskeys func() error
 		s.passkey, bootstrapDisplay, closePasskeys, err = browserauth.Open(deps.Stderr, endpoint, authFile, browserauth.Options{
 			UserName: browserauth.HubUserName, TrustedProxies: opts.PasskeyTrustedProxies,
-			Bootstrap: func(needed bool) ([]byte, string, error) { return resolveHubBootstrapSecret(deps, opts, needed) },
+			SessionLifetimes: passkeyauth.SessionLifetimes{Idle: opts.PasskeySessionIdle, Absolute: opts.PasskeySessionMaxAge},
+			Bootstrap:        func(needed bool) ([]byte, string, error) { return resolveHubBootstrapSecret(deps, opts, needed) },
 			Recovery: func(enabled bool) ([]byte, error) {
 				return browserauth.ResolveRecoverySecret(enabled, opts.RecoveryTokenFile, "TERM_LLM_HUB_RECOVERY_TOKEN")
 			},

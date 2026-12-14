@@ -299,6 +299,26 @@ func TestHubPasskeySessionCookieAttributes(t *testing.T) {
 	}
 }
 
+func TestHubPasskeySessionCookieFollowsConfiguredLifetime(t *testing.T) {
+	s := newTestPasskeyHub(t, "/hub")
+	lifetimes := passkeyauth.SessionLifetimes{Idle: 30 * 24 * time.Hour, Absolute: 90 * 24 * time.Hour}
+	sessions, err := passkeyauth.NewSessionsWithLifetimes(nil, nil, lifetimes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.passkey.Sessions = sessions
+	issued, err := sessions.Create("cred")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	s.browserAuth().SetSessionCookie(w, issued)
+	c := w.Result().Cookies()[0]
+	if c.MaxAge != int(lifetimes.Absolute.Seconds()) || !c.Expires.Equal(issued.Info.AbsoluteExpiresAt.Truncate(time.Second)) {
+		t.Fatalf("cookie lifetime does not match session: MaxAge=%d Expires=%s", c.MaxAge, c.Expires)
+	}
+}
+
 func TestHubPasskeyConfiguredOriginBehindProxy(t *testing.T) {
 	s := newTestPasskeyHub(t, "")
 	issued, err := s.passkey.Sessions.Create("cred")

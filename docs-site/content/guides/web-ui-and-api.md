@@ -619,8 +619,16 @@ Credentials are stored under `<data-dir>/web-auth/auth.json`; browser sessions
 are stored alongside them. Both are separate from Hub authentication state.
 `--passkey-auth-file` can override the credential location; its directory must be
 private (0700 on Unix). State is locked against overlapping processes. Valid
-browser sessions survive restarts, with a 12-hour idle and seven-day absolute
-lifetime. Cookies are HttpOnly, SameSite=Strict, path-scoped, and Secure on HTTPS.
+browser sessions survive restarts. By default, they expire after 12 hours without
+requests (`--passkey-session-idle`) or seven days after sign-in
+(`--passkey-session-max-age`), whichever comes first. The idle timeout cannot
+exceed the maximum age. For 30 days idle and 90 days total, use
+`--passkey-session-idle 720h --passkey-session-max-age 2160h`. Both flags take
+Go durations from one minute to 400 days (use `24h` for one day).
+
+On restart, new limits apply only to unexpired sessions. Existing cookies keep
+their original expiry until you sign in again. Cookies are HttpOnly,
+SameSite=Strict, path-scoped, and Secure on HTTPS.
 Sign out revokes the current session; "Revoke other sessions" leaves the current
 one signed in. Expiry offers a passkey sign-in link, with a mount-scoped return
 path to your conversation. No bearer token is sent in browser Authorization
