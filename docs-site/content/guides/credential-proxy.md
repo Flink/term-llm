@@ -752,6 +752,13 @@ headers:
   X-Discourse-AI-Site: sam
 ```
 
+A preset route’s profile selects the client implementation. For example, an
+`openai-compatible` route still uses the OpenAI-compatible client even if it
+advertises `type: vllm`. Use the `vllm` profile for vLLM-specific behaviour.
+To override just `stall_guard` locally, omit `type` from the local provider
+block. An explicit local type must agree with both the profile and any
+advertised type.
+
 **Client preview** shows what a compatible client would discover before applying
 local settings. It does not contact the model or classifier. The proxy adds
 `X-Discourse-AI-Site` to upstream requests but omits it from discovery. Use only

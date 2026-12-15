@@ -162,6 +162,13 @@ func (c *Config) materializeProxy(file *fileSettings) error {
 }
 
 func bindProxyProvider(name string, pc ProviderConfig, p proxyprofile.Profile, endpoint, token string, discovered *proxyprofile.ClientProviderConfig, file *fileSettings) (ProviderConfig, proxyclient.Binding, error) {
+	// A local provider block can contain just overrides (e.g. stall_guard).
+	// Check type provenance before discovery fills it in: a route profile
+	// takes precedence over a remote type hint, but not an explicit local type.
+	localType := pc.Type != "" && !pc.FromDefaults
+	if file != nil {
+		localType = file.has("providers." + name + ".type")
+	}
 	if discovered != nil {
 		var err error
 		pc, err = mergeDiscoveredProviderConfig(name, pc, *discovered, file)
@@ -171,7 +178,7 @@ func bindProxyProvider(name string, pc ProviderConfig, p proxyprofile.Profile, e
 	}
 	kind := InferProviderType(name, pc.Type)
 	if p.Provider != "" {
-		if pc.Type != "" && pc.Type != p.Provider && !pc.FromDefaults {
+		if localType && pc.Type != "" && pc.Type != p.Provider {
 			return pc, proxyclient.Binding{}, fmt.Errorf("providers.%s.type (%s) conflicts with proxy route profile %s", name, pc.Type, p.ID)
 		}
 		kind = p.Provider

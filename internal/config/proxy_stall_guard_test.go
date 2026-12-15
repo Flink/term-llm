@@ -32,6 +32,72 @@ func loadProxyStallGuardConfig(t *testing.T, catalog *proxyDiscoveryCatalog, pro
 	return cfg
 }
 
+func TestProxyStallGuardWithMixedRouteAndAdvertisedType(t *testing.T) {
+	const name = "cdck-frontier"
+	for _, tc := range []struct {
+		name, local                string
+		remote, enabled, fromProxy bool
+	}{
+		{"discovery only", "", true, true, true},
+		{"empty local block", "{}", true, true, true},
+		{"local opt-in without remote policy", "{stall_guard: {enabled: true}}", false, true, false},
+		{"local opt-out", "{stall_guard: {enabled: false}}", true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inference := familyProvider(name, "inference", familyRoute(name, "openai-compatible", "/cdck-frontier/"))
+			inference.Config = &proxyprofile.ClientProviderConfig{Type: ProviderTypeVLLM, Model: "CDCK/MoM"}
+			if tc.remote {
+				inference.Config.StallGuard = &proxyprofile.ClientStallGuard{Enabled: boolPtr(true)}
+			}
+			classifier := familyProvider("cdck_d3", "classification", familyRoute("cdck_d3", "typesafe", "/cdck_d3/"))
+			payload := proxyDiscoveryPayload{Providers: []proxyDiscoveredProvider{inference, classifier}}
+			local := "stall_guard:\n  provider: cdck_d3\n"
+			if tc.local != "" {
+				local += "providers:\n  cdck-frontier: " + tc.local + "\n"
+			}
+			cfg, root := loadFamilyProxy(t, payload, "  providers: [cdck-frontier, cdck_d3]\n", local)
+			pc := cfg.Providers[name]
+			if pc.Type != ProviderTypeOpenAICompat || pc.BaseURL != root+"/cdck-frontier" || pc.Model != "CDCK/MoM" {
+				t.Fatalf("unexpected inference binding: type=%s url=%s model=%s", pc.Type, pc.BaseURL, pc.Model)
+			}
+			policy := StallGuardForProviderModel(cfg, name, pc.Model)
+			if policy.Enabled != tc.enabled || policy.FromProxy != tc.fromProxy || cfg.StallGuardEnabled() != tc.enabled {
+				t.Fatalf("unexpected guard policy: %+v", policy)
+			}
+			if !cfg.StallGuardClassifierAllowedForProxy() {
+				t.Fatal("explicit named classifier was not available")
+			}
+			provider, err := cfg.Classify.ResolveProvider(cfg.StallGuard.Provider)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if endpoint, _, managed, err := provider.ProxyConnection(); err != nil || !managed || endpoint != root+"/cdck_d3" {
+				t.Fatalf("unexpected classifier binding: endpoint=%s managed=%t err=%v", endpoint, managed, err)
+			}
+		})
+	}
+}
+
+func TestProxyRouteRejectsExplicitLocalTypeMatchingDiscoveryHint(t *testing.T) {
+	inference := familyProvider("cdck-frontier", "inference", familyRoute("cdck-frontier", "openai-compatible", "/cdck-frontier/"))
+	inference.Config = &proxyprofile.ClientProviderConfig{Type: ProviderTypeVLLM}
+	stubProxyDiscovery(t, func(_, _ string) (*proxyDiscoveryCatalog, error) {
+		return &proxyDiscoveryCatalog{Providers: map[string]proxyDiscoveredProvider{inference.ID: inference}}, nil
+	})
+	home := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", home)
+	writeTestConfig(t, home, `proxy:
+  url: https://proxy.example.test
+  token: test-only-scoped-token
+providers:
+  cdck-frontier:
+    type: vllm
+`)
+	if _, err := LoadWithoutCredentials(); err == nil || !strings.Contains(err.Error(), "conflicts with proxy route profile openai-compatible") {
+		t.Fatalf("expected an explicit route type conflict, got %v", err)
+	}
+}
+
 func TestStallGuardBoundsMatchProxyProfile(t *testing.T) {
 	if proxyprofile.MaxStallGuardNudges != MaxStallGuardNudges {
 		t.Fatalf("proxyprofile.MaxStallGuardNudges = %d, want %d", proxyprofile.MaxStallGuardNudges, MaxStallGuardNudges)
