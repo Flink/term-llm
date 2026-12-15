@@ -237,7 +237,7 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request) {
 	jsonReply(w, 200, map[string]string{"csrf": sess.csrf})
 }
 func (s *Service) adminAPI(w http.ResponseWriter, r *http.Request, path string, sess session) {
-	if s.exchangeAPI(w, r, path) || s.payloadDebugAPI(w, r, path) {
+	if s.exchangeAPI(w, r, path) || s.payloadDebugAPI(w, r, path) || s.providerConfigAPI(w, r, path) {
 		return
 	}
 	if s.moneyAPI(w, r, path) || s.nativeUsageAPI(w, r, path) || s.relayPreviewAPI(w, r, path) {
@@ -256,10 +256,6 @@ func (s *Service) adminAPI(w http.ResponseWriter, r *http.Request, path string, 
 		s.createAdminKey(w, r, sess)
 	case path == "admin-keys" && r.Method == http.MethodDelete:
 		s.revokeAdminKey(w, r, sess)
-	case path == "provider-config" && r.Method == http.MethodPut:
-		s.updateProviderConfig(w, r)
-	case path == "provider-config/parse" && r.Method == http.MethodPost:
-		s.parseProviderConfig(w, r)
 	case path == "state" && r.Method == "GET":
 		s.state(w, sess)
 	case path == "provider-test" && r.Method == http.MethodPost:

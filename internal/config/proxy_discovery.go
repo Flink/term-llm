@@ -135,7 +135,7 @@ func fetchProxyProvidersHTTP(root, token string) (*proxyDiscoveryCatalog, error)
 		req.Header.Set("Accept", "application/json")
 		if version == "v2" {
 			req.Header.Set(proxyprofile.ClassificationDiscoveryHeader,
-				proxyprofile.ClassificationDiscoveryCapability+", "+proxyprofile.ClassificationDefaultCapability+", "+proxyprofile.ClassificationNamesCapability)
+				proxyprofile.ClassificationDiscoveryCapability+", "+proxyprofile.ClassificationDefaultCapability+", "+proxyprofile.ClassificationNamesCapability+", "+proxyprofile.StallGuardDiscoveryCapability)
 		}
 		return client.Do(req)
 	}
@@ -315,9 +315,11 @@ func mergeDiscoveredProviderConfig(name string, pc ProviderConfig, discovered pr
 		}
 		pc.Type = discovered.Type
 	}
+	hasLocalModels := localSet("models", len(pc.Models) > 0 || len(pc.ModelConfigs) > 0)
 	mergeDiscoveredCoreFields(&pc, discovered, localSet)
 	mergeDiscoveredProtocolFields(&pc, discovered, localSet)
 	mergeDiscoveredOllamaOptions(&pc, discovered, localSet)
+	mergeDiscoveredStallGuard(&pc, discovered, hasLocalModels)
 	return pc, nil
 }
 
@@ -427,7 +429,9 @@ func convertDiscoveredModels(entries []proxyprofile.ClientModelEntry) ([]string,
 		if display := entry.DisplayName(); display != "" {
 			names = append(names, display)
 		}
-		if entry.IsSimple() {
+		metaEntry := entry
+		metaEntry.StallGuard = nil
+		if metaEntry.IsSimple() {
 			continue
 		}
 		mc := ProviderModelConfig{

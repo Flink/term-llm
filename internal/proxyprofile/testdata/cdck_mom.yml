@@ -1,0 +1,16 @@
+type: vllm
+model: CDCK/MoM
+models:
+  - id: CDCK/MoM
+    alias: qwen-flash-next
+    reasoning_efforts:
+      - none
+      - low
+      - medium
+      - xhigh
+    default_reasoning_effort: xhigh
+context_window: 300000
+max_output_tokens: 30000
+vllm_thinking_param: enable_thinking
+headers:
+  X-Discourse-AI-Site: sam

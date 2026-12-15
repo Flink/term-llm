@@ -1110,20 +1110,8 @@ func ModelConfigForProviderModel(cfg *Config, providerName, modelName string) (P
 	if modelName == "" {
 		modelName = strings.TrimSpace(pc.Model)
 	}
-	if modelName == "" || len(pc.ModelConfigs) == 0 {
-		return ProviderModelConfig{}, false
-	}
-	for _, entry := range pc.ModelConfigs {
-		if providerModelConfigMatchesExact(entry, modelName) {
-			return entry, true
-		}
-	}
-	for _, entry := range pc.ModelConfigs {
-		if providerModelConfigMatchedEffort(entry, modelName) != "" {
-			return entry, true
-		}
-	}
-	return ProviderModelConfig{}, false
+	entry, _, ok := matchModelConfig(pc.ModelConfigs, modelName)
+	return entry, ok
 }
 
 // UpstreamModelForProviderModel returns the provider-facing model ID for a

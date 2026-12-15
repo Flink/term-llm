@@ -526,7 +526,7 @@ func TestStallGuardReviewIncludesOpenPlanSteps(t *testing.T) {
 		}}}},
 		core.ToolResultMessage("plan", "update_plan", "success", nil),
 	}
-	if cont, layer, _ := s.review(t.Context(), m, stallPromise, false, 0.2); cont || layer != 2 {
+	if cont, layer, _ := s.review(t.Context(), m, stallPromise, false, StallGuardPolicy{Threshold: 0.2}); cont || layer != 2 {
 		t.Fatalf("did not use classifier verdict: %v, layer %d", cont, layer)
 	}
 }
@@ -625,4 +625,176 @@ func TestStallGuardPromptEvidence(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"UserRequest":"old expanded files","ToolsSinceUser":1}`), &old); err != nil || old.UserRequest != "" || old.ToolsSinceUser != 1 {
 		t.Fatalf("old checkpoint = %+v, err=%v", old, err)
 	}
+}
+
+func TestStallGuardDeterministicOnlySkipsGateAndNudgesEmptyTurn(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		text         string
+		shadow       bool
+		wantNudge    int
+		wantInfoLog  bool
+		wantLogParts []string
+	}{
+		{
+			name:         "ambiguous prose skips gate and logs info reason",
+			text:         stallPromise,
+			wantNudge:    0,
+			wantInfoLog:  true,
+			wantLogParts: []string{"layer=2", "classifier skipped", "shadow=false", "would_nudge=false", "continue=false"},
+		},
+		{
+			name:      "empty turn still nudges without calling gate",
+			text:      "",
+			wantNudge: 1,
+		},
+		{
+			name:      "trailing question accepted without calling gate",
+			text:      "Should I proceed?",
+			wantNudge: 0,
+		},
+		{
+			name:         "shadow ambiguous prose skips gate and logs info",
+			text:         stallPromise,
+			shadow:       true,
+			wantNudge:    0,
+			wantInfoLog:  true,
+			wantLogParts: []string{"layer=2", "classifier skipped", "shadow=true", "would_nudge=false", "continue=false"},
+		},
+		{
+			name:         "shadow empty turn logs would_nudge without nudging or calling gate",
+			text:         "",
+			shadow:       true,
+			wantNudge:    0,
+			wantInfoLog:  true,
+			wantLogParts: []string{"layer=1", "shadow=true", "would_nudge=true", "continue=false"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var log bytes.Buffer
+			prev := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&log, &slog.HandlerOptions{Level: slog.LevelInfo})))
+			t.Cleanup(func() { slog.SetDefault(prev) })
+
+			var reviews int
+			f := newStallFixture(t, 1, stopGateFunc(func(context.Context, StopReview) (bool, string) {
+				reviews++
+				return true, "unfinished"
+			}))
+			o := f.e.StallGuard()
+			o.Policy = func(string, string) StallGuardPolicy {
+				return StallGuardPolicy{MaxNudges: 1, Shadow: tc.shadow, Threshold: 0.35, DeterministicOnly: true}
+			}
+			f.e.SetStallGuard(o)
+			f.p.script = func(n int, _ core.Request) []core.Event {
+				switch n {
+				case 0:
+					return stallTool("one")
+				case 1:
+					if tc.text == "" {
+						return []core.Event{{Type: core.EventDone}}
+					}
+					return stallText(tc.text)
+				default:
+					return stallText("Finished.")
+				}
+			}
+			f.run(t)
+			f.assertOutcome(t, 2+tc.wantNudge, tc.wantNudge, 1)
+			if reviews != 0 {
+				t.Fatalf("DeterministicOnly called gate %d times, want 0", reviews)
+			}
+			logged := log.String()
+			if tc.wantInfoLog {
+				for _, part := range tc.wantLogParts {
+					if !strings.Contains(logged, part) {
+						t.Errorf("info log missing %q: %q", part, logged)
+					}
+				}
+				if strings.Contains(logged, "Check the build") || strings.Contains(logged, stallPromise) {
+					t.Errorf("info log leaked prompt or reply excerpt: %q", logged)
+				}
+			}
+		})
+	}
+}
+
+func TestStallGuardMixedLocalAndProxyDeterministicOnlyInOneRun(t *testing.T) {
+	t.Run("local to proxy switch disables gate only for proxy stop", func(t *testing.T) {
+		var reviews int
+		f := newStallFixture(t, 2, stopGateFunc(func(context.Context, StopReview) (bool, string) {
+			reviews++
+			return true, "unfinished"
+		}))
+		o := f.e.StallGuard()
+		o.Policy = func(_ string, model string) StallGuardPolicy {
+			if model == "local-model" {
+				return StallGuardPolicy{MaxNudges: 2, Threshold: 0.3, DeterministicOnly: false}
+			}
+			return StallGuardPolicy{MaxNudges: 2, Threshold: 0.4, DeterministicOnly: true}
+		}
+		f.e.SetStallGuard(o)
+		f.req.Model = "local-model"
+		f.p.script = func(n int, req core.Request) []core.Event {
+			switch n {
+			case 0:
+				return stallTool("t1")
+			case 1:
+				return stallText(stallPromise) // local-model: gate reviews & nudges (1/2)
+			case 2:
+				f.e.QueueRequestModelSwitch("proxy-model")
+				return stallTool("t2")
+			default:
+				if req.Model != "proxy-model" {
+					t.Errorf("call %d model = %q, want proxy-model", n, req.Model)
+				}
+				return stallText(stallPromise) // proxy-model: DeterministicOnly skips gate & stops
+			}
+		}
+		f.run(t)
+		f.assertOutcome(t, 4, 1, 2)
+		if reviews != 1 {
+			t.Fatalf("reviews = %d, want 1 (local stop only)", reviews)
+		}
+	})
+
+	t.Run("proxy empty nudge then local gate review shares nudge budget", func(t *testing.T) {
+		var reviews int
+		f := newStallFixture(t, 2, stopGateFunc(func(context.Context, StopReview) (bool, string) {
+			reviews++
+			return true, "unfinished"
+		}))
+		o := f.e.StallGuard()
+		o.Policy = func(_ string, model string) StallGuardPolicy {
+			if model == "local-model" {
+				return StallGuardPolicy{MaxNudges: 2, Threshold: 0.3, DeterministicOnly: false}
+			}
+			return StallGuardPolicy{MaxNudges: 2, Threshold: 0.4, DeterministicOnly: true}
+		}
+		f.e.SetStallGuard(o)
+		f.req.Model = "proxy-model"
+		f.p.script = func(n int, req core.Request) []core.Event {
+			switch n {
+			case 0:
+				return stallTool("t1")
+			case 1:
+				return []core.Event{{Type: core.EventDone}} // proxy-model: empty turn nudged (1/2), gate not called
+			case 2:
+				f.e.QueueRequestModelSwitch("local-model")
+				return stallTool("t2")
+			case 3:
+				if req.Model != "local-model" {
+					t.Errorf("call %d model = %q, want local-model", n, req.Model)
+				}
+				return stallText(stallPromise) // local-model: gate called & nudges (2/2)
+			default:
+				return stallText("Done.")
+			}
+		}
+		f.run(t)
+		f.assertOutcome(t, 5, 2, 2)
+		if reviews != 1 {
+			t.Fatalf("reviews = %d, want 1 (local stop only)", reviews)
+		}
+	})
 }

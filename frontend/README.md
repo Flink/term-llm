@@ -112,6 +112,17 @@ saves cannot be confirmed programmatically. Configuration exports exclude
 stored credentials and approvals. Keep previews in memory
 only and invalidate them on every input, source or mode change.
 
+**Providers → Client config** is an inference-only editor. The admin
+`GET /_proxy/api/provider-config/schema` catalog describes the Go allowlist in
+`internal/proxyprofile`, including model fields and nested options. Use
+`POST /_proxy/api/provider-config/validate` with exactly one of `config` or
+`yaml` to switch representations or preview the draft. Preview uses the
+server's advertised projection, never the stored config (which includes
+proxy-only upstream headers). Only explicit **Clean pasted YAML** uses
+`provider-config/parse`. Save with the existing revisioned YAML PUT; keep
+unsaved drafts in memory only and discard them on sign-out. New model fields
+must be capability-gated for clients whose strict decoder predates them.
+
 **Admin → Request headers** edits the proxy-wide `strip_request_headers` list
 with a revisioned `PUT /_proxy/api/strip-request-headers`. The optional quick-add
 buttons only insert editable names into the draft. Never save preset IDs or send
@@ -121,8 +132,8 @@ read-only. Route edits and imports without the key retain the list. Only
 
 The Providers page uses stored provider IDs, families, status and per-route
 capabilities from state. Family sections paginate independently. **Client
-defaults** saves route names for search, fetch, image, audio, music and
-transcription with `PUT /_proxy/api/defaults`. These defaults apply only to
+defaults** saves route names for search, fetch, image, audio, music,
+transcription and classification with `PUT /_proxy/api/defaults`. These defaults apply only to
 clients with access to the selected route and no explicit local selector.
 Embeddings deliberately have no proxy default.
 

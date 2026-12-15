@@ -30,9 +30,10 @@ type StopGate interface {
 
 // StallGuardPolicy applies to the provider and model that produced a stop.
 type StallGuardPolicy struct {
-	Shadow    bool // Review and log the decision without advancing the run.
-	MaxNudges int  // 0 disables the guard.
-	Threshold float64
+	Shadow            bool // Review and log the decision without advancing the run.
+	MaxNudges         int  // 0 disables the guard.
+	Threshold         float64
+	DeterministicOnly bool // Skip classifier gate; run deterministic rules only.
 }
 
 // StallGuardOptions configures future runs on an engine.
@@ -188,11 +189,11 @@ func (e *Engine) reviewStallStop(c *engineTurnCompletion, req *core.Request, rep
 
 	start := time.Now()
 	text := c.textBuilder.String()
-	cont, layer, detail := s.review(c.ctx, req.Messages, text, c.hasFinalAnswer, policy.Threshold)
+	cont, layer, detail := s.review(c.ctx, req.Messages, text, c.hasFinalAnswer, policy)
 	// A human steer submitted while the decision was in flight takes precedence.
 	cont = cont && c.ctx.Err() == nil && !e.hasPendingStallGuardSteering()
 	logReview := runtimeoutput.Debug
-	if policy.Shadow {
+	if policy.Shadow || (policy.DeterministicOnly && layer == 2) {
 		logReview = runtimeoutput.Info
 	}
 	logReview("stall guard reviewed stop", "provider", provider, "model", req.Model, "layer", layer,
@@ -204,17 +205,19 @@ func (e *Engine) reviewStallStop(c *engineTurnCompletion, req *core.Request, rep
 	return 0
 }
 
-func (s *stallGuardRunState) review(ctx context.Context, history []core.Message, text string, hasFinalAnswer bool, threshold float64) (bool, int, string) {
+func (s *stallGuardRunState) review(ctx context.Context, history []core.Message, text string, hasFinalAnswer bool, policy StallGuardPolicy) (bool, int, string) {
 	switch {
 	case strings.TrimSpace(text) == "":
 		return !hasFinalAnswer, 1, "empty visible text"
 	case !StallGuardAmbiguous(text):
 		return false, 1, "question in trailing prose"
+	case policy.DeterministicOnly:
+		return false, 2, "classifier skipped: proxy policy requires approved proxy default classifier or explicit stall_guard.provider"
 	case s.options.Gate == nil:
 		return false, 2, "classifier unavailable"
 	}
 	r := StopReview{UserRequest: s.UserRequest, FinalText: text, ToolsThisRun: s.ToolsThisRun,
-		LastToolName: s.LastToolName, LastToolError: s.LastToolError, Threshold: threshold}
+		LastToolName: s.LastToolName, LastToolError: s.LastToolError, Threshold: policy.Threshold}
 	if snapshot, ok := planpkg.LatestSuccessfulSnapshot(history); ok {
 		for _, step := range snapshot.Plan {
 			if step.Status != planpkg.StatusCompleted {

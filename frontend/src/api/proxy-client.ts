@@ -198,20 +198,60 @@ export interface ProxyAccountInput {
     scopes?: string[];
   };
 }
-export type ProxyProviderClientModel =
+export interface ProxyClientStallGuard {
+  enabled?: boolean;
+  shadow?: boolean;
+  threshold?: number;
+  max_nudges?: number;
+}
+
+export interface ProxyClientResponsesConfig {
+  reasoning_mode?: string;
+  reasoning_context?: string;
+  multi_agent?: {
+    enabled?: boolean;
+    max_concurrent_subagents?: number;
+  };
+  programmatic_tool_calling?: {
+    enabled?: boolean;
+    tools?: string[];
+  };
+  prompt_cache?: {
+    mode?: string;
+    ttl?: string;
+  };
+}
+
+export interface ProxyClientFileUploadConfig {
+  native_mime_types?: string[];
+  max_native_bytes?: number;
+  text_embed_mime_types?: string[];
+  max_text_embed_bytes?: number;
+}
+
+export interface ProxyProviderClientModelObject {
+  id?: string;
+  alias?: string;
+  context_window?: number;
+  max_output_tokens?: number;
+  parse_reasoning?: boolean;
+  include_reasoning?: boolean;
+  thinking_param?: string;
+  reasoning_efforts?: string[];
+  default_reasoning_effort?: string;
+  vision_via?: string;
+  stall_guard?: ProxyClientStallGuard;
+}
+
+export type ProxyProviderClientModel = string | ProxyProviderClientModelObject;
+
+export type ProxyClientConfigJSONValue =
   | string
-  | {
-      id?: string;
-      alias?: string;
-      context_window?: number;
-      max_output_tokens?: number;
-      parse_reasoning?: boolean;
-      include_reasoning?: boolean;
-      thinking_param?: string;
-      reasoning_efforts?: string[];
-      default_reasoning_effort?: string;
-      vision_via?: string;
-    };
+  | number
+  | boolean
+  | null
+  | ProxyClientConfigJSONValue[]
+  | { [key: string]: ProxyClientConfigJSONValue };
 
 export interface ProxyProviderClientConfig {
   type?: string;
@@ -222,16 +262,72 @@ export interface ProxyProviderClientConfig {
   allowed_models?: string[];
   models?: ProxyProviderClientModel[];
   reasoning?: string;
+  thinking_summaries?: boolean;
+  use_websocket?: boolean;
+  use_previous_response_id?: boolean;
+  request_encrypted_reasoning?: boolean;
+  responses?: ProxyClientResponsesConfig;
+  file_upload?: ProxyClientFileUploadConfig;
   vision_via?: string;
+  use_native_search?: boolean;
   context_window?: number;
   max_output_tokens?: number;
+  no_stream_options?: boolean;
   vllm_thinking_param?: string;
-  thinking_param?: string;
   parse_reasoning?: boolean;
   include_reasoning?: boolean;
-  no_stream_options?: boolean;
-  use_websocket?: boolean;
+  thinking_param?: string;
+  app_url?: string;
+  app_title?: string;
   region?: string;
+  model_map?: Record<string, string>;
+  think?: boolean;
+  think_level?: string;
+  top_k?: number;
+  min_p?: number;
+  presence_penalty?: number;
+  num_ctx?: number;
+  num_predict?: number;
+  headers?: Record<string, string>;
+  stall_guard?: ProxyClientStallGuard;
+}
+
+export type ProxyClientConfigFieldKind =
+  'string' | 'enum' | 'bool' | 'int' | 'number' | 'string_list' | 'string_map';
+
+export interface ProxyClientConfigField {
+  path: string;
+  scope: 'provider' | 'model';
+  kind: ProxyClientConfigFieldKind;
+  category: string;
+  primary?: boolean;
+  proxy_only?: boolean;
+  tristate?: boolean;
+  min?: number;
+  max?: number;
+  values?: string[];
+}
+
+export interface ProxyClientConfigSchema {
+  fields: ProxyClientConfigField[];
+  limits: {
+    models: number;
+    reasoning_efforts: number;
+    headers: number;
+  };
+  effort_suggestions: string[];
+  provider_types: string[];
+  own_loop_types: string[];
+}
+
+export type ProxyValidateProviderConfigInput =
+  { yaml: string; config?: never } | { config: ProxyProviderClientConfig; yaml?: never };
+
+export interface ProxyValidatedProviderConfig {
+  config: ProxyProviderClientConfig;
+  config_yaml: string;
+  advertised: ProxyProviderClientConfig | null;
+  advertised_yaml: string;
 }
 
 export interface ProxyParsedProviderConfig {
@@ -697,15 +793,21 @@ export class ProxyAPIError extends Error {
     readonly status: number,
     message: string,
     readonly retryAfter?: string,
+    readonly path?: string,
   ) {
     super(message);
     this.name = 'ProxyAPIError';
   }
 }
 
+interface CuratedAPIError {
+  error: string;
+  path?: string;
+}
+
 // Only these status codes carry the backend's curated, credential-safe JSON errors.
 // Bound both the read and display; never display HTML, arbitrary text or other statuses.
-async function curatedError(response: Response): Promise<string | undefined> {
+async function curatedError(response: Response): Promise<CuratedAPIError | undefined> {
   if (
     ![400, 409].includes(response.status) ||
     !/^application\/json(?:\s*;|$)/i.test(response.headers.get('Content-Type') ?? '') ||
@@ -728,7 +830,13 @@ async function curatedError(response: Response): Promise<string | undefined> {
       body += decoder.decode(value, { stream: true });
     }
     const parsed = JSON.parse(body + decoder.decode());
-    if (typeof parsed?.error === 'string' && parsed.error.trim()) return parsed.error.slice(0, 512);
+    if (typeof parsed?.error === 'string' && parsed.error.trim()) {
+      const path =
+        typeof parsed?.path === 'string' && parsed.path.trim()
+          ? parsed.path.trim().slice(0, 256)
+          : undefined;
+      return { error: parsed.error.slice(0, 512), ...(path ? { path } : {}) };
+    }
   } catch {
     /* Malformed or interrupted errors fall back to the generic status message. */
   } finally {
@@ -772,12 +880,12 @@ export class ProxyClient {
         403: 'Not authorized. Refresh your session and try again.',
         409: 'Conflict: configuration changed, is file-managed, or this secret is still referenced. Refresh state before retrying.',
       };
+      const curated = await curatedError(response);
       throw new ProxyAPIError(
         response.status,
-        (await curatedError(response)) ??
-          messages[response.status] ??
-          `Proxy request failed (${response.status}).`,
+        curated?.error ?? messages[response.status] ?? `Proxy request failed (${response.status}).`,
         response.status === 503 ? (response.headers.get('Retry-After') ?? undefined) : undefined,
+        curated?.path,
       );
     }
     if (text) {
@@ -989,6 +1097,14 @@ export class ProxyClient {
   }
   parseProviderConfig(yaml: string): Promise<ProxyParsedProviderConfig> {
     return this.request('provider-config/parse', 'POST', { yaml });
+  }
+  providerConfigSchema(): Promise<ProxyClientConfigSchema> {
+    return this.request('provider-config/schema');
+  }
+  validateProviderConfig(
+    input: ProxyValidateProviderConfigInput,
+  ): Promise<ProxyValidatedProviderConfig> {
+    return this.request('provider-config/validate', 'POST', input);
   }
   debug(): Promise<ProxyDebugState> {
     return this.request('debug');

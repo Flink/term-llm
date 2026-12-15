@@ -183,6 +183,8 @@ export interface UIContext {
   protectToken: (shown: boolean, pending?: boolean) => void;
   /** A one-time client token is being issued or is still on screen. */
   hasProtectedToken?: () => boolean;
+  /** Stable identity for the active authenticated UI session; rotated on sign-out/disposal. */
+  readonly sessionScope?: object;
 }
 export function submit(
   form: HTMLFormElement,

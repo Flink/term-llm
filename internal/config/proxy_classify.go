@@ -11,7 +11,18 @@ import (
 // managed classifier never overwrites or serializes a local vendor credential.
 type classifyProxyBinding struct {
 	provider string
+	route    string
 	backend  string
+	endpoint string
+	token    string
+}
+
+// proxyClassifyDefault records the applicable defaults.classify route bound
+// from the current proxy discovery response.
+type proxyClassifyDefault struct {
+	selector string
+	provider string
+	route    string
 	endpoint string
 	token    string
 }
@@ -50,6 +61,7 @@ func (c *ClassifyConfig) bindProxy(root, token string, requested []string, catal
 		}
 	}
 	c.proxyBindings = nil
+	c.proxyDefault = proxyClassifyDefault{}
 	var bindings []proxyclient.Binding
 	for _, id := range requested {
 		provider := catalog.Providers[id]
@@ -65,6 +77,7 @@ func (c *ClassifyConfig) bindProxy(root, token string, requested []string, catal
 		b := classifyProxyBinding{provider: id, backend: p.ClassifyProvider}
 		if granted {
 			r := discoveredProxyRoute{provider: provider, route: provider.Routes[0]}
+			b.route = r.route.Name
 			b.endpoint = r.endpoint(root)
 			b.token = token
 			served[r.identity()] = p

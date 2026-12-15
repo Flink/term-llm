@@ -198,6 +198,16 @@ When a classifier is available and reranking is enabled, the built-in `grep` too
 
 When [enabled for the stopping provider or model](/reference/configuration/#stall-guard), the stall guard can ask a classifier whether a text-only stop after tool work looks unfinished. The state includes up to the first 1,500 characters of the current user request, the last 1,500 characters of assistant text, the full assistant text length, the tool count and last tool name/error status, and any open plan steps. The request excerpt excludes `ask` file and stdin context, uploaded files, expanded file mentions, collapsed TUI pastes and live transcript context. Tool arguments, tool outputs and reasoning traces are not sent as separate evidence. Text pasted directly into a prompt, quoted by the assistant or included in a plan can still contain sensitive data. Truncation is not redaction: see [Privacy](#privacy) before enabling it. Empty non-final stops and questions are handled locally and do not send a classification request.
 
+If a [proxy policy](/guides/credential-proxy/#stall-guard-for-approved-clients) enables
+the guard, an unrelated local classifier or an environment key alone does not
+authorize sending excerpts. The resolved classifier must be the same proxy’s
+granted, bound Classification default, unless you explicitly selected a
+`stall_guard.provider` locally. Setting `classify.default_provider` locally
+supersedes the proxy default even if the names match. To opt that classifier in,
+set `stall_guard.provider` as well. Otherwise, the client runs only
+the local checks, even in Shadow mode. A locally enabled guard continues to use
+the normal classifier selection rules.
+
 ### Calibrating the stall guard
 
 Set `shadow: true` alongside `enabled: true` for a provider or model to log what the guard would do without continuing the run. Look for `stall guard reviewed stop` in diagnostics (`tui.log` in interactive chat). Each entry includes the provider, model, decision layer, latency, `would_nudge` and, for successful classifications, the probability and threshold. No conversation text is logged by the guard.

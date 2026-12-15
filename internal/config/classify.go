@@ -13,6 +13,7 @@ type ClassifyConfig struct {
 	DefaultProvider string                            `mapstructure:"default_provider" yaml:"default_provider,omitempty"`
 	Providers       map[string]ClassifyProviderConfig `mapstructure:"providers" yaml:"providers,omitempty"`
 	proxyBindings   map[string]classifyProxyBinding
+	proxyDefault    proxyClassifyDefault
 }
 
 // ClassifyProviderConfig configures a classification provider.

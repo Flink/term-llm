@@ -4,7 +4,7 @@ Status: in-progress
 
 Note: Phases 1–2 and unknown-tool recovery are implemented; Phase 3 remains open. Default off. Deviations from the text are listed
 under "Implementation notes" at the end. Revision 3 of the design made enablement per
-provider and per model.
+provider and per model. [Proxy distribution](archive/proxy-client-config-editor.md) now lets approved clients inherit provider and model settings, subject to local overrides and classifier consent.
 
 ## Problem
 

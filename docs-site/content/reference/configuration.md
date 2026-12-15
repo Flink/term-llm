@@ -501,6 +501,17 @@ providers:
 
 Each setting resolves independently: model override, then provider override, then the shared default. Reasoning-effort variants (for example `gpt-5.2-high`) inherit the base model's entry unless an entry names the variant itself. The policy and limit come from the model that produced the stop, while the nudge count is shared across the run. Enabling the guard for a provider that runs its own tool loop, such as `claude-bin`, `grok-bin`, or `agy-bin`, has no effect yet.
 
+When using [credential proxy discovery](/guides/credential-proxy/#edit-client-settings), resolve each field in this order: local model → local provider → discovered model → discovered provider → shared default. The first explicit value wins, including `false` or a zero threshold. An explicit local provider opt-out discards **all** discovered stall guard settings for that provider, including per-model opt-ins. For example, to decline the proxy’s policy while still receiving its model list:
+
+```yaml
+providers:
+  cdck:
+    stall_guard:
+      enabled: false
+```
+
+A local `models` list still replaces the discovered picker list. Discovered stall guard overrides can apply to matching models without adding entries to the local picker. The proxy cannot set `stall_guard.provider` or `timeout_ms`. See [classifier routing for proxy-enabled guards](/guides/classify/#stall-guard).
+
 To observe decisions first, set `shadow: true` in the shared, provider or model block and enable the guard for the models to observe. Shadow mode still makes the same classifier requests, with the same privacy, latency and cost implications. It records `would_nudge` in the diagnostic log at info level, but never inserts a notice, spends nudge budget or advances the run. See [calibration](/guides/classify/#calibrating-the-stall-guard) for offline threshold comparisons.
 
 Independently of the guard, the engine returns an error result for an invented tool name and gives the model another turn within its normal turn limit. Declared client tools are still handed back to the client.

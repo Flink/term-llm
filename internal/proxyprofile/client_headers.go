@@ -1,9 +1,9 @@
 package proxyprofile
 
 import (
-	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 
@@ -67,7 +67,7 @@ func cleanImportedHeaders(mapping *yaml.Node) (*yaml.Node, []string) {
 
 func (c ClientProviderConfig) validateHeaders() error {
 	if len(c.Headers) > maxClientProviderHeaders {
-		return fmt.Errorf("at most %d headers", maxClientProviderHeaders)
+		return fieldErr("headers", "at most %d headers", maxClientProviderHeaders)
 	}
 	seen := make(map[string]bool, len(c.Headers))
 	names := make([]string, 0, len(c.Headers))
@@ -77,29 +77,46 @@ func (c ClientProviderConfig) validateHeaders() error {
 	sort.Strings(names)
 	for _, name := range names {
 		if problem := clientHeaderProblem(name, c.Headers[name]); problem != "" {
-			return errors.New(problem)
+			return fieldErr("headers", "%s", problem)
 		}
 		lower := strings.ToLower(name)
 		if seen[lower] {
-			return fmt.Errorf("header %q is listed more than once", name)
+			return fieldErr("headers", "header %q is listed more than once", name)
 		}
 		seen[lower] = true
 	}
 	return nil
 }
 
-// Advertised returns the config clients may see. Headers are injected by the
-// proxy itself, so they are omitted; a headers-only config becomes nil.
-func (c *ClientProviderConfig) Advertised() *ClientProviderConfig {
-	if c == nil || len(c.Headers) == 0 {
-		return c
+// AdvertisedFor returns a fresh copy of the config projected for a client
+// advertising the given discovery capabilities. Proxy-only upstream headers are
+// always omitted; stall_guard blocks are included only when caps includes
+// StallGuardDiscoveryCapability. Returns nil when c is nil or nothing remains.
+func (c *ClientProviderConfig) AdvertisedFor(caps map[string]bool) *ClientProviderConfig {
+	if c == nil {
+		return nil
 	}
+	// The published snapshot is immutable. Copy only what redaction changes.
 	out := *c
 	out.Headers = nil
+	if !caps[StallGuardDiscoveryCapability] {
+		out.StallGuard = nil
+		out.Models = slices.Clone(c.Models)
+		for i := range out.Models {
+			out.Models[i].StallGuard = nil
+		}
+	}
 	if out.IsZero() {
 		return nil
 	}
 	return &out
+}
+
+// Advertised returns the legacy client projection without optional capabilities.
+// Headers and capability-gated fields such as stall_guard are omitted; an empty
+// projection becomes nil.
+func (c *ClientProviderConfig) Advertised() *ClientProviderConfig {
+	return c.AdvertisedFor(nil)
 }
 
 // MergeUpstreamHeaders returns route headers plus this provider's static

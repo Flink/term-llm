@@ -30,6 +30,7 @@ import { debugView } from './debug';
 import { usageView } from './usage';
 import { toastRegion } from './toast';
 import { signInShell } from './signin';
+import { clearClientConfigStore } from './client-config-draft';
 
 type Tab = ProxyTab;
 const tabs: Tab[] = [
@@ -97,6 +98,11 @@ export function mountProxy(
   let resumingBearer = false;
   let disposed = false;
   let epoch = 0;
+  let sessionScope: object = {};
+  function resetSessionScope() {
+    clearClientConfigStore(sessionScope);
+    sessionScope = {};
+  }
   const status = el('p');
   status.role = 'status';
   status.tabIndex = -1;
@@ -161,6 +167,9 @@ export function mountProxy(
   window.addEventListener('popstate', popstate);
   const pending = new WeakSet<HTMLElement>();
   const context: UIContext = {
+    get sessionScope() {
+      return sessionScope;
+    },
     toast(message, kind) {
       if (!disposed) notifications.toast(message, kind);
     },
@@ -226,6 +235,7 @@ export function mountProxy(
         if (disposed) return false;
         if (error instanceof ProxyAPIError && error.status === 401) {
           closeView();
+          resetSessionScope();
           ++epoch;
           state = undefined;
           tokenProtected = false;
@@ -305,6 +315,7 @@ export function mountProxy(
     resumingBearer = false;
     notifications.clear();
     closeView();
+    resetSessionScope();
     tools.replaceChildren();
     if (authStatus?.auth === 'passkey') {
       showSignIn(
@@ -401,6 +412,7 @@ export function mountProxy(
       void context.run(async () => {
         await api.logout();
         closeView();
+        resetSessionScope();
         ++epoch;
         state = undefined;
         tokenProtected = false;
@@ -494,6 +506,7 @@ export function mountProxy(
     disposed = true;
     notifications.clear();
     closeView();
+    resetSessionScope();
     ++epoch;
     state = undefined;
     tokenProtected = false;

@@ -236,7 +236,9 @@ func TestEndToEndClientDiscoversProviderFromLiveProxyService(t *testing.T) {
 		"revision": s.snap.revision,
 		"routes":   routes,
 		"provider_config_yaml": map[string]string{
-			"cdck_deepseek": testDeepSeekProviderYAML,
+			"cdck_deepseek": testDeepSeekProviderYAML + `    stall_guard: {threshold: 0.35, shadow: false}
+stall_guard: {enabled: true, shadow: true, max_nudges: 2}
+`,
 		},
 	}, cookie, csrf), http.StatusOK)
 	issued := proxyResponse[issuedBrowserCaller](t, adminRequest(s, "POST", "callers", map[string]any{
@@ -278,5 +280,22 @@ func TestEndToEndClientDiscoversProviderFromLiveProxyService(t *testing.T) {
 	}
 	if got := config.DisplayModelForProviderModel(cfg, "cdck_deepseek", "deepseek-ai/DeepSeek-V4-Flash-high"); got != "deepseek-v4-flash-high" {
 		t.Fatalf("DisplayModelForProviderModel = %q", got)
+	}
+	for _, model := range []string{"deepseek-v4-flash-high", "deepseek-ai/DeepSeek-V4-Flash"} {
+		policy := config.StallGuardForProviderModel(cfg, "cdck_deepseek", model)
+		if !policy.Enabled || policy.Shadow || policy.Threshold != 0.35 || policy.MaxNudges != 2 {
+			t.Fatalf("discovered policy for %s = %+v", model, policy)
+		}
+	}
+	// A local opt-out must win even on a cache hit for the same token.
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.yaml"), []byte(clientYAML+"providers:\n  cdck_deepseek:\n    stall_guard: {enabled: false}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	local, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.StallGuardForProviderModel(local, "cdck_deepseek", "deepseek-v4-flash-high").Enabled {
+		t.Fatal("local opt-out did not override cached discovery")
 	}
 }

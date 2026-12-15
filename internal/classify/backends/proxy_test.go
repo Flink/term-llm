@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -27,9 +28,14 @@ func loadClassifyProxy(t *testing.T, selection, providers, local string) (*confi
 			http.NotFound(w, r)
 			return
 		}
-		if r.Header.Get(proxyprofile.ClassificationDiscoveryHeader) != proxyprofile.ClassificationDiscoveryCapability+", "+proxyprofile.ClassificationDefaultCapability+", "+proxyprofile.ClassificationNamesCapability ||
-			r.Header.Get("Authorization") != "Bearer "+classifyProxyTestToken {
-			t.Error("classification discovery omitted capability or authentication")
+		caps := strings.Split(r.Header.Get(proxyprofile.ClassificationDiscoveryHeader), ", ")
+		for _, want := range []string{proxyprofile.ClassificationDiscoveryCapability, proxyprofile.ClassificationDefaultCapability, proxyprofile.ClassificationNamesCapability} {
+			if !slices.Contains(caps, want) {
+				t.Errorf("classification discovery omitted %s", want)
+			}
+		}
+		if r.Header.Get("Authorization") != "Bearer "+classifyProxyTestToken {
+			t.Error("classification discovery omitted authentication")
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"providers": json.RawMessage(providers)})
 	}))

@@ -3,6 +3,7 @@ package config
 import "github.com/term-llm/term-llm/internal/proxyprofile"
 
 func (c *Config) resolveProxySlots(file *fileSettings, defaults map[string]proxyDiscoveredDefault, served map[proxyDiscoveredDefault]proxyprofile.Profile) {
+	c.Classify.proxyDefault = proxyClassifyDefault{}
 	for _, slot := range []struct {
 		name, key, builtin string
 		selector           *string
@@ -21,6 +22,17 @@ func (c *Config) resolveProxySlots(file *fileSettings, defaults map[string]proxy
 		route := defaults[slot.name]
 		if d := served[route].DefaultSelector(route.Provider, slot.name); d != "" {
 			*slot.selector = d
+			if slot.name == "classify" {
+				if b, ok := c.Classify.proxyBindings[d]; ok && b.provider == route.Provider && b.route == route.Route && b.endpoint != "" {
+					c.Classify.proxyDefault = proxyClassifyDefault{
+						selector: d,
+						provider: b.provider,
+						route:    b.route,
+						endpoint: b.endpoint,
+						token:    b.token,
+					}
+				}
+			}
 			continue
 		}
 		*slot.selector = slot.builtin

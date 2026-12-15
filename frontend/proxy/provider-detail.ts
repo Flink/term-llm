@@ -23,7 +23,7 @@ import {
 import { approvalCounts, providerDot, syncProviderStatus } from './provider-list';
 import { providerRouteAction } from './provider-onboarding';
 import { providerAccess } from './provider-access';
-import { providerConfigSection } from './provider-config';
+import { createProviderConfigSection } from './provider-config';
 import { activateProviderTab, providerTabs, setTabTone, type ProviderTab } from './provider-tabs';
 import { providerTestPanel } from './provider-test';
 import { routeForm } from './route-form';
@@ -496,11 +496,21 @@ export function providerDetail(group: ProviderGroup, deps: ProviderDetailDeps): 
       panel: connection,
     },
   ];
+  let activateConfig: (() => void) | undefined;
   if (group.family === 'inference') {
+    const configSection = createProviderConfigSection(
+      group,
+      state,
+      api,
+      componentContext(),
+      readonly,
+    );
+    activateConfig = configSection.activate;
+    if (deps.tab === 'config') configSection.activate();
     tabs.push({
       id: 'config',
       label: 'Client config',
-      panel: el('div', providerConfigSection(group, state, api, componentContext(), readonly)),
+      panel: el('div', configSection.element),
     });
   }
   if (!readonly) tabs.push({ id: 'settings', label: 'Settings', panel: settingsPanel() });
@@ -558,7 +568,13 @@ export function providerDetail(group: ProviderGroup, deps: ProviderDetailDeps): 
     },
   });
   tabs.push({ id: 'test', label: 'Test', panel: test });
-  view.append(providerTabs(`${providerName(group)} settings`, tabs, deps.tab, deps.onTab));
+  view.append(
+    providerTabs(`${providerName(group)} settings`, tabs, deps.tab, (id) => {
+      if (!deps.onTab(id)) return false;
+      if (id === 'config') activateConfig?.();
+      return true;
+    }),
+  );
   view.className = 'provider-detail';
   view.dataset.provider = group.id;
   // Shared native setup refreshes with this key; focus lands on the heading.

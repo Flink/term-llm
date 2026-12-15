@@ -1,14 +1,18 @@
 package proxy
 
 import (
-	"fmt"
+	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
 	"slices"
 	"strings"
 
+	"github.com/term-llm/term-llm/internal/app/proxy/providerplan"
 	"github.com/term-llm/term-llm/internal/proxyprofile"
 )
+
+var mergeProviderConfigUpdates = providerplan.MergeClientConfigUpdates
 
 type clientProviderRoute struct {
 	Name        string `json:"name"`
@@ -27,30 +31,6 @@ type clientProviderInfo struct {
 type clientProviderDefault struct {
 	Provider string `json:"provider"`
 	Route    string `json:"route"`
-}
-
-func mergeProviderConfigUpdates(providers map[string]Provider, updates map[string]string) error {
-	for id, raw := range updates {
-		p, ok := providers[id]
-		if !ok {
-			return fmt.Errorf("unknown provider %s", id)
-		}
-		if p.Family == relayFamily && strings.TrimSpace(raw) != "" {
-			return fmt.Errorf("relay providers cannot have client configuration")
-		}
-		p.Client = nil
-		if strings.TrimSpace(raw) != "" {
-			cfg, err := proxyprofile.ParseClientProviderYAML([]byte(raw))
-			if err != nil {
-				return fmt.Errorf("provider config %s: %w", id, err)
-			}
-			if !cfg.IsZero() {
-				p.Client = &cfg
-			}
-		}
-		providers[id] = p
-	}
-	return nil
 }
 
 func (s *Service) serveClientProviders(w http.ResponseWriter, r *http.Request) {
@@ -98,7 +78,7 @@ func (s *Service) clientProviders(w http.ResponseWriter, caller Caller, caps map
 			continue
 		}
 		routes := byProvider[id]
-		providers = append(providers, clientProviderInfo{id, family, routes, p.Client.Advertised()})
+		providers = append(providers, clientProviderInfo{id, family, routes, p.Client.AdvertisedFor(caps)})
 		for _, r := range routes {
 			granted[r.Name] = id
 		}
@@ -110,6 +90,46 @@ func (s *Service) clientProviders(w http.ResponseWriter, caller Caller, caps map
 		}
 	}
 	jsonReply(w, http.StatusOK, map[string]any{"revision": s.snap.revision, "providers": providers, "defaults": defaults})
+}
+
+func (s *Service) providerConfigAPI(w http.ResponseWriter, r *http.Request, path string) bool {
+	switch {
+	case path == "provider-config" && r.Method == http.MethodPut:
+		s.updateProviderConfig(w, r)
+	case path == "provider-config/parse" && r.Method == http.MethodPost:
+		s.parseProviderConfig(w, r)
+	case path == "provider-config/schema" && r.Method == http.MethodGet:
+		jsonReply(w, http.StatusOK, proxyprofile.ClientConfigSchema())
+	case path == "provider-config/validate" && r.Method == http.MethodPost:
+		s.validateProviderConfig(w, r)
+	default:
+		return false
+	}
+	return true
+}
+
+func (s *Service) validateProviderConfig(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		YAML   json.RawMessage `json:"yaml"`
+		Config json.RawMessage `json:"config"`
+	}
+	if !readJSON(w, r, &in) {
+		return
+	}
+	res, status, err := providerplan.ValidateClientConfigDraft(in.YAML, in.Config)
+	if err != nil {
+		resp := struct {
+			Error string `json:"error"`
+			Path  string `json:"path,omitempty"`
+		}{Error: err.Error()}
+		var fieldErr *proxyprofile.FieldError
+		if errors.As(err, &fieldErr) && fieldErr.Path != "" {
+			resp.Path = fieldErr.Path
+		}
+		jsonReply(w, status, resp)
+		return
+	}
+	jsonReply(w, http.StatusOK, res)
 }
 
 func (s *Service) updateProviderConfig(w http.ResponseWriter, r *http.Request) {

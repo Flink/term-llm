@@ -11,6 +11,7 @@ import { providerForm } from './provider-form';
 import { clientDefaults } from './provider-defaults';
 import { routePresetPicker } from './route-presets';
 import { relayForm } from './relay-form';
+import { deleteClientConfigDraft, reconcileClientConfigStore } from './client-config-draft';
 
 /** Selection survives refreshes, which rebuild the whole view. */
 interface ProviderPreferences {
@@ -44,6 +45,7 @@ export function routesView(
   context: UIContext,
   focusKey?: string,
 ): HTMLElement {
+  reconcileClientConfigStore(context, state);
   const readonly = state.mode === 'file';
   const view = el('div');
   const groups = providerGroups(state);
@@ -111,6 +113,7 @@ export function routesView(
     const owner = Symbol();
     return {
       ...context,
+      sessionScope: context.sessionScope ?? context,
       async run(action, source) {
         if (blocked(owner)) return false;
         operations.set(owner, (operations.get(owner) ?? 0) + 1);
@@ -283,6 +286,7 @@ export function routesView(
           return true;
         },
         onDeleted(id) {
+          deleteClientConfigDraft(context, id);
           if (prefs.selected === id) prefs.selected = undefined;
         },
       });

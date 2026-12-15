@@ -974,6 +974,92 @@ test('Clients preserves legacy partial approvals and edits only explicit provide
   await expect(row.locator('.client-grants')).not.toContainText('needs approval');
 });
 
+test('Client config keeps upstream headers out of the discovery preview', async ({ page }) => {
+  const yaml = readFileSync(
+    resolve(import.meta.dirname, '../../internal/proxyprofile/testdata/cdck_mom.yml'),
+    'utf8',
+  );
+  const advertised = {
+    type: 'vllm',
+    model: 'CDCK/MoM',
+    models: [
+      {
+        id: 'CDCK/MoM',
+        alias: 'qwen-flash-next',
+        reasoning_efforts: ['none', 'low', 'medium', 'xhigh'],
+        default_reasoning_effort: 'xhigh',
+      },
+    ],
+    context_window: 300000,
+    max_output_tokens: 30000,
+    vllm_thinking_param: 'enable_thinking',
+  };
+  const config = { ...advertised, headers: { 'X-Discourse-AI-Site': 'sam' } };
+  const id = 'cdck';
+  const state: ProxyState = {
+    ...snapshot,
+    providers: [
+      {
+        id,
+        label: 'Discourse AI',
+        routes: [id],
+        family: 'inference',
+        status: 'green',
+        reason: '',
+        config,
+        config_yaml: yaml,
+      },
+    ],
+    routes: [
+      {
+        provider: id,
+        name: id,
+        enabled: true,
+        profile: '',
+        serves: [],
+        local_prefix: '/cdck/',
+        upstream: 'https://inference.example.test/v1',
+        allow_insecure_http: false,
+        caller_auth: { header: 'Authorization', prefix: 'Bearer ' },
+        set_headers: {},
+      },
+    ],
+  };
+  const api = 'http://proxy.test/_proxy/api/';
+  await page.route(api + 'state', (route) => route.fulfill({ json: state }));
+  await page.route(api + 'provider-config/schema', (route) =>
+    route.fulfill({
+      json: {
+        fields: [],
+        limits: { models: 256, reasoning_efforts: 32, headers: 32 },
+        effort_suggestions: ['none', 'low', 'medium', 'xhigh'],
+        provider_types: ['vllm'],
+        own_loop_types: [],
+      },
+    }),
+  );
+  await page.route(api + 'provider-config/validate', (route) => {
+    expect(route.request().postDataJSON()).toEqual({ config });
+    return route.fulfill({
+      json: { config, config_yaml: yaml, advertised, advertised_yaml: yaml.split('headers:')[0] },
+    });
+  });
+  await page.goto('http://proxy.test/_proxy/?tab=routes');
+  const detail = await openProvider(page, id, 'config');
+  await expect(detail.getByText('qwen-flash-next', { exact: true }).first()).toBeVisible();
+  await expect(page.locator('body')).toHaveJSProperty(
+    'scrollWidth',
+    await page.evaluate(() => innerWidth),
+  );
+  await detail.getByRole('button', { name: 'Client preview' }).click();
+  await expect(detail.locator('pre')).toContainText('default_reasoning_effort: xhigh');
+  await expect(detail).not.toContainText('X-Discourse-AI-Site');
+  await expect(page.locator('body')).toHaveJSProperty(
+    'scrollWidth',
+    await page.evaluate(() => innerWidth),
+  );
+});
+
 test('Providers labels keep legacy route bookmarks and API state compatible', async ({ page }) => {
   await page.goto('http://proxy.test/_proxy/?tab=routes');
   await expect(page.getByRole('button', { name: 'Providers', exact: true })).toHaveAttribute(

@@ -18,6 +18,9 @@ const ClassificationDefaultCapability = "classification-default"
 // ClassificationNamesCapability allows classifier IDs distinct from the route profile.
 const ClassificationNamesCapability = "classification-names"
 
+// StallGuardDiscoveryCapability opts in to proxy-distributed stall guard policy.
+const StallGuardDiscoveryCapability = "stall-guard"
+
 // Binding names a configuration API root and its corresponding credential.
 // An empty Key means the integration uses a delegated account or no vendor key.
 type Binding struct{ Root, Key string }

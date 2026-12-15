@@ -722,6 +722,68 @@ when `usage` is unset. Completed chat requests can show a USD estimate from
 models.dev when the response reports usage and its model has a matching rate.
 `usage: off` still disables observation, and this does not reprice old records.
 
+### Edit client settings
+
+Open **Providers → an inference provider → Client config**. Use the form to
+set defaults, expand a model to give it an alias and reasoning efforts, or
+search **Advanced settings** for a key such as `responses.prompt_cache.ttl`.
+The default effort must be one of that model’s declared efforts. The model list
+supplies picker metadata; `allowed_models` separately restricts model selection.
+
+The form and YAML editor share a draft. For example, this provider block makes
+`qwen-flash-next` the picker name for `CDCK/MoM` and selects `xhigh` by default:
+
+```yaml
+type: vllm
+model: CDCK/MoM
+models:
+  - id: CDCK/MoM
+    alias: qwen-flash-next
+    reasoning_efforts:
+      - none
+      - low
+      - medium
+      - xhigh
+    default_reasoning_effort: xhigh
+context_window: 300000
+max_output_tokens: 30000
+vllm_thinking_param: enable_thinking
+headers:
+  X-Discourse-AI-Site: sam
+```
+
+**Client preview** shows what a compatible client would discover before applying
+local settings. It does not contact the model or classifier. The proxy adds
+`X-Discourse-AI-Site` to upstream requests but omits it from discovery. Use only
+[non-secret headers](#forwarding-behavior) here, not credentials.
+
+**Clean pasted YAML** imports a local provider block and reports fields it
+removed. Review the result before saving, including any stall guard settings.
+The proxy stores settings, not YAML formatting or comments. Saving does not
+change approvals. Restart clients to refresh discovery. With `--config`, edit
+`providers.<id>.client` in the operator file instead and reload it.
+
+#### Stall guard for approved clients
+
+The [stall guard](/reference/configuration/#stall-guard) runs on the client. In
+**Client config → Stall guard**, start with **Shadow** to log when a model would
+be nudged after an unfinished turn. **On** lets the client continue the turn.
+Models inherit the provider settings unless you override them. For example,
+add `stall_guard: {enabled: true, shadow: true}` beside `type` above, then set
+`stall_guard: {shadow: false, threshold: 0.35}` inside a model entry to activate
+nudging for just that model.
+
+For text classification, choose a **Client defaults → Classification** route
+and grant it to the relevant clients. A grant for inference does not grant
+classification. **Shadow sends the same request and reply excerpts as On**;
+check [what is shared](/guides/classify/#stall-guard) first. Without an eligible
+classifier the client can still recover an empty, non-final stop locally.
+
+Upgrade the proxy and clients for this feature. Older clients still receive the
+other settings. Before downgrading a proxy, remove the new `stall_guard` blocks
+from its stored configuration and operator files: older model decoders can
+reject the configuration at startup.
+
 ### OpenCode Go: one key, one provider, one approval
 
 Choose the **OpenCode Go** preset and store one upstream OpenCode Go API key.
@@ -998,6 +1060,8 @@ classification providers so older clients can still discover their other routes.
 Add `classification-default` to receive `defaults.classify` and
 `classification-names` to discover custom names. Clients ignore names that
 conflict with their own built-ins. Hidden routes cannot supply defaults.
+Add `stall-guard` to receive provider and model [stall guard settings](#stall-guard-for-approved-clients).
+Without it the proxy omits both levels, even when a model has other settings.
 These capabilities do not grant route access.
 
 Discovery v1 (`/_proxy/client/v1/providers`) returns `410 Gone`. If v2 returns a

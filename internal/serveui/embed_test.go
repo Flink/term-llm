@@ -360,12 +360,11 @@ func TestProductionBundleSizeBudgets(t *testing.T) {
 		// to 109.11/36.14 kB and CSS from 20.35 to 22.29/5.65 kB.
 		"dist/hub.js":  {raw: 109_350, gzip: 36_350},
 		"dist/hub.css": {raw: 22_500, gzip: 5_850},
-		// The proxy admin UI is served separately from Chat and Hub. Give it
-		// room to grow without relaxing either of their download budgets.
-		"dist/proxy.js": {raw: 313_000, gzip: 112_000},
-		// The structured secret editor, exchange flow, diagnostics and responsive
-		// relay setup take the standalone proxy CSS to 78.82/17.03 kB.
-		"dist/proxy.css": {raw: 79_500, gzip: 17_300},
+		// Standalone proxy only: schema-driven forms, draft/conflict handling,
+		// stall guard and discovery preview take the two assets to ~359.5/123.7
+		// and 92.8/19.5 kB raw/gzip. No YAML library or Chat/Hub budget change.
+		"dist/proxy.js":  {raw: 361_000, gzip: 124_500},
+		"dist/proxy.css": {raw: 93_500, gzip: 19_900},
 	}
 	for name, budget := range budgets {
 		body, err := testBuildAsset(name)

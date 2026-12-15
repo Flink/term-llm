@@ -2,7 +2,6 @@ package config
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/go-viper/mapstructure/v2"
 )
@@ -32,6 +31,7 @@ type StallGuardOverride struct {
 	Threshold *float64 `mapstructure:"threshold" yaml:"threshold,omitempty"`
 	MaxNudges *int     `mapstructure:"max_nudges" yaml:"max_nudges,omitempty"`
 	decodeErr error
+	proxy     *proxyStallGuardSnapshot
 }
 
 // Validate rejects out-of-range settings. A missing classifier provider is not
@@ -83,25 +83,17 @@ type StallGuardPolicy struct {
 	Enabled   bool
 	Threshold float64
 	MaxNudges int
+	FromProxy bool
 }
 
-// StallGuardForProviderModel resolves each field independently: model, provider,
-// then the shared block (filled with defaults at load). Unlisted models inherit
-// an explicit provider policy.
+// StallGuardForProviderModel resolves each field independently: local model,
+// local provider, discovered model, discovered provider, then the shared block
+// (filled with defaults at load). Unlisted models inherit the provider policy.
 func StallGuardForProviderModel(cfg *Config, provider, model string) StallGuardPolicy {
-	if cfg == nil {
-		return StallGuardPolicy{}
-	}
-	policy := StallGuardPolicy{Shadow: cfg.StallGuard.Shadow, Threshold: cfg.StallGuard.Threshold, MaxNudges: cfg.StallGuard.MaxNudges}
-	provider = strings.TrimSpace(provider)
-	policy.apply(cfg.Providers[provider].StallGuard)
-	if entry, ok := ModelConfigForProviderModel(cfg, provider, model); ok {
-		policy.apply(entry.StallGuard)
-	}
-	return policy
+	return resolveStallGuardPolicy(cfg, provider, model, "")
 }
 
-func (p *StallGuardPolicy) apply(o *StallGuardOverride) {
+func (p *StallGuardPolicy) apply(o *StallGuardOverride, fromProxy bool) {
 	if o == nil {
 		return
 	}
@@ -110,6 +102,7 @@ func (p *StallGuardPolicy) apply(o *StallGuardOverride) {
 	}
 	if o.Enabled != nil {
 		p.Enabled = *o.Enabled
+		p.FromProxy = fromProxy && *o.Enabled
 	}
 	if o.Threshold != nil {
 		p.Threshold = *o.Threshold
@@ -119,7 +112,8 @@ func (p *StallGuardPolicy) apply(o *StallGuardOverride) {
 	}
 }
 
-// StallGuardEnabled reports whether any provider or model opts in.
+// StallGuardEnabled reports whether any provider or model opts in locally or
+// through a non-opted-out proxy discovery policy.
 func (c *Config) StallGuardEnabled() bool {
 	if c == nil {
 		return false
@@ -132,6 +126,16 @@ func (c *Config) StallGuardEnabled() bool {
 		for _, m := range p.ModelConfigs {
 			if enabled(m.StallGuard) {
 				return true
+			}
+		}
+		if snap := proxyStallGuardForProvider(p); snap != nil {
+			if enabled(snap.provider) {
+				return true
+			}
+			for _, m := range snap.models {
+				if enabled(m.StallGuard) {
+					return true
+				}
 			}
 		}
 	}

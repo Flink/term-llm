@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/term-llm/term-llm/internal/classify/backends"
 	"github.com/term-llm/term-llm/internal/config"
@@ -72,16 +73,24 @@ func NewEngine(provider core.Provider, cfg *config.Config) *engine.Engine {
 		options := engine.StallGuardOptions{Policy: func(provider, model string) engine.StallGuardPolicy {
 			// Built-in effort variants (kimi-…-high) use the base model's entry
 			// unless the entry itself declares the effort.
-			if _, ok := config.ModelConfigForProviderModel(cfg, provider, model); !ok {
-				if base, _ := llm.BaseModelAndEffortForProvider(provider, model); base != "" {
-					model = base
-				}
+			effectiveModel := model
+			if effectiveModel == "" {
+				effectiveModel = cfg.Providers[strings.TrimSpace(provider)].Model
 			}
-			policy := config.StallGuardForProviderModel(cfg, provider, model)
+			base := ""
+			if b, effort := llm.BaseModelAndEffortForProvider(provider, effectiveModel); effort != "" && b != "" && b != effectiveModel {
+				base = b
+			}
+			policy := config.StallGuardForProviderModelWithBase(cfg, provider, model, base)
 			if !policy.Enabled {
 				return engine.StallGuardPolicy{}
 			}
-			return engine.StallGuardPolicy{Shadow: policy.Shadow, MaxNudges: policy.MaxNudges, Threshold: policy.Threshold}
+			return engine.StallGuardPolicy{
+				Shadow:            policy.Shadow,
+				MaxNudges:         policy.MaxNudges,
+				Threshold:         policy.Threshold,
+				DeterministicOnly: policy.FromProxy && !cfg.StallGuardClassifierAllowedForProxy(),
+			}
 		}}
 		if gate := stallconfigured.New(cfg, backends.New); gate != nil {
 			options.Gate = gate

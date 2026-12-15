@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"reflect"
 	"sort"
 	"strings"
@@ -14,7 +15,30 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-const maxClientProviderYAMLBytes = 64 << 10
+const (
+	MaxClientProviderYAMLBytes     = 64 << 10
+	maxClientProviderModels        = 256
+	maxClientModelReasoningEfforts = 32
+)
+
+// FieldError attaches a schema-relative field path (for example "min_p" or
+// "models[0].default_reasoning_effort") to a validation error while keeping
+// Error() identical to the human-readable message.
+type FieldError struct {
+	Path    string
+	Message string
+}
+
+func (e *FieldError) Error() string {
+	return e.Message
+}
+
+func fieldErr(path, format string, args ...any) error {
+	return &FieldError{
+		Path:    path,
+		Message: fmt.Sprintf(format, args...),
+	}
+}
 
 // ForbiddenLocalProviderFields lists term-llm provider fields that must never
 // be supplied by a credential proxy (secrets, transport URLs, subprocess env,
@@ -38,31 +62,26 @@ var forbiddenLocalProviderFields = map[string]bool{
 
 // ClientModelEntry mirrors config.ProviderModelConfig while supporting both
 // plain string entries ("model-id") and structured metadata objects in YAML/JSON.
+//
+// Compatibility rule: released clients decode ClientModelEntry with
+// DisallowUnknownFields, so any new field added to ClientModelEntry must be
+// gated behind a discovery capability in AdvertisedFor.
 type ClientModelEntry struct {
-	ID                     string   `json:"id,omitempty" yaml:"id,omitempty"`
-	Alias                  string   `json:"alias,omitempty" yaml:"alias,omitempty"`
-	ContextWindow          int      `json:"context_window,omitempty" yaml:"context_window,omitempty"`
-	MaxOutputTokens        int      `json:"max_output_tokens,omitempty" yaml:"max_output_tokens,omitempty"`
-	ParseReasoning         *bool    `json:"parse_reasoning,omitempty" yaml:"parse_reasoning,omitempty"`
-	IncludeReasoning       *bool    `json:"include_reasoning,omitempty" yaml:"include_reasoning,omitempty"`
-	ThinkingParam          string   `json:"thinking_param,omitempty" yaml:"thinking_param,omitempty"`
-	ReasoningEfforts       []string `json:"reasoning_efforts,omitempty" yaml:"reasoning_efforts,omitempty"`
-	DefaultReasoningEffort string   `json:"default_reasoning_effort,omitempty" yaml:"default_reasoning_effort,omitempty"`
-	VisionVia              string   `json:"vision_via,omitempty" yaml:"vision_via,omitempty"`
+	ID                     string            `json:"id,omitempty" yaml:"id,omitempty"`
+	Alias                  string            `json:"alias,omitempty" yaml:"alias,omitempty"`
+	ContextWindow          int               `json:"context_window,omitempty" yaml:"context_window,omitempty"`
+	MaxOutputTokens        int               `json:"max_output_tokens,omitempty" yaml:"max_output_tokens,omitempty"`
+	ParseReasoning         *bool             `json:"parse_reasoning,omitempty" yaml:"parse_reasoning,omitempty"`
+	IncludeReasoning       *bool             `json:"include_reasoning,omitempty" yaml:"include_reasoning,omitempty"`
+	ThinkingParam          string            `json:"thinking_param,omitempty" yaml:"thinking_param,omitempty"`
+	ReasoningEfforts       []string          `json:"reasoning_efforts,omitempty" yaml:"reasoning_efforts,omitempty"`
+	DefaultReasoningEffort string            `json:"default_reasoning_effort,omitempty" yaml:"default_reasoning_effort,omitempty"`
+	VisionVia              string            `json:"vision_via,omitempty" yaml:"vision_via,omitempty"`
+	StallGuard             *ClientStallGuard `json:"stall_guard,omitzero" yaml:"stall_guard,omitempty"`
 }
 
-type clientModelEntryObject struct {
-	ID                     string   `json:"id,omitempty" yaml:"id,omitempty"`
-	Alias                  string   `json:"alias,omitempty" yaml:"alias,omitempty"`
-	ContextWindow          int      `json:"context_window,omitempty" yaml:"context_window,omitempty"`
-	MaxOutputTokens        int      `json:"max_output_tokens,omitempty" yaml:"max_output_tokens,omitempty"`
-	ParseReasoning         *bool    `json:"parse_reasoning,omitempty" yaml:"parse_reasoning,omitempty"`
-	IncludeReasoning       *bool    `json:"include_reasoning,omitempty" yaml:"include_reasoning,omitempty"`
-	ThinkingParam          string   `json:"thinking_param,omitempty" yaml:"thinking_param,omitempty"`
-	ReasoningEfforts       []string `json:"reasoning_efforts,omitempty" yaml:"reasoning_efforts,omitempty"`
-	DefaultReasoningEffort string   `json:"default_reasoning_effort,omitempty" yaml:"default_reasoning_effort,omitempty"`
-	VisionVia              string   `json:"vision_via,omitempty" yaml:"vision_via,omitempty"`
-}
+// The wire object has exactly the same fields, without the custom scalar codec.
+type clientModelEntryObject ClientModelEntry
 
 // IsSimple reports whether this entry only specifies a model ID string.
 func (m ClientModelEntry) IsSimple() bool {
@@ -75,7 +94,8 @@ func (m ClientModelEntry) IsSimple() bool {
 		strings.TrimSpace(m.ThinkingParam) == "" &&
 		len(m.ReasoningEfforts) == 0 &&
 		strings.TrimSpace(m.DefaultReasoningEffort) == "" &&
-		strings.TrimSpace(m.VisionVia) == ""
+		strings.TrimSpace(m.VisionVia) == "" &&
+		m.StallGuard.IsZero()
 }
 
 // DisplayName returns the alias when set, otherwise the model ID.
@@ -118,6 +138,9 @@ func (m *ClientModelEntry) UnmarshalYAML(value *yaml.Node) error {
 		if err := dec.Decode(&obj); err != nil {
 			return fmt.Errorf("invalid model object: %w", err)
 		}
+		if obj.StallGuard.IsZero() {
+			obj.StallGuard = nil
+		}
 		*m = ClientModelEntry(obj)
 		return nil
 	default:
@@ -145,6 +168,9 @@ func (m *ClientModelEntry) UnmarshalJSON(data []byte) error {
 		*m = ClientModelEntry{ID: strings.TrimSpace(s)}
 		return nil
 	}
+	if trimmed[0] != '{' {
+		return fmt.Errorf("model entry must be a string or object")
+	}
 	var obj clientModelEntryObject
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.DisallowUnknownFields()
@@ -154,6 +180,9 @@ func (m *ClientModelEntry) UnmarshalJSON(data []byte) error {
 	var extra any
 	if dec.Decode(&extra) != io.EOF {
 		return fmt.Errorf("unexpected trailing data in model object")
+	}
+	if obj.StallGuard.IsZero() {
+		obj.StallGuard = nil
 	}
 	*m = ClientModelEntry(obj)
 	return nil
@@ -232,10 +261,26 @@ type ClientProviderConfig struct {
 	NumCtx                    *int                    `json:"num_ctx,omitempty" yaml:"num_ctx,omitempty"`
 	NumPredict                *int                    `json:"num_predict,omitempty" yaml:"num_predict,omitempty"`
 	Headers                   map[string]string       `json:"headers,omitempty" yaml:"headers,omitempty"`
+	StallGuard                *ClientStallGuard       `json:"stall_guard,omitzero" yaml:"stall_guard,omitempty"`
 }
 
 // IsZero reports whether no client config fields are set.
 func (c ClientProviderConfig) IsZero() bool {
+	if c.StallGuard.IsZero() {
+		c.StallGuard = nil
+	}
+	if len(c.Headers) == 0 {
+		c.Headers = nil
+	}
+	if len(c.Models) == 0 {
+		c.Models = nil
+	}
+	if len(c.AllowedModels) == 0 {
+		c.AllowedModels = nil
+	}
+	if len(c.ModelMap) == 0 {
+		c.ModelMap = nil
+	}
 	return reflect.DeepEqual(c, ClientProviderConfig{})
 }
 
@@ -250,94 +295,116 @@ func (c ClientProviderConfig) Validate() error {
 	if err := c.validateHeaders(); err != nil {
 		return err
 	}
-	return c.validateLimits()
+	if err := c.validateLimits(); err != nil {
+		return err
+	}
+	return c.StallGuard.validate("stall_guard")
 }
 
 func (c ClientProviderConfig) validateTypeAndReasoning() error {
 	if c.Type != "" {
 		profile, ok := ForProvider(c.Type)
 		if !ok {
-			return fmt.Errorf("unsupported provider type %q", c.Type)
+			return fieldErr("type", "unsupported provider type %q", c.Type)
 		}
 		if profile.Gate != "" {
-			return fmt.Errorf("provider type %q cannot be advertised through the proxy yet", c.Type)
+			return fieldErr("type", "provider type %q cannot be advertised through the proxy yet", c.Type)
 		}
 	}
 	switch strings.ToLower(strings.TrimSpace(c.Reasoning)) {
 	case "", "auto", "enabled", "disabled":
 		return nil
 	default:
-		return fmt.Errorf("reasoning must be auto, enabled, or disabled")
+		return fieldErr("reasoning", "reasoning must be auto, enabled, or disabled")
 	}
 }
 
 func (c ClientProviderConfig) validateModels() error {
-	if len(c.AllowedModels) > 256 {
-		return fmt.Errorf("at most 256 allowed_models entries")
+	if len(c.AllowedModels) > maxClientProviderModels {
+		return fieldErr("allowed_models", "at most %d allowed_models entries", maxClientProviderModels)
 	}
 	for _, model := range c.AllowedModels {
 		if model == "" || strings.IndexFunc(model, unicode.IsSpace) >= 0 || strings.ContainsAny(model, "*?") {
-			return fmt.Errorf("invalid allowed_models entry %q; use literal model names without whitespace or wildcards", model)
+			return fieldErr("allowed_models", "invalid allowed_models entry %q; use literal model names without whitespace or wildcards", model)
 		}
 	}
-	if len(c.Models) > 256 {
-		return fmt.Errorf("at most 256 models entries")
+	if len(c.Models) > maxClientProviderModels {
+		return fieldErr("models", "at most %d models entries", maxClientProviderModels)
 	}
-	for _, entry := range c.Models {
-		if err := entry.validate(); err != nil {
+	for i, entry := range c.Models {
+		if err := entry.validate(i); err != nil {
 			return err
 		}
 	}
-	if len(c.ModelMap) > 256 {
-		return fmt.Errorf("at most 256 model_map entries")
+	if len(c.ModelMap) > maxClientProviderModels {
+		return fieldErr("model_map", "at most %d model_map entries", maxClientProviderModels)
 	}
 	for k, v := range c.ModelMap {
 		if strings.TrimSpace(k) == "" || strings.TrimSpace(v) == "" {
-			return fmt.Errorf("model_map keys and values must be non-empty")
+			return fieldErr("model_map", "model_map keys and values must be non-empty")
 		}
 	}
 	return nil
 }
 
 func (c ClientProviderConfig) validateLimits() error {
-	if c.ContextWindow < 0 || c.MaxOutputTokens < 0 {
-		return fmt.Errorf("context_window and max_output_tokens must not be negative")
+	if c.ContextWindow < 0 {
+		return fieldErr("context_window", "context_window and max_output_tokens must not be negative")
+	}
+	if c.MaxOutputTokens < 0 {
+		return fieldErr("max_output_tokens", "context_window and max_output_tokens must not be negative")
 	}
 	if c.FileUpload != nil {
-		if c.FileUpload.MaxNativeBytes < 0 || c.FileUpload.MaxTextEmbedBytes < 0 {
-			return fmt.Errorf("file_upload byte limits must not be negative")
+		if c.FileUpload.MaxNativeBytes < 0 {
+			return fieldErr("file_upload.max_native_bytes", "file_upload byte limits must not be negative")
 		}
-		if len(c.FileUpload.NativeMimeTypes) > 64 || len(c.FileUpload.TextEmbedMimeTypes) > 64 {
-			return fmt.Errorf("file_upload MIME type lists may have at most 64 entries")
+		if c.FileUpload.MaxTextEmbedBytes < 0 {
+			return fieldErr("file_upload.max_text_embed_bytes", "file_upload byte limits must not be negative")
+		}
+		if len(c.FileUpload.NativeMimeTypes) > 64 {
+			return fieldErr("file_upload.native_mime_types", "file_upload MIME type lists may have at most 64 entries")
+		}
+		if len(c.FileUpload.TextEmbedMimeTypes) > 64 {
+			return fieldErr("file_upload.text_embed_mime_types", "file_upload MIME type lists may have at most 64 entries")
 		}
 	}
 	if c.Responses != nil && c.Responses.MultiAgent != nil && c.Responses.MultiAgent.MaxConcurrentSubagents < 0 {
-		return fmt.Errorf("responses.multi_agent.max_concurrent_subagents must not be negative")
+		return fieldErr("responses.multi_agent.max_concurrent_subagents", "responses.multi_agent.max_concurrent_subagents must not be negative")
 	}
 	if c.TopK != nil && *c.TopK < 0 {
-		return fmt.Errorf("top_k must not be negative")
+		return fieldErr("top_k", "top_k must not be negative")
 	}
-	if c.MinP != nil && (*c.MinP < 0 || *c.MinP > 1) {
-		return fmt.Errorf("min_p must be between 0 and 1")
+	if c.MinP != nil && (math.IsNaN(*c.MinP) || math.IsInf(*c.MinP, 0) || *c.MinP < 0 || *c.MinP > 1) {
+		return fieldErr("min_p", "min_p must be between 0 and 1")
+	}
+	if c.PresencePenalty != nil && (math.IsNaN(*c.PresencePenalty) || math.IsInf(*c.PresencePenalty, 0)) {
+		return fieldErr("presence_penalty", "presence_penalty must be a finite number")
 	}
 	if c.NumCtx != nil && *c.NumCtx < 0 {
-		return fmt.Errorf("num_ctx must not be negative")
+		return fieldErr("num_ctx", "num_ctx must not be negative")
 	}
 	if c.NumPredict != nil && *c.NumPredict < -1 {
-		return fmt.Errorf("num_predict must be -1 or greater")
+		return fieldErr("num_predict", "num_predict must be -1 or greater")
 	}
 	return nil
 }
 
-func (m ClientModelEntry) validate() error {
+func (m ClientModelEntry) validate(idx int) error {
+	prefix := fmt.Sprintf("models[%d]", idx)
 	if strings.TrimSpace(m.ID) == "" && strings.TrimSpace(m.Alias) == "" {
-		return fmt.Errorf("each models entry must specify id or alias")
+		return fieldErr(prefix+".id", "each models entry must specify id or alias")
 	}
-	if m.ContextWindow < 0 || m.MaxOutputTokens < 0 {
-		return fmt.Errorf("model %q context_window and max_output_tokens must not be negative", m.DisplayName())
+	if m.ContextWindow < 0 {
+		return fieldErr(prefix+".context_window", "model %q context_window and max_output_tokens must not be negative", m.DisplayName())
 	}
-	if len(m.ReasoningEfforts) > 32 {
-		return fmt.Errorf("model %q has too many reasoning_efforts entries", m.DisplayName())
+	if m.MaxOutputTokens < 0 {
+		return fieldErr(prefix+".max_output_tokens", "model %q context_window and max_output_tokens must not be negative", m.DisplayName())
+	}
+	if len(m.ReasoningEfforts) > maxClientModelReasoningEfforts {
+		return fieldErr(prefix+".reasoning_efforts", "model %q has too many reasoning_efforts entries", m.DisplayName())
+	}
+	if err := m.StallGuard.validate(prefix + ".stall_guard"); err != nil {
+		return err
 	}
 	defaultEffort := strings.ToLower(strings.TrimSpace(m.DefaultReasoningEffort))
 	if defaultEffort == "" {
@@ -348,14 +415,14 @@ func (m ClientModelEntry) validate() error {
 			return nil
 		}
 	}
-	return fmt.Errorf("model %q default_reasoning_effort %q is not listed in reasoning_efforts", m.DisplayName(), m.DefaultReasoningEffort)
+	return fieldErr(prefix+".default_reasoning_effort", "model %q default_reasoning_effort %q is not listed in reasoning_efforts", m.DisplayName(), m.DefaultReasoningEffort)
 }
 
 // ParseClientProviderYAML strictly decodes and validates a single provider's
 // client config YAML. Forbidden local-only fields receive an explicit message.
 func ParseClientProviderYAML(data []byte) (ClientProviderConfig, error) {
 	var cfg ClientProviderConfig
-	if len(data) > maxClientProviderYAMLBytes {
+	if len(data) > MaxClientProviderYAMLBytes {
 		return cfg, fmt.Errorf("provider config YAML exceeds 64 KiB")
 	}
 	if len(bytes.TrimSpace(data)) == 0 {
@@ -390,7 +457,7 @@ func checkForbiddenYAMLFields(mapping *yaml.Node) error {
 	for i := 0; i+1 < len(mapping.Content); i += 2 {
 		key := strings.TrimSpace(mapping.Content[i].Value)
 		if forbiddenLocalProviderFields[key] {
-			return fmt.Errorf("field %q is not allowed in proxy provider config (secrets, endpoints, env, and enablement are managed by the proxy route)", key)
+			return fieldErr(key, "field %q is not allowed in proxy provider config (secrets, endpoints, env, and enablement are managed by the proxy route)", key)
 		}
 	}
 	return nil
@@ -428,6 +495,7 @@ var allowedProviderMappingKeys = map[string]bool{
 	"file_upload": true,
 	"model_map":   true,
 	"headers":     true,
+	"stall_guard": true,
 	"env":         true,
 	"proxy":       true,
 }
@@ -446,7 +514,7 @@ func upstreamBaseURL(raw string) string {
 // fields without evaluating them, and validates the remaining ClientProviderConfig.
 func ImportTermLLMProviderYAML(data []byte) (ParsedTermLLMProvider, error) {
 	var out ParsedTermLLMProvider
-	if len(data) > maxClientProviderYAMLBytes {
+	if len(data) > MaxClientProviderYAMLBytes {
 		return out, fmt.Errorf("pasted YAML exceeds 64 KiB")
 	}
 	if len(bytes.TrimSpace(data)) == 0 {
