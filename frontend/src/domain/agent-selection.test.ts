@@ -106,7 +106,7 @@ describe('agent selection menu', () => {
     expect(menu.options.find((option) => option.label === 'widget-builder')?.group).toBe(1);
   });
 
-  it('offers Chat only without a project', () => {
+  it('hides Chat in projects by default', () => {
     const menu = buildAgentMenu({
       agentNames: ['developer', 'reviewer'],
       common: stock,

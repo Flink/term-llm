@@ -24,7 +24,7 @@ export function NewChatControls() {
   // showing an unrelated agent as selected.
   const agentValue = effective
     ? agentChoiceValue(effective)
-    : projectActive
+    : projectActive && store.agentAutomatic.value
       ? AGENT_AUTO_VALUE
       : AGENT_CHAT_VALUE;
   const menu = pinned
@@ -33,6 +33,7 @@ export function NewChatControls() {
         agentNames: store.runtime.agentNames.value,
         common: agentPickerCommon(store.config.agentPickerCommon),
         projectActive,
+        allowProjectChat: store.config.allowProjectChat,
       });
   if (menu && !menu.options.some((option) => option.value === agentValue))
     menu.options.unshift({ value: agentValue, label: 'Automatic' });

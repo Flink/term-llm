@@ -86,6 +86,17 @@ describe('new-chat agent resolution', () => {
     expect(store.agentAutomatic.value).toBe(false);
   });
 
+  it('preserves explicit Chat when selecting a project with --tools all', () => {
+    const store = createStore({ allowProjectChat: true });
+    store.setAgentChoice({ kind: 'chat' });
+    expect(store.effectiveAgent.value).toBe('');
+    store.newChat(true, 'p1');
+    expect(store.agentChat.value).toBe(true);
+    expect(store.effectiveAgent.value).toBe('');
+    expect(store.resolvedAgentLabel.value).toBe('Chat');
+    expect(store.agentAutomatic.value).toBe(false);
+  });
+
   it('replaces explicit Chat when a project is selected', () => {
     const store = createStore();
     store.setAgentChoice({ kind: 'chat' });
@@ -181,22 +192,31 @@ describe('new-chat agent request values', () => {
     );
   });
 
-  it('sends the resolved automatic project agent on the normal first submit', async () => {
-    const store = createStore();
-    store.sessions.value = [];
-    store.activeSessionId.value = '';
-    store.activeProjectId.value = 'p1';
-    store.prompt.value = 'hello';
-    const createResponse = vi.fn(
-      async (..._args: Parameters<typeof store.endpoints.createResponse>) =>
-        new Response('stop', { status: 400 }),
-    );
-    store.endpoints.createResponse = createResponse;
-    await store.send();
-    const body = createResponse.mock.calls[0]?.[0] as Record<string, unknown>;
-    expect(body.agent).toBe('developer');
-    expect(body.project_id).toBe('p1');
-  });
+  it.each([
+    { allowProjectChat: false, kind: 'auto', agent: 'developer' },
+    { allowProjectChat: false, kind: 'chat', agent: 'developer' },
+    { allowProjectChat: true, kind: 'auto', agent: 'developer' },
+    { allowProjectChat: true, kind: 'chat', agent: '' },
+  ] as const)(
+    'sends the project agent for $kind (allowProjectChat: $allowProjectChat)',
+    async ({ allowProjectChat, kind, agent }) => {
+      const store = createStore({ allowProjectChat });
+      store.sessions.value = [];
+      store.activeSessionId.value = '';
+      store.activeProjectId.value = 'p1';
+      store.setAgentChoice({ kind });
+      store.prompt.value = 'hello';
+      const createResponse = vi.fn(
+        async (..._args: Parameters<typeof store.endpoints.createResponse>) =>
+          new Response('stop', { status: 400 }),
+      );
+      store.endpoints.createResponse = createResponse;
+      await store.send();
+      const body = createResponse.mock.calls[0]?.[0] as Record<string, unknown>;
+      expect(body.agent).toBe(agent);
+      expect(body.project_id).toBe('p1');
+    },
+  );
 
   it.each([
     [undefined, false, ''],

@@ -155,6 +155,23 @@ describe('new-chat agent picker', () => {
     expect(store.selectedAgent.value).toBe('');
   });
 
+  it('offers Chat without dropping the project when launched with --tools all', async () => {
+    const store = draftStore({ allowProjectChat: true });
+    store.newChat(true, 'p1');
+    render(
+      <StoreContext.Provider value={store}>
+        <Transcript />
+      </StoreContext.Provider>,
+    );
+    const agent = await screen.findByRole('button', { name: 'Choose agent for new chat' });
+    expect(agent).toHaveTextContent('Agentdeveloper');
+    await userEvent.click(agent);
+    await userEvent.click(screen.getByRole('option', { name: 'Chat' }));
+    expect(agent).toHaveTextContent('AgentChat');
+    expect(store.activeProjectId.value).toBe('p1');
+    expect(store.effectiveAgent.value).toBe('');
+  });
+
   it('marks an auto-resolved agent explicit when it is chosen from the picker', async () => {
     const store = draftStore();
     store.activeProjectId.value = 'p1';
