@@ -11,6 +11,7 @@ import {
   button,
   clearPassword,
   card,
+  disposeView,
   el,
   field,
   input,
@@ -31,6 +32,7 @@ import { usageView } from './usage';
 import { toastRegion } from './toast';
 import { signInShell } from './signin';
 import { clearClientConfigStore } from './client-config-draft';
+import { clearMCPSessionMemory } from './mcp-oauth';
 
 type Tab = ProxyTab;
 const tabs: Tab[] = [
@@ -70,6 +72,7 @@ export function mountProxy(
     requests = undefined;
     debug?.dispose();
     debug = undefined;
+    disposeView(content);
   }
   const savedIndex: unknown = window.history.state?.proxyNavigationIndex;
   let historyIndex = typeof savedIndex === 'number' ? savedIndex : 0;
@@ -101,6 +104,7 @@ export function mountProxy(
   let sessionScope: object = {};
   function resetSessionScope() {
     clearClientConfigStore(sessionScope);
+    clearMCPSessionMemory(sessionScope);
     sessionScope = {};
   }
   const status = el('p');
@@ -459,7 +463,7 @@ export function mountProxy(
       Exchanges: () => credentialsView('exchanges', snapshot, api, context, focusKey),
       Clients: () => callersView(snapshot, api, context),
       Requests: () => {
-        requests = requestsView(snapshot, api, context);
+        requests = requestsView(snapshot, api, context, focusKey);
         return requests.element;
       },
       Usage: () => {

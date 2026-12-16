@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/term-llm/term-llm/internal/app/proxy/grantscope"
+	"github.com/term-llm/term-llm/internal/app/proxy/mcpbridge"
 	"github.com/term-llm/term-llm/internal/app/proxy/moneytimeline"
 	"github.com/term-llm/term-llm/internal/app/proxy/requesthistory"
 	"github.com/term-llm/term-llm/internal/app/proxy/secretbox"
@@ -34,8 +35,8 @@ CREATE TABLE requests (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE NOT
 CREATE INDEX requests_time ON requests(started,seq);
 CREATE INDEX requests_caller ON requests(caller,seq);
 CREATE INDEX requests_route ON requests(route,seq);
-` + requestFilterIndexesV10 + accountSchema + moneySchema + adminKeySchemaV6 + claudeSharedSchema + moneytimeline.RollupSchemaV12 + secretbox.SchemaV14 + `
-PRAGMA user_version=14;`
+` + requestFilterIndexesV10 + accountSchema + moneySchema + adminKeySchemaV6 + claudeSharedSchema + moneytimeline.RollupSchemaV12 + secretbox.SchemaV14 + mcpbridge.SchemaV15 + `
+PRAGMA user_version=15;`
 
 func openStore(dir string, fileConfig ...*Config) (*store, error) {
 	if err := fileprivacy.MkdirAll(dir); err != nil {
@@ -45,6 +46,15 @@ func openStore(dir string, fileConfig ...*Config) (*store, error) {
 	if err != nil || !st.IsDir() || fileprivacy.CheckDir(st) != nil {
 		return nil, fmt.Errorf("state directory must be private (0700)")
 	}
+	lease, err := mcpbridge.OpenLease(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if lease != nil {
+			_ = lease.Close()
+		}
+	}()
 	box := secretbox.New(dir)
 	if err := box.ValidateExisting(); err != nil {
 		return nil, fmt.Errorf("validate proxy secret custody key: %w", err)
@@ -65,9 +75,17 @@ func openStore(dir string, fileConfig ...*Config) (*store, error) {
 		return nil, fmt.Errorf("open proxy store: %w", err)
 	}
 	db.SetMaxOpenConns(1)
-	s := &store{db: db, secretBox: box}
+	s := &store{db: db, secretBox: box, lease: lease}
+	lease = nil
 	if err = s.initialize(fileConfig...); err != nil {
 		return nil, errors.Join(fmt.Errorf("initialize proxy store: %w", err), s.close())
+	}
+	if err = s.lease.Startup(func() (bool, error) {
+		var present bool
+		err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM mcp_servers)").Scan(&present)
+		return present, err
+	}); err != nil {
+		return nil, errors.Join(err, s.close())
 	}
 	// WAL readers can observe the latest committed grants and prices without
 	// queuing behind a ledger write. They cannot change custody PRAGMAs or write.

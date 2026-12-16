@@ -42,6 +42,7 @@ One line per root-module package, generated from package doc comments by `make d
 - `internal/app/proxy/grantscope` — fingerprints the upstream scope of proxy client approvals.
 - `internal/app/proxy/ledger` — commits proxy request and money-history row pairs together.
 - `internal/app/proxy/legacyconfig` — migrates stored credential-proxy configuration between schema versions.
+- `internal/app/proxy/mcpbridge` — manages remote MCP authorization, credential custody and Streamable HTTP forwarding independently of the proxy's generic route editor.
 - `internal/app/proxy/moneytimeline` — builds local-calendar proxy charts from frozen money evidence and UTC rollups.
 - `internal/app/proxy/nativeoauth` — parses native OAuth requests and classifies issuer failures without exposing credentials.
 - `internal/app/proxy/nativeusage` — represents upstream subscription quotas as independent, provider-defined windows.

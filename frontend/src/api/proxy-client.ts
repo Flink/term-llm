@@ -339,7 +339,7 @@ export interface ProxyParsedProviderConfig {
 }
 
 export type ProxyProviderFamily =
-  'inference' | 'classification' | 'search' | 'media' | 'embeddings' | 'relay';
+  'inference' | 'classification' | 'mcp' | 'search' | 'media' | 'embeddings' | 'relay';
 export type ProxyProviderStatus = 'green' | 'orange' | 'red' | 'grey';
 export type ProxyDefaultSlot =
   'search' | 'fetch' | 'image' | 'audio' | 'music' | 'transcription' | 'classify';
@@ -458,9 +458,50 @@ export interface ProxyImportPreview {
   token: string;
 }
 
+export type ProxyMCPStatus = 'draft' | 'signin' | 'connected' | 'reconnect' | 'repair' | 'blocked';
+
+export type ProxyMCPBlockedReason = 'origin_changed' | 'metadata_changed';
+
+export interface ProxyMCPServer {
+  id: string;
+  label: string;
+  url: string;
+  issuer: string;
+  authorization_endpoint: string;
+  token_endpoint: string;
+  auth_method: string;
+  callback: string;
+  client_url: string;
+  client_id: string;
+  account: string;
+  scope: string;
+  status: ProxyMCPStatus;
+  blocked_reason?: ProxyMCPBlockedReason;
+  paused: boolean;
+  version: number;
+  approved: string[];
+}
+
+export interface ProxyMCPPending {
+  status: 'none' | 'waiting' | 'review' | 'error';
+  id?: string;
+  version?: number;
+  scope?: string;
+  error?: string;
+}
+
+export interface ProxyMCPTestResult {
+  protocol: string;
+  capabilities: string[];
+  tools: string[];
+  partial: boolean;
+}
+
 export interface ProxyState {
   accounts?: ProxyAccount[];
   providers: ProxyProvider[];
+  mcp?: ProxyMCPServer[];
+  mcp_unavailable?: string;
   defaults: ProxyDefaults | null;
   money?: ProxyMoneySettings;
   presets?: ProxyPreset[];
@@ -957,6 +998,14 @@ export class ProxyClient {
       secrets: state.secrets ?? [],
       callers: (state.callers ?? []).map((caller) => ({ ...caller, grants: caller.grants ?? [] })),
       admin_keys: state.admin_keys ?? [],
+      ...(state.mcp !== undefined
+        ? {
+            mcp: (state.mcp ?? []).map((server) => ({
+              ...server,
+              approved: server.approved ?? [],
+            })),
+          }
+        : {}),
     };
   }
   async login(token: string): Promise<void> {
@@ -1295,6 +1344,66 @@ export class ProxyClient {
   }
   exportYAML(): Promise<string> {
     return this.request('export', 'GET', undefined, true);
+  }
+  mcpDraft(id: string, label: string, url: string): Promise<ProxyMCPServer> {
+    return this.request('mcp/draft', 'POST', { id, label, url });
+  }
+  mcpRegister(
+    id: string,
+    version: number,
+    client_id: string,
+    client_secret: string,
+  ): Promise<void> {
+    return this.request('mcp/register', 'POST', { id, version, client_id, client_secret });
+  }
+  mcpRotate(id: string, version: number, client_secret: string): Promise<void> {
+    return this.request('mcp/rotate', 'POST', { id, version, client_secret });
+  }
+  mcpPause(id: string, version: number, paused: boolean): Promise<void> {
+    return this.request('mcp/pause', 'POST', { id, version, paused });
+  }
+  mcpLabel(id: string, version: number, label: string): Promise<void> {
+    return this.request('mcp/label', 'POST', { id, version, label });
+  }
+  mcpDisconnect(id: string, version: number): Promise<void> {
+    return this.request('mcp/disconnect', 'POST', { id, version });
+  }
+  mcpDelete(id: string, version: number): Promise<void> {
+    return this.request('mcp/delete', 'POST', { id, version });
+  }
+  mcpRefresh(id: string, version: number): Promise<void> {
+    return this.request('mcp/refresh', 'POST', { id, version });
+  }
+  mcpStart(id: string, version: number): Promise<{ authorization_url: string; version: number }> {
+    return this.request('mcp/start', 'POST', { id, version });
+  }
+  mcpPending(signal?: AbortSignal): Promise<ProxyMCPPending> {
+    return this.request('mcp/pending', 'GET', undefined, false, !signal, signal);
+  }
+  mcpCancel(id: string, version: number): Promise<void> {
+    return this.request('mcp/cancel', 'POST', { id, version });
+  }
+  mcpConfirm(id: string, version: number, account: string): Promise<void> {
+    return this.request('mcp/confirm', 'POST', { id, version, account });
+  }
+  mcpApprove(
+    id: string,
+    version: number,
+    target: { caller: string } | { name: string },
+  ): Promise<{ token?: string }> {
+    return this.request('mcp/approve', 'POST', { id, version, ...target });
+  }
+  mcpRemove(id: string, version: number, caller: string): Promise<void> {
+    return this.request('mcp/remove', 'POST', { id, version, caller });
+  }
+  async mcpTest(id: string, version: number): Promise<ProxyMCPTestResult> {
+    const result = await this.request<ProxyMCPTestResult>('mcp/test', 'POST', { id, version });
+    return {
+      protocol: result?.protocol ?? '',
+      capabilities: result?.capabilities ?? [],
+      tools: result?.tools ?? [],
+      partial: Boolean(result?.partial),
+    };
   }
   private query(filters: RequestFilters): string {
     return new URLSearchParams(

@@ -22,6 +22,7 @@ import (
 	"github.com/term-llm/term-llm/internal/app/proxy/exchange"
 	"github.com/term-llm/term-llm/internal/app/proxy/forwardhttp"
 	"github.com/term-llm/term-llm/internal/app/proxy/grantscope"
+	"github.com/term-llm/term-llm/internal/app/proxy/mcpbridge"
 	"github.com/term-llm/term-llm/internal/app/proxy/nativeusage/poll"
 	"github.com/term-llm/term-llm/internal/app/proxy/providerhealth"
 	"github.com/term-llm/term-llm/internal/modelsdev"
@@ -46,6 +47,7 @@ type session struct {
 	bearer    bool // authenticated by the operator admin header, not a browser session
 }
 type Service struct {
+	mcp               *mcpbridge.Controller
 	pricing           *modelsdev.Client
 	nativeUsage       *poll.Cache
 	health            *providerhealth.Tracker
@@ -138,6 +140,9 @@ func Open(opts Options) (*Service, error) {
 	}
 	s := &Service{store: st, opts: opts, adminHash: adminHash, adminHashBytes: []byte(adminHash), importKey: randomToken(""), copyBuffers: copybuf.New(opts.MaxConcurrent), slots: make(chan struct{}, opts.MaxConcurrent), sessions: map[string]session{}, adminKeyUses: adminKeyRegistry{uses: keyUses}}
 	s.transport = &http.Transport{Proxy: nil, DialContext: (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext, DisableCompression: true, ForceAttemptHTTP2: true, TLSHandshakeTimeout: 15 * time.Second, IdleConnTimeout: 90 * time.Second, MaxIdleConns: 128, MaxIdleConnsPerHost: 16, MaxConnsPerHost: opts.MaxConcurrent, MaxResponseHeaderBytes: 1 << 20}
+	if err = s.openMCP(); err != nil {
+		return nil, errors.Join(err, st.close())
+	}
 	s.payloadDebug, err = openPayloadDebugger(opts)
 	if err != nil {
 		s.Close()
@@ -228,6 +233,7 @@ func (s *Service) Close() error {
 		s.debugClosing = true
 		debugErr := s.payloadDebug.Close()
 		s.debugMu.Unlock()
+		s.mcp.Close()
 		s.deviceSetup.close()
 		s.closeSockets()
 		s.transport.CloseIdleConnections()
@@ -244,6 +250,9 @@ func (s *Service) Close() error {
 	return s.closeErr
 }
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if s.mcp.Serve(w, r) {
+		return
+	}
 	if path, ok := strings.CutPrefix(r.URL.Path, "/_proxy/client/"); ok {
 		switch path {
 		case "v1/whoami":

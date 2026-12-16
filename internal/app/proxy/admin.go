@@ -237,6 +237,10 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request) {
 	jsonReply(w, 200, map[string]string{"csrf": sess.csrf})
 }
 func (s *Service) adminAPI(w http.ResponseWriter, r *http.Request, path string, sess session) {
+	if action, ok := strings.CutPrefix(path, "mcp/"); ok {
+		s.mcpAPI(w, r, sess, action)
+		return
+	}
 	if s.exchangeAPI(w, r, path) || s.payloadDebugAPI(w, r, path) || s.providerConfigAPI(w, r, path) {
 		return
 	}
@@ -304,6 +308,9 @@ func (s *Service) adminAPI(w http.ResponseWriter, r *http.Request, path string, 
 		}
 		exported.Money = money
 		b, err := exported.ExportYAML()
+		if s.mcp.Present() {
+			b = append([]byte("# MCP providers, credentials and approvals are local to Bridge and omitted.\n"), b...)
+		}
 		s.mu.RUnlock()
 		if err != nil {
 			fail(w, 500, "Export unavailable")
@@ -409,7 +416,12 @@ func (s *Service) state(w http.ResponseWriter, sess session) {
 		return
 	}
 	providers, routes := s.snap.adminProvidersWithHealth(accounts, identities, s.health)
-	jsonReply(w, 200, map[string]any{"has_requests": hasRequests, "has_native_usage": s.nativeUsage.HasSources(), "accounts": accounts, "money": money, "mode": mode, "auth": s.opts.Auth, "bearer": sess.bearer, "revision": s.snap.revision, "routes": routes, "providers": providers, "defaults": s.snap.config.Defaults, "strip_request_headers": s.snap.config.StripRequestHeaders, "secrets": secrets, "exchanges": s.snap.config.Exchanges, "exchange_status": s.snap.exchangeStatus(), "callers": callers, "admin_keys": adminKeys, "csrf": sess.csrf, "retention_days": s.opts.RetentionDays, "presets": routePresets})
+	mcp, err := s.mcp.Views()
+	if err != nil {
+		fail(w, 503, "Could not read MCP providers")
+		return
+	}
+	jsonReply(w, 200, map[string]any{"mcp": mcp, "mcp_unavailable": s.mcp.Unavailable(), "has_requests": hasRequests, "has_native_usage": s.nativeUsage.HasSources(), "accounts": accounts, "money": money, "mode": mode, "auth": s.opts.Auth, "bearer": sess.bearer, "revision": s.snap.revision, "routes": routes, "providers": providers, "defaults": s.snap.config.Defaults, "strip_request_headers": s.snap.config.StripRequestHeaders, "secrets": secrets, "exchanges": s.snap.config.Exchanges, "exchange_status": s.snap.exchangeStatus(), "callers": callers, "admin_keys": adminKeys, "csrf": sess.csrf, "retention_days": s.opts.RetentionDays, "presets": routePresets})
 }
 
 // The caller holds s.mu while checking and committing a config mutation.

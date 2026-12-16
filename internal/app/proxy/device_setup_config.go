@@ -250,6 +250,9 @@ func (s *Service) provisionDeviceRoute(ctx context.Context, a accountRecord) (st
 	c.Routes = append(c.Routes, companions...)
 	added := 1 + len(companions)
 	next, err := s.snap.recompile(c, s.snap.secrets)
+	if err == nil {
+		err = s.mcp.Validate(next.config, "")
+	}
 	if err != nil {
 		return "", &deviceSetupError{503, "Could not prepare the standard " + deviceflow.Label(a.Kind) + " route"}
 	}

@@ -190,6 +190,9 @@ func (s *Service) bootstrapAccounts(ctx context.Context, c Config) error {
 	return nil
 }
 func (s *Service) validateAccounts(snap *snapshot) error {
+	if err := s.mcp.Validate(snap.config, ""); err != nil {
+		return inputError(err.Error())
+	}
 	for _, parent := range snap.routes {
 		if err := s.validateAccountDestinations(parent.destinations()); err != nil {
 			return err

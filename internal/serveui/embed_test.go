@@ -363,8 +363,11 @@ func TestProductionBundleSizeBudgets(t *testing.T) {
 		// Standalone proxy only: schema-driven forms, draft/conflict handling,
 		// stall guard and discovery preview take the two assets to ~359.5/123.7
 		// and 92.8/19.5 kB raw/gzip. No YAML library or Chat/Hub budget change.
-		"dist/proxy.js":  {raw: 361_000, gzip: 124_500},
-		"dist/proxy.css": {raw: 93_500, gzip: 19_900},
+		// Remote MCP registration, review, per-client approval and recovery, and
+		// the responsive catalog bring the two standalone assets to 408.4/138.6
+		// and 100.9/20.8 kB. Keep the two-file contract and ~1% headroom.
+		"dist/proxy.js":  {raw: 412_000, gzip: 140_000},
+		"dist/proxy.css": {raw: 101_800, gzip: 21_050},
 	}
 	for name, budget := range budgets {
 		body, err := testBuildAsset(name)

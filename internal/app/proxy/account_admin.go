@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/term-llm/term-llm/internal/buildinfo"
@@ -177,6 +178,16 @@ func (s *Service) whoami(w http.ResponseWriter, caller Caller) {
 			}
 		}
 		routes = append(routes, entry)
+	}
+	servers, err := s.mcp.Views()
+	if err != nil {
+		fail(w, 503, "MCP providers unavailable")
+		return
+	}
+	for _, v := range servers {
+		if !v.Paused && v.Status == "connected" && slices.Contains(v.Approved, caller.ID) {
+			routes = append(routes, info{Name: v.ID, LocalPrefix: "/mcp/" + v.ID + "/"})
+		}
 	}
 	jsonReply(w, 200, map[string]any{"name": caller.Name, "routes": routes, "version": buildinfo.Version})
 }

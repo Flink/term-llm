@@ -230,3 +230,32 @@ export function keyedCard(key: string, title: string, ...children: Child[]): HTM
 export function shellQuote(value: string): string {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
+
+const viewCleanups = new WeakMap<Node, Set<() => void>>();
+
+/** Registers a teardown callback owned by a rendered DOM subtree. */
+export function registerViewCleanup(root: Node, cleanup: () => void): () => void {
+  let set = viewCleanups.get(root);
+  if (!set) {
+    set = new Set();
+    viewCleanups.set(root, set);
+  }
+  set.add(cleanup);
+  return () => {
+    set?.delete(cleanup);
+  };
+}
+
+/** Runs and clears all cleanup callbacks attached to `root` or its direct children. */
+export function disposeView(root: Node): void {
+  const run = (node: Node) => {
+    const set = viewCleanups.get(node);
+    if (!set) return;
+    viewCleanups.delete(node);
+    for (const cleanup of set) cleanup();
+  };
+  run(root);
+  if (root instanceof Element) {
+    for (const child of root.children) run(child);
+  }
+}

@@ -1,14 +1,17 @@
 import type {
   ProxyAdminRoute,
   ProxyCaller,
+  ProxyMCPServer,
   ProxyProvider,
   ProxyProviderFamily,
+  ProxyProviderStatus,
   ProxyState,
 } from '../src/api/proxy-client';
 
 export const providerFamilies: [ProxyProviderFamily, string][] = [
   ['inference', 'Inference'],
   ['classification', 'Classification'],
+  ['mcp', 'MCP'],
   ['search', 'Search'],
   ['media', 'Media'],
   ['embeddings', 'Embeddings'],
@@ -17,6 +20,42 @@ export const providerFamilies: [ProxyProviderFamily, string][] = [
 
 export interface ProviderGroup extends Omit<ProxyProvider, 'routes'> {
   routes: ProxyAdminRoute[];
+  mcp?: ProxyMCPServer;
+}
+
+export interface MCPStatusSummary {
+  status: ProxyProviderStatus;
+  reason: string;
+  ready: boolean;
+}
+
+export function mcpStatusSummary(server: ProxyMCPServer): MCPStatusSummary {
+  if (server.status === 'draft') {
+    return { status: 'orange', reason: 'Credentials needed', ready: false };
+  }
+  const prefix = server.paused ? 'Paused · ' : '';
+  if (server.status === 'blocked') {
+    const label =
+      server.blocked_reason === 'metadata_changed'
+        ? 'OAuth metadata changed'
+        : server.blocked_reason === 'origin_changed'
+          ? 'Public origin changed'
+          : 'Registration blocked';
+    return { status: 'red', reason: `${prefix}${label}`, ready: false };
+  }
+  if (server.status === 'repair') {
+    return { status: 'red', reason: `${prefix}Repair secret`, ready: false };
+  }
+  if (server.status === 'reconnect') {
+    return { status: 'red', reason: `${prefix}Reconnect needed`, ready: false };
+  }
+  if (server.status === 'signin') {
+    return { status: 'orange', reason: `${prefix}Sign-in needed`, ready: false };
+  }
+  if (server.paused) {
+    return { status: 'orange', reason: 'Paused by admin', ready: false };
+  }
+  return { status: 'green', reason: '', ready: true };
 }
 
 /**
@@ -36,13 +75,27 @@ export function providerTitle(provider: Pick<ProxyProvider, 'id' | 'label'>): st
 
 export function providerGroups(state: ProxyState): ProviderGroup[] {
   const routes = new Map(state.routes.map((route) => [route.name, route]));
-  return state.providers.map((provider) => ({
+  const standard: ProviderGroup[] = state.providers.map((provider) => ({
     ...provider,
     routes: provider.routes.flatMap((name) => {
       const route = routes.get(name);
       return route ? [route] : [];
     }),
   }));
+  const mcp: ProviderGroup[] = (state.mcp ?? []).map((server) => {
+    const summary = mcpStatusSummary(server);
+    return {
+      id: server.id,
+      label: server.label,
+      family: 'mcp',
+      status: summary.status,
+      reason: summary.reason,
+      routes: [],
+      testable: summary.ready,
+      mcp: server,
+    };
+  });
+  return [...standard, ...mcp];
 }
 
 export function providerApproval(
@@ -50,6 +103,9 @@ export function providerApproval(
   caller: ProxyCaller,
 ): 'none' | 'partial' | 'approved' {
   if (caller.revoked) return 'none';
+  if (group.mcp) {
+    return group.mcp.approved.includes(caller.id) ? 'approved' : 'none';
+  }
   const count = group.routes.filter((route) => caller.grants.includes(route.name)).length;
   return !count ? 'none' : count === group.routes.length ? 'approved' : 'partial';
 }

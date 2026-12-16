@@ -1,7 +1,16 @@
-import { type ProxyClient, type ProxyState } from '../src/api/proxy-client';
+import { type ProxyClient, type ProxyMCPPending, type ProxyState } from '../src/api/proxy-client';
 import { unusedAccountsView } from './accounts';
 import { nativeProvider, nativeProviders, routeNativeProvider } from './native';
-import { actions, button, card, disclosure, el, type UIContext } from './dom';
+import {
+  actions,
+  button,
+  card,
+  disclosure,
+  disposeView,
+  el,
+  registerViewCleanup,
+  type UIContext,
+} from './dom';
 import { providerFamilies, providerGroups, type ProviderGroup } from './provider-groups';
 import { clearNativeSetup, providerOnboarding } from './provider-onboarding';
 import { providerDetail, type RouteEditorSlot } from './provider-detail';
@@ -12,6 +21,14 @@ import { clientDefaults } from './provider-defaults';
 import { routePresetPicker } from './route-presets';
 import { relayForm } from './relay-form';
 import { deleteClientConfigDraft, reconcileClientConfigStore } from './client-config-draft';
+import { mcpProviderDetail } from './mcp-detail';
+import {
+  createMCPPendingPoller,
+  getMCPPendingState,
+  setMCPNotice,
+  setMCPPendingState,
+} from './mcp-oauth';
+import { mcpDraftComposer, mcpRegisterComposer, mcpSetupUnavailable } from './mcp-setup';
 
 /** Selection survives refreshes, which rebuild the whole view. */
 interface ProviderPreferences {
@@ -22,19 +39,35 @@ interface ProviderPreferences {
 const preferences = new WeakMap<UIContext, ProviderPreferences>();
 const DETAIL_ID = 'provider-detail';
 
+interface FocusTarget {
+  group: ProviderGroup;
+  tab?: string;
+}
+
 /**
  * The provider a refresh's focus key points at: `route:<name>` after a save,
- * `native:<launcher>` after shared native setup. Other keys select nothing.
+ * `native:<launcher>` after shared native setup, `mcp:<id>[:<tab>]` for MCP.
  */
-function focusedProvider(groups: ProviderGroup[], state: ProxyState, focusKey?: string) {
-  const [kind, name] = focusKey?.split(/:(.*)/s) ?? [];
+function focusedProvider(
+  groups: ProviderGroup[],
+  state: ProxyState,
+  focusKey?: string,
+): FocusTarget | undefined {
+  const [kind, rest] = focusKey?.split(/:(.*)/s) ?? [];
   if (kind === 'route') {
-    return groups.find((group) => group.routes.some((route) => route.name === name));
+    const group = groups.find((entry) => entry.routes.some((route) => route.name === rest));
+    return group ? { group } : undefined;
   }
   if (kind === 'native') {
-    return groups.find((group) =>
-      group.routes.some((route) => routeNativeProvider(route, state)?.launcher === name),
+    const group = groups.find((entry) =>
+      entry.routes.some((route) => routeNativeProvider(route, state)?.launcher === rest),
     );
+    return group ? { group } : undefined;
+  }
+  if (kind === 'mcp' && rest) {
+    const [id, tab] = rest.split(/:(.*)/s);
+    const group = groups.find((entry) => entry.mcp?.id === id);
+    return group ? { group, tab: tab || undefined } : undefined;
   }
   return undefined;
 }
@@ -49,16 +82,20 @@ export function routesView(
   const readonly = state.mode === 'file';
   const view = el('div');
   const groups = providerGroups(state);
-  const prefs = preferences.get(context) ?? { tab: 'access', filter: '' };
+  const existingPrefs = preferences.get(context);
+  const prefs = existingPrefs ?? { tab: 'access', filter: '' };
   preferences.set(context, prefs);
   const previous = prefs.selected;
   // Only the refresh that renders this view can move the selection, so a plain
   // Refresh (no key) or an unrelated save never jumps to another provider.
   const target = focusedProvider(groups, state, focusKey);
-  if (target && target.id !== previous) {
-    prefs.selected = target.id;
-    // Another provider's route was saved: that is setup, which continues on Access.
-    prefs.tab = 'access';
+  if (target) {
+    if (target.group.id !== previous) {
+      prefs.selected = target.group.id;
+      prefs.tab = target.tab ?? (target.group.mcp ? 'connection' : 'access');
+    } else if (target.tab) {
+      prefs.tab = target.tab;
+    }
   }
   // Default to the first row the list shows, which is grouped by family.
   const ordered = providerFamilies.flatMap(([family]) =>
@@ -67,6 +104,9 @@ export function routesView(
   const selectedGroup =
     groups.find((group) => group.id === prefs.selected) ?? ordered[0] ?? groups[0];
   prefs.selected = selectedGroup?.id;
+  if (!existingPrefs && !target?.tab && selectedGroup?.mcp) {
+    prefs.tab = 'connection';
+  }
   // Never keep a filter that hides the provider just selected for the operator.
   if (
     groups.length < FILTER_THRESHOLD ||
@@ -139,6 +179,64 @@ export function routesView(
     node.querySelector<HTMLElement>('h2, [data-focus], button, input')?.focus();
   }
 
+  let pendingMCP: ProxyMCPPending | undefined = getMCPPendingState(context);
+  let composing = false;
+  let rerenderDetail: (() => void) | undefined;
+  let syncSidebarSelection: ((id: string) => void) | undefined;
+
+  function reviewLeaveAllowed(targetGroupID?: string, targetTab?: string): boolean {
+    if (pendingMCP?.status !== 'review' || !pendingMCP.id) return true;
+    if (targetGroupID === pendingMCP.id && (!targetTab || targetTab === 'connection')) return true;
+    return window.confirm(
+      'You have a pending MCP sign-in awaiting review. Leave it for now? You can finish or discard it from the server’s Connection tab.',
+    );
+  }
+
+  const poller = createMCPPendingPoller(
+    api,
+    context,
+    () => view.isConnected,
+    (next) => {
+      if (next.status === 'error') {
+        if (next.id) {
+          setMCPNotice(
+            context,
+            next.id,
+            next.error || 'Sign-in did not complete. No changes were made.',
+          );
+        } else if (next.error) {
+          context.announce(next.error);
+        }
+        setMCPPendingState(context, undefined);
+        pendingMCP = undefined;
+        if (next.id && !composing && !blocked() && groups.some((g) => g.mcp?.id === next.id)) {
+          prefs.selected = next.id;
+          prefs.tab = 'connection';
+          syncSidebarSelection?.(next.id);
+          rerenderDetail?.();
+        }
+        return;
+      }
+      if (next.status === 'waiting' || next.status === 'review') {
+        setMCPPendingState(context, next);
+        pendingMCP = next;
+        if (next.id && !composing && !blocked() && groups.some((g) => g.mcp?.id === next.id)) {
+          prefs.selected = next.id;
+          prefs.tab = 'connection';
+          syncSidebarSelection?.(next.id);
+          rerenderDetail?.();
+        }
+        return;
+      }
+      const hadPending = pendingMCP?.status === 'waiting' || pendingMCP?.status === 'review';
+      setMCPPendingState(context, undefined);
+      pendingMCP = undefined;
+      if (hadPending && !composing && !blocked()) {
+        rerenderDetail?.();
+      }
+    },
+  );
+
   const composer = el('div');
   const editor: RouteEditorSlot = {
     close() {
@@ -146,6 +244,12 @@ export function routesView(
       this.current = undefined;
     },
   };
+
+  registerViewCleanup(view, () => {
+    poller.dispose();
+    disposeView(composer);
+  });
+
   if (readonly) {
     view.append(
       el(
@@ -154,10 +258,12 @@ export function routesView(
       ),
     );
   } else {
+    let lastPickerQuery = '';
     // Adding a provider is one focused task. Hide the existing providers (and
     // their own buttons) until it finishes or is cancelled; a successful setup
     // refreshes the page, which rebuilds the full list with the new provider.
     const setComposing = (on: boolean) => {
+      composing = on;
       view.classList.toggle('providers-composing', on);
       addButton.hidden = on;
       summary.hidden = !on && !groups.length;
@@ -168,71 +274,124 @@ export function routesView(
         if (node !== intro && node !== composer && node instanceof HTMLElement) node.hidden = on;
       }
     };
-    const addButton = button('Add provider', () => {
-      if (blocked()) return;
-      if (!composer.childElementCount) {
-        editor.close();
-        setComposing(true);
-        composer.append(
-          routePresetPicker(
-            state.presets ?? [],
-            (preset) => {
-              if (blocked()) return;
-              const formContext = componentContext();
-              if (preset?.family === 'relay') {
-                composer.replaceChildren(
-                  card('New relay', relayForm(state, api, formContext, close)),
-                );
-                composer.querySelector('input')?.focus();
-                return;
-              }
-              const manualForm = () =>
-                preset
-                  ? card(
-                      `Set up ${preset.label}`,
-                      providerForm(preset, state, api, formContext, close),
-                    )
-                  : routeForm(state, api, formContext, close);
-              const guided = preset && providerOnboarding(preset, state, api, formContext, close);
-              const panel =
-                guided && preset ? card(`Set up ${preset.label}`, guided) : manualForm();
-              if (guided && nativeProvider(preset?.account_kind))
-                panel.append(actions(button('Cancel', close)));
-              const kind = preset?.account_kind;
-              const manualAction =
-                kind === 'chatgpt' || kind === 'copilot'
-                  ? 'Import credentials or use a saved account'
-                  : kind === 'grok' && state.accounts?.some((account) => account.kind === kind)
-                    ? 'Use a saved account'
-                    : undefined;
-              if (guided && manualAction) {
-                panel.append(
-                  disclosure(
-                    'Advanced',
-                    button(manualAction, () => {
-                      if (blocked()) return;
-                      composer.replaceChildren(manualForm());
-                      composer.querySelector('input')?.focus();
-                    }),
-                  ),
-                );
-              }
-              composer.replaceChildren(panel);
-              if (guided) focusWithin(composer);
-              else composer.querySelector('input')?.focus();
-            },
-            close,
-          ),
-        );
-        addButton.setAttribute('aria-expanded', 'true');
+
+    function openPicker(restoreSearch = false) {
+      if (!restoreSearch) lastPickerQuery = '';
+      disposeView(composer);
+      editor.close();
+      setComposing(true);
+      const picker = routePresetPicker(
+        state.presets ?? [],
+        (preset) => {
+          if (blocked()) return;
+          disposeView(composer);
+          const formContext = componentContext();
+          if (preset?.family === 'mcp') {
+            if (state.mcp_unavailable) {
+              composer.replaceChildren(
+                mcpSetupUnavailable(
+                  state.mcp_unavailable,
+                  formContext,
+                  () => openPicker(true),
+                  close,
+                ),
+              );
+              focusWithin(composer);
+              return;
+            }
+            const draftPanel = mcpDraftComposer(state, api, formContext, {
+              onBack: () => openPicker(true),
+              onCancel: close,
+              onDraftSaved(draft) {
+                const registerPanel = mcpRegisterComposer(draft, api, formContext, {
+                  onFinishLater() {
+                    void formContext.run(() => formContext.refresh(`mcp:${draft.id}:connection`));
+                  },
+                  onRegistered() {
+                    void formContext.run(async () => {
+                      await formContext.refresh(`mcp:${draft.id}:connection`);
+                      const message = 'Registration saved. No client access.';
+                      formContext.announce(message);
+                      formContext.toast(message, 'success');
+                    });
+                  },
+                });
+                composer.replaceChildren(registerPanel);
+                registerPanel.querySelector<HTMLElement>('input, h2')?.focus();
+              },
+            });
+            composer.replaceChildren(draftPanel);
+            draftPanel.querySelector<HTMLElement>('input')?.focus();
+            return;
+          }
+          if (preset?.family === 'relay') {
+            composer.replaceChildren(card('New relay', relayForm(state, api, formContext, close)));
+            composer.querySelector('input')?.focus();
+            return;
+          }
+          const manualForm = () =>
+            preset
+              ? card(`Set up ${preset.label}`, providerForm(preset, state, api, formContext, close))
+              : routeForm(state, api, formContext, close);
+          const guided = preset && providerOnboarding(preset, state, api, formContext, close);
+          const panel = guided && preset ? card(`Set up ${preset.label}`, guided) : manualForm();
+          if (guided && nativeProvider(preset?.account_kind))
+            panel.append(actions(button('Cancel', close)));
+          const kind = preset?.account_kind;
+          const manualAction =
+            kind === 'chatgpt' || kind === 'copilot'
+              ? 'Import credentials or use a saved account'
+              : kind === 'grok' && state.accounts?.some((account) => account.kind === kind)
+                ? 'Use a saved account'
+                : undefined;
+          if (guided && manualAction) {
+            panel.append(
+              disclosure(
+                'Advanced',
+                button(manualAction, () => {
+                  if (blocked()) return;
+                  composer.replaceChildren(manualForm());
+                  composer.querySelector('input')?.focus();
+                }),
+              ),
+            );
+          }
+          composer.replaceChildren(panel);
+          if (guided) focusWithin(composer);
+          else composer.querySelector('input')?.focus();
+        },
+        close,
+        {
+          initialQuery: lastPickerQuery,
+          onQueryChange(value) {
+            lastPickerQuery = value;
+          },
+        },
+      );
+      composer.replaceChildren(picker);
+      addButton.setAttribute('aria-expanded', 'true');
+      if (restoreSearch) {
+        picker.querySelector<HTMLInputElement>('.route-picker-search')?.focus();
+      } else {
+        focusWithin(composer);
       }
-      focusWithin(composer);
+    }
+
+    const addButton = button('Add provider', () => {
+      if (blocked() || !reviewLeaveAllowed()) return;
+      if (!composer.childElementCount) {
+        openPicker(false);
+      } else {
+        focusWithin(composer);
+      }
     });
     function close() {
       if (tokenOwner || context.hasProtectedToken?.()) {
         context.announce('Finish saving or dismissing the one-time connection details first.');
         return;
       }
+      lastPickerQuery = '';
+      disposeView(composer);
       composer.replaceChildren();
       setComposing(false);
       addButton.setAttribute('aria-expanded', 'false');
@@ -267,32 +426,64 @@ export function routesView(
     const renderDetail = () => {
       const group = groups.find((entry) => entry.id === prefs.selected);
       if (!group) return;
-      const detail = providerDetail(group, {
-        state,
-        api,
-        context,
-        readonly,
-        componentContext,
-        blocked: () => blocked(),
-        editor,
-        tab: prefs.tab,
-        onHealthChange() {
-          summary.textContent = summaryText();
-        },
-        onTab(id) {
-          // Hiding a show-once token behind another tab invites losing it.
-          if (tokenShown()) return false;
-          prefs.tab = id;
-          return true;
-        },
-        onDeleted(id) {
-          deleteClientConfigDraft(context, id);
-          if (prefs.selected === id) prefs.selected = undefined;
-        },
-      });
+      const detail = group.mcp
+        ? mcpProviderDetail(group, {
+            state,
+            api,
+            context,
+            readonly,
+            componentContext,
+            blocked: () => blocked(),
+            tab: prefs.tab,
+            pending: pendingMCP,
+            onTab(id) {
+              if (tokenShown()) return false;
+              if (!reviewLeaveAllowed(group.id, id)) return false;
+              prefs.tab = id;
+              return true;
+            },
+            onDeleted(id) {
+              if (prefs.selected === id) prefs.selected = undefined;
+            },
+            onOAuthStarted() {
+              pendingMCP = getMCPPendingState(context);
+              renderDetail();
+              poller.startPolling();
+            },
+            onOAuthChanged() {
+              pendingMCP = getMCPPendingState(context);
+              poller.stopPolling();
+              renderDetail();
+            },
+          })
+        : providerDetail(group, {
+            state,
+            api,
+            context,
+            readonly,
+            componentContext,
+            blocked: () => blocked(),
+            editor,
+            tab: prefs.tab,
+            onHealthChange() {
+              summary.textContent = summaryText();
+            },
+            onTab(id) {
+              // Hiding a show-once token behind another tab invites losing it.
+              if (tokenShown()) return false;
+              prefs.tab = id;
+              return true;
+            },
+            onDeleted(id) {
+              deleteClientConfigDraft(context, id);
+              if (prefs.selected === id) prefs.selected = undefined;
+            },
+          });
       detail.id = DETAIL_ID;
       detailSlot.replaceChildren(detail);
     };
+    rerenderDetail = renderDetail;
+
     const list = providerList({
       groups,
       state,
@@ -300,13 +491,10 @@ export function routesView(
       filter: prefs.filter,
       detailID: DETAIL_ID,
       onSelect(id) {
-        if (blocked()) return false;
+        if (blocked() || !reviewLeaveAllowed(id)) return false;
         editor.close();
         prefs.selected = id;
-        for (const item of list.querySelectorAll<HTMLElement>('[data-provider]')) {
-          if (item.dataset.provider === id) item.setAttribute('aria-current', 'true');
-          else item.removeAttribute('aria-current');
-        }
+        syncSidebarSelection?.(id);
         renderDetail();
         // Stacked on narrow screens, the detail sits below the list: move there.
         if (detailSlot.getBoundingClientRect().top >= list.getBoundingClientRect().bottom) {
@@ -319,6 +507,12 @@ export function routesView(
         prefs.filter = value;
       },
     });
+    syncSidebarSelection = (id: string) => {
+      for (const item of list.querySelectorAll<HTMLElement>('[data-provider]')) {
+        if (item.dataset.provider === id) item.setAttribute('aria-current', 'true');
+        else item.removeAttribute('aria-current');
+      }
+    };
     renderDetail();
     const workspace = el('div', list, detailSlot);
     workspace.className = 'provider-workspace';
@@ -357,5 +551,13 @@ export function routesView(
     const unused = unusedAccountsView({ state, api, context: componentContext() });
     if (unused) view.append(unused);
   }
+
+  // Resume any in-progress browser OAuth attempt (e.g. after same-tab callback return).
+  if (!readonly && (state.mcp?.length ?? 0) > 0) {
+    queueMicrotask(() => {
+      if (view.isConnected) void poller.checkNow();
+    });
+  }
+
   return view;
 }

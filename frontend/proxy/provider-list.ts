@@ -1,4 +1,9 @@
-import type { ProxyAdminRoute, ProxyProvider, ProxyState } from '../src/api/proxy-client';
+import type {
+  ProxyAdminRoute,
+  ProxyMCPServer,
+  ProxyProvider,
+  ProxyState,
+} from '../src/api/proxy-client';
 import { lastSeen } from './client-list';
 import { button, el, input } from './dom';
 import {
@@ -21,10 +26,11 @@ export interface ProviderDotInfo {
 type ProviderStatusSubject = Pick<
   ProxyProvider,
   'status' | 'reason' | 'last_success_ms' | 'last_success_source' | 'last_test_ms' | 'last_test_ok'
-> & { routes?: ProxyAdminRoute[] };
+> & { routes?: ProxyAdminRoute[]; mcp?: ProxyMCPServer };
 
 /** A provider is disabled only when none of its routes are enabled. */
 export function isProviderDisabled(provider: ProviderStatusSubject): boolean {
+  if (provider.mcp) return false;
   if (provider.routes) {
     return provider.routes.length === 0 || provider.routes.every((route) => !route.enabled);
   }
@@ -61,6 +67,14 @@ export function providerDotStatus(
     };
   }
   if (provider.status === 'green') {
+    if (provider.mcp) {
+      return {
+        state: 'green',
+        className: 'provider-dot provider-dot-green',
+        tooltip: 'Connected',
+        ariaLabel: 'Status: green, Connected',
+      };
+    }
     const lastSuccess = provider.last_success_ms;
     const lastTest = provider.last_test_ms;
     let tooltip: string;
@@ -225,8 +239,13 @@ export function clientCount(count: number): string {
 export function matchesFilter(group: ProviderGroup, value: string): boolean {
   const query = value.trim().toLowerCase();
   if (!query) return true;
-  const haystack = [group.id, group.label, ...group.routes.map((route) => route.local_prefix)];
-  return haystack.some((value) => value.toLowerCase().includes(query));
+  const haystack = [
+    group.id,
+    group.label,
+    ...(group.mcp ? [group.mcp.url, group.mcp.client_url] : []),
+    ...group.routes.map((route) => route.local_prefix),
+  ];
+  return haystack.some((entry) => entry.toLowerCase().includes(query));
 }
 
 export interface ProviderListOptions {

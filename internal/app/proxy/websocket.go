@@ -24,6 +24,7 @@ type activeSocket struct {
 // Caller/grant/config mutations call these while holding s.mu, serializing
 // cancellation with admission. Pending handshakes are included, not just 101s.
 func (s *Service) cancelCallerSockets(caller string) {
+	s.mcp.CancelRevoked(caller)
 	s.sockets.Range(func(_, v any) bool {
 		a := v.(*activeSocket)
 		if a.caller == caller {

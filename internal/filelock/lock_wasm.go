@@ -18,3 +18,8 @@ func Lock(path string) (func() error, error) {
 func TryLock(path string) (func() error, error) {
 	return nil, fmt.Errorf("filelock: try lock %q unsupported on js/wasm: %w", path, errors.ErrUnsupported)
 }
+
+// TryLockShared fails closed on js/wasm; see Lock.
+func TryLockShared(path string) (func() error, error) {
+	return nil, fmt.Errorf("filelock: try shared lock %q unsupported on js/wasm: %w", path, errors.ErrUnsupported)
+}

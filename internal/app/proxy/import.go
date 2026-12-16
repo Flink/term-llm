@@ -27,6 +27,10 @@ func (s *Service) importYAML(w http.ResponseWriter, r *http.Request) {
 	if !s.checkConfigEdit(w, in.Revision) {
 		return
 	}
+	if in.Mode == "replace" && s.mcp.Present() {
+		fail(w, 409, "Replace would discard local MCP providers; merge instead")
+		return
+	}
 	active := s.snap.config
 	active.Money, err = s.currentMoneySettingsLocked(r.Context())
 	if err != nil {

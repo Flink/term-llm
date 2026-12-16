@@ -6,7 +6,8 @@ import {
   type MoneyPeriod,
 } from '../src/api/proxy-client';
 import { moneySettingsView } from './money-settings';
-import { button, card, disclosure, el, type UIContext } from './dom';
+import { badge, button, card, disclosure, el, type UIContext } from './dom';
+import { mcpStatusSummary } from './provider-groups';
 import { timelineView } from './timeline';
 import type { TimelineLoad } from './timeline-calendar-data';
 import { isTimelineWarming, retryTimeline, timelineWork } from './timeline-retry';
@@ -126,13 +127,49 @@ function planEstimatesView(api: ProxyClient, context: UIContext): HTMLDetailsEle
   });
   return view;
 }
+function mcpAttentionCard(state: ProxyState, context: UIContext): HTMLElement | undefined {
+  const attention = (state.mcp ?? []).filter((server) => !mcpStatusSummary(server).ready);
+  if (!attention.length) return undefined;
+  const list = el('ul');
+  list.className = 'mcp-home-list';
+  for (const server of attention) {
+    const status = mcpStatusSummary(server);
+    const affected = `${server.approved.length} ${server.approved.length === 1 ? 'client' : 'clients'} affected`;
+    const open = button('Open provider', () =>
+      context.navigate(
+        'Routes',
+        `mcp:${server.id}:${server.paused && server.status === 'connected' ? 'settings' : 'connection'}`,
+      ),
+    );
+    const name = el(
+      'div',
+      el('strong', server.label || server.id),
+      el('small', `${server.id} · ${affected}`),
+    );
+    name.className = 'mcp-home-name';
+    const row = el(
+      'li',
+      name,
+      badge(status.reason, status.status === 'red' ? 'down' : 'warn'),
+      open,
+    );
+    row.className = 'mcp-home-row';
+    list.append(row);
+  }
+  const section = card(`MCP connections needing attention · ${attention.length}`, list);
+  section.classList.add('mcp-home-attention');
+  return section;
+}
+
 export function homeView(
   state: ProxyState,
   api: ProxyClient,
   context: UIContext,
   onURLChange?: () => void,
 ): HTMLElement {
-  const view = el('div', el('p', 'Loading chart…'));
+  const attention = mcpAttentionCard(state, context);
+  const chartSlot = el('div', el('p', 'Loading chart…'));
+  const view = el('div', ...(attention ? [attention] : []), chartSlot);
   function remember(prefs: TimelinePrefs) {
     if (!view.isConnected) return;
     writeTimelinePrefs(prefs);
@@ -140,7 +177,7 @@ export function homeView(
   }
   const startWork = timelineWork(view);
   function unavailable(warming: boolean) {
-    view.replaceChildren(
+    chartSlot.replaceChildren(
       card(
         warming ? 'History is still being indexed' : 'Chart unavailable',
         ...(warming
@@ -187,7 +224,7 @@ export function homeView(
             },
           );
           if (!view.isConnected) return;
-          view.replaceChildren(
+          chartSlot.replaceChildren(
             timelineView(timeline, fetchTimeline, prefs, remember, [
               planEstimatesView(api, context),
               moneySettingsView(state, api, context),

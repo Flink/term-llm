@@ -46,8 +46,9 @@ grouping shows route names, so a multi-route provider such as `chatgpt` can
 appear as `chatgpt` and `chatgpt-backend`.
 Presets group routes that share a key or account: for example, Exa REST and Exa
 MCP are two routes of provider `exa`. Each provider belongs to one family:
-**Inference**, **Search**, **Media**, **Embeddings**, **Classification** or
-**Relay**. Non-relay routes can serve features across families.
+**Inference**, **Search**, **Media**, **Embeddings**, **Classification**, **Relay** or
+[**MCP**](#connect-a-remote-mcp-server). Remote MCP providers have a dedicated
+client URL and approval flow. They are not profiles in `proxy.providers`.
 Search, media and embeddings presets use their canonical provider names.
 Inference and classification presets can have separately named providers such
 as `chatgpt-work` and `jev-work`.
@@ -201,6 +202,71 @@ The proxy enforces the route's policy and reports a short result, not the raw
 upstream body. An unexpected reply such as an HTML page is not a successful
 model-list check, even with HTTP 200. To verify a client's token and permissions,
 make the request from that client and inspect **Requests**.
+
+## Connect a remote MCP server
+
+Use **Providers → Add provider → MCP → Remote MCP server** to share a remote
+Streamable HTTP endpoint. Bridge is the OAuth client. It keeps the upstream
+credentials and gives each approved application a separate Bridge token.
+**All users of that token act as the same upstream account.** Approval includes
+all current and future tools, including writes the account permits. Only connect
+servers and approve applications you trust. This is not tool-level filtering.
+
+Before starting:
+
+- Use database-managed mode (no `--config`) and a stable public HTTPS
+  `--public-url`. [Terminate TLS](#https-termination-and-hostname-routing) at a
+  trusted gateway. Preserve the original Host, disable request retries, and
+  omit query strings from access logs for `/_proxy/mcp/*/callback`. A gateway
+  must let that callback and `/_proxy/mcp/complete` reach Bridge without
+  requiring the admin session. Do not inject an admin token on `/mcp/`.
+- Stop other writers to the state directory before upgrading. Back up the
+  private directory securely, including `proxy.db` and `secret-custody.key` if
+  present. Schema 15 is not readable by earlier versions. Restore a pre-upgrade
+  backup to roll back. A draft requires exclusive ownership until shutdown.
+- The server must publish OAuth protected-resource and issuer metadata, support
+  authorization code with PKCE S256, a confidential app (`client_secret_basic`
+  or `client_secret_post`), and renewable bearer tokens with an expiry. The
+  upstream and metadata endpoints must use public HTTPS on port 443.
+
+1. Enter the exact upstream URL without a query or fragment. Choose an ID and
+   label and select **Check and save draft**. This reserves the ID and the
+   `/mcp/` namespace without granting access. You can return to the same draft
+   later. Check the issuer and both OAuth destinations before entering a secret.
+2. Register an app with that authorization server using the **exact redirect
+   URL** shown. Save the client ID and secret in Bridge, then **Sign in**. If
+   the popup is blocked, continue in the same browser. Return to Bridge to
+   review the proposed sign-in and give it a label. The label is not a verified
+   identity. Replacing a sign-in clears **every** client approval for that server.
+3. Under **Access**, create a dedicated client for each application. Save the
+   token when it is shown. In the consuming app use the **Client config** URL
+   (`https://your-bridge.example/mcp/<id>/`) with Streamable HTTP. Paste the
+   raw token in a bearer-token field, **or** set a custom `Authorization` header
+   to `Bearer ` followed by the token. Do not use both, send the app secret, or
+   put credentials in the URL. Revoke and replace a lost client token.
+4. **Test** initializes the upstream connection and lists a bounded sample of
+   tools only if advertised. It never invokes a tool. A server without tools
+   can be healthy. Test the actual application separately. Its bearer token
+   can also query `GET /_proxy/client/v1/whoami` for active route assignments.
+
+**Pause** blocks requests but retains approvals. **Disconnect** removes the local
+sign-in and approvals; **Delete** also removes the registration. Revoke access
+at the issuer separately. If the issuer rejects the app credentials, replace
+only the secret for the same app, then select **Check refresh**. If refresh was
+interrupted or permissions changed, reconnect and review access again. A changed
+issuer, OAuth destination or callback origin requires a new registration; Bridge
+does not move credentials automatically. Portable YAML exports omit MCP state;
+use merge rather than replacement while any MCP provider or draft exists.
+
+Bridge accepts JSON-RPC POSTs (up to the smaller of `--max-body-bytes` and 8 MiB),
+JSON responses, request-scoped SSE and DELETE with an owned session handle.
+Handles expire after 30 minutes idle or restart; initialize again on 404.
+Standalone GET streams, stream resumption, stdio, legacy HTTP+SSE and clients
+that require downstream OAuth are not supported. A 401 means the Bridge token
+was missing or invalid; 403 can indicate a missing approval or insufficient
+upstream scope. A rejected upstream token returns 503, not a new OAuth challenge.
+Bridge does not automatically replay a tool call. Interrupted writes may already
+have taken effect. The Requests tab records HTTP outcomes, not arguments or results.
 
 ## Relay any HTTPS API
 

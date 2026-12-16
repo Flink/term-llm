@@ -7,10 +7,12 @@ import (
 	"sync"
 
 	"github.com/term-llm/term-llm/internal/app/proxy/ledger"
+	"github.com/term-llm/term-llm/internal/app/proxy/mcpbridge"
 	"github.com/term-llm/term-llm/internal/app/proxy/secretbox"
 )
 
 type store struct {
+	lease                         *mcpbridge.Lease
 	db                            *sql.DB
 	readDB                        *sql.DB
 	secretBox                     *secretbox.Box
@@ -94,6 +96,9 @@ func (s *store) close() error {
 		}
 		if s.ledger != nil {
 			s.ledger.Wait()
+		}
+		if s.lease != nil {
+			s.closeErr = errors.Join(s.closeErr, s.lease.Close())
 		}
 	})
 	return s.closeErr

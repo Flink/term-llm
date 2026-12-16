@@ -109,7 +109,7 @@ func (s *store) clearNativeSetup(ctx context.Context, next *snapshot, routes []s
 		// Reconciliation can also remove an orphaned native grant. Evaluate
 		// remaining access afterwards, not against its pre-clear stale binding.
 		for id := range affected {
-			result, err := tx.ExecContext(ctx, "UPDATE callers SET revoked=1 WHERE id=? AND revoked=0 AND NOT EXISTS (SELECT 1 FROM grants WHERE caller=?)", id, id)
+			result, err := tx.ExecContext(ctx, "UPDATE callers SET revoked=1 WHERE id=? AND revoked=0 AND NOT EXISTS (SELECT 1 FROM grants WHERE caller=?) AND NOT EXISTS (SELECT 1 FROM mcp_approvals WHERE caller=?)", id, id, id)
 			if err != nil {
 				return err
 			}

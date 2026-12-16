@@ -48,7 +48,11 @@ func (s *store) authorizeRouteHashed(hash, tag string, r activeRoute) (Caller, g
 func (s *store) callerForToken(token string) (Caller, error) {
 	hash, tag := callerTokenHash(token)
 	caller := Caller{Tag: tag}
-	err := s.db.QueryRow("SELECT id,name FROM callers WHERE hash=? AND revoked=0", hash).Scan(&caller.ID, &caller.Name)
+	db := s.readDB
+	if db == nil {
+		db = s.db
+	}
+	err := db.QueryRow("SELECT id,name FROM callers WHERE hash=? AND revoked=0", hash).Scan(&caller.ID, &caller.Name)
 	return caller, err
 }
 

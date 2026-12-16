@@ -19,7 +19,12 @@ import type {
   ProxyState,
 } from '../src/api/proxy-client';
 import { selectCopyField } from './clipboard';
-import { providerApproval, providerGroups, providerName } from './provider-groups';
+import {
+  mcpStatusSummary,
+  providerApproval,
+  providerGroups,
+  providerName,
+} from './provider-groups';
 import { slugPattern } from './provider-name';
 import { relayHandoff, relayRoute } from './relay-client';
 import { relaySubmit } from './relay-fields';
@@ -504,7 +509,10 @@ export function secretsView(state: ProxyState, api: ProxyClient, context: UICont
   intro.className = 'page-intro providers-intro';
 
   const view = el('div', intro, editor);
-  if (!state.secrets.length) {
+  const mcpRegistered = (state.mcp ?? []).filter(
+    (server) => server.status !== 'draft' && server.client_id,
+  );
+  if (!state.secrets.length && !mcpRegistered.length) {
     const empty = el(
       'p',
       'No secrets stored yet. Add a plain text API key for routes or a JSON/PEM signing key for credential exchanges.',
@@ -519,6 +527,34 @@ export function secretsView(state: ProxyState, api: ProxyClient, context: UICont
         edit(secret);
       }),
     );
+  }
+  if (mcpRegistered.length) {
+    const mcpHeading = el('h3', 'MCP client secrets');
+    mcpHeading.className = 'mcp-secrets-heading';
+    const mcpNote = el(
+      'p',
+      'MCP OAuth client secrets are write-only, scoped to one server registration, and cannot be used by other routes or relays.',
+    );
+    mcpNote.className = 'secret-meta';
+    view.append(mcpHeading, mcpNote);
+    for (const server of mcpRegistered) {
+      const cardHeading = el('h2', `${server.label || server.id} OAuth client secret`);
+      cardHeading.tabIndex = -1;
+      const title = el('div', cardHeading, badge('OAuth only'), badge('Write-only'));
+      title.className = 'secret-card-title';
+      const meta = el(
+        'p',
+        `Used only by ${server.id} · Replace on this provider’s Connection tab.`,
+      );
+      meta.className = 'secret-meta';
+      const openProvider = button('View provider', () =>
+        context.navigate('Routes', `mcp:${server.id}:connection`),
+      );
+      const row = el('section', title, meta, actions(openProvider));
+      row.className = 'secret-card';
+      row.dataset.focus = `mcp-secret:${server.id}`;
+      view.append(row);
+    }
   }
   return view;
 }
@@ -547,29 +583,31 @@ export function callersView(state: ProxyState, api: ProxyClient, context: UICont
   name.placeholder = 'e.g. laptop, workstation';
   // Block additions until every native route in a provider is shared and ready.
   const groups = providerGroups(state);
+  const nonMCPGroups = groups.filter((group) => !group.mcp);
+  const mcpServers = state.mcp ?? [];
   const relayRoutes = new Set(
-    groups.flatMap((group) => {
+    nonMCPGroups.flatMap((group) => {
       const route = relayRoute(group);
       return route ? [route.name] : [];
     }),
   );
   const submitClient = relayRoutes.size ? relaySubmit : submit;
   const unavailable = new Map<string, string[]>();
-  for (const group of groups) {
+  for (const group of nonMCPGroups) {
     const blocked = group.routes
       .filter((route) => !routeAllowsClientApproval(route, state))
       .map((route) => route.name);
     if (blocked.length) unavailable.set(group.id, blocked);
   }
-  const approvable = groups.some((group) => !unavailable.has(group.id));
+  const approvable = nonMCPGroups.some((group) => !unavailable.has(group.id));
   const providers = providerChips(
-    groups,
+    nonMCPGroups,
     new Map<string, ProviderApprovalState>(),
     'Providers',
     unavailable,
   );
   const form = el('form', field('Client name', name));
-  if (groups.length) {
+  if (nonMCPGroups.length) {
     const approvalNote = el(
       'p',
       'Approval covers every current route in a provider. A route added later is not granted automatically.',
@@ -585,7 +623,22 @@ export function callersView(state: ProxyState, api: ProxyClient, context: UICont
       nativeNote.className = 'client-composer-note';
       providerSection.append(nativeNote);
     }
+    if (mcpServers.length) {
+      const mcpNote = el(
+        'p',
+        'MCP servers are approved individually on each server’s Access tab under Providers.',
+      );
+      mcpNote.className = 'client-composer-note';
+      providerSection.append(mcpNote);
+    }
     form.append(providerSection);
+  } else if (mcpServers.length) {
+    const mcpOnlyNote = el(
+      'p',
+      'MCP servers use dedicated per-server approval. Open a server under Providers → Access to create a dedicated client or approve an existing client.',
+    );
+    mcpOnlyNote.className = 'client-composer-note';
+    form.append(mcpOnlyNote);
   }
   form.className = 'client-composer';
   form.id = 'client-composer';
@@ -789,54 +842,66 @@ export function callersView(state: ProxyState, api: ProxyClient, context: UICont
   // The editor is built on expand so collapsed rows hold no form controls.
   function approvalEditor(caller: ProxyCaller, label: string, collapse: () => void): HTMLElement[] {
     const approvals = new Map(
-      groups.map((group) => [group.id, providerApproval(group, caller)] as const),
+      nonMCPGroups.map((group) => [group.id, providerApproval(group, caller)] as const),
     );
-    const chosen = providerChips(groups, approvals, 'Provider approvals', unavailable, caller);
-    const editor = el(
-      'form',
-      chosen.fields,
-      el(
-        'p',
-        'Approval covers every current route in the provider. The token stays valid when approvals change. Unchecking revokes access to every route in that provider; dispatched requests may continue. Existing partial approvals stay unchanged unless you change them.',
-      ),
+    const chosen = providerChips(
+      nonMCPGroups,
+      approvals,
+      'Provider approvals',
+      unavailable,
+      caller,
     );
-    if (relayRoutes.size)
+    const editor = el('form');
+    if (nonMCPGroups.length) {
       editor.append(
+        chosen.fields,
         el(
           'p',
-          'Changing a per-client header value re-approves that relay without issuing a new token.',
+          'Approval covers every current route in the provider. The token stays valid when approvals change. Unchecking revokes access to every route in that provider; dispatched requests may continue. Existing partial approvals stay unchanged unless you change them.',
         ),
       );
-    submitClient(
-      editor,
-      context,
-      async () => {
-        const changes = chosen.changes();
-        if (!changes.length) {
-          context.announce(
-            'No provider approval changes to save. Partial approvals are unchanged.',
-          );
-          return;
-        }
-        const removed = changes
-          .filter((change) => !change.approved)
-          .flatMap((change) => groups.filter((group) => group.id === change.id));
-        if (removed.length) {
-          const providers = removed.map((group) => providerName(group)).join(', ');
-          const routes = removed.flatMap((group) => group.routes.map((route) => route.name));
-          if (
-            !window.confirm(
-              `Remove ${label}’s approval for ${providers}? ${removed.length === 1 ? 'All of its' : 'All of their'} routes (${routes.join(', ')}) are revoked for new requests; dispatched requests may continue. The token is not reissued.`,
-            )
-          )
+      if (relayRoutes.size)
+        editor.append(
+          el(
+            'p',
+            'Changing a per-client header value re-approves that relay without issuing a new token.',
+          ),
+        );
+      submitClient(
+        editor,
+        context,
+        async () => {
+          const changes = chosen.changes();
+          if (!changes.length) {
+            context.announce(
+              'No provider approval changes to save. Partial approvals are unchanged.',
+            );
             return;
-        }
-        await api.updateProviderApprovals(caller.id, changes, state.revision);
-        await context.refresh(`caller:${caller.id}`);
-        context.announce(`Saved provider approvals for ${label}. The token was not changed.`);
-      },
-      'Save approvals',
-    );
+          }
+          const removed = changes
+            .filter((change) => !change.approved)
+            .flatMap((change) => nonMCPGroups.filter((group) => group.id === change.id));
+          if (removed.length) {
+            const providers = removed.map((group) => providerName(group)).join(', ');
+            const routes = removed.flatMap((group) => group.routes.map((route) => route.name));
+            if (
+              !window.confirm(
+                `Remove ${label}’s approval for ${providers}? ${removed.length === 1 ? 'All of its' : 'All of their'} routes (${routes.join(', ')}) are revoked for new requests; dispatched requests may continue. The token is not reissued.`,
+              )
+            )
+              return;
+          }
+          await api.updateProviderApprovals(caller.id, changes, state.revision);
+          await context.refresh(`caller:${caller.id}`);
+          context.announce(`Saved provider approvals for ${label}. The token was not changed.`);
+        },
+        'Save approvals',
+      );
+    }
+    const approvedMCP = mcpServers.filter((server) => server.approved.includes(caller.id));
+    const revokeMessage = approvedMCP.length
+      ? `Revoke ${label}? This token can never make new requests again, including on MCP ${approvedMCP.length === 1 ? 'server' : 'servers'} ${approvedMCP.map((s) => s.id).join(', ')}. Dispatched requests may continue until finish or deadline. Create a new client to restore access.`
+      : `Revoke ${label}? This token can never make new requests again. Dispatched requests may continue until finish or deadline. Create a new client to restore access.`;
     const revoke = confirmAction(
       'Revoke…',
       async () => {
@@ -847,7 +912,7 @@ export function callersView(state: ProxyState, api: ProxyClient, context: UICont
         );
       },
       context,
-      `Revoke ${label}? This token can never make new requests again. Dispatched requests may continue until finish or deadline. Create a new client to restore access.`,
+      revokeMessage,
     );
     revoke.setAttribute('aria-label', `Revoke ${label}`);
     revoke.classList.add('client-revoke');
@@ -857,7 +922,50 @@ export function callersView(state: ProxyState, api: ProxyClient, context: UICont
       `Created ${dateTime(caller.created, 'Unknown')} · Last used ${dateTime(caller.last_used)} · ID ${caller.id}`,
     );
     meta.className = 'client-meta';
-    const handoffs = groups.flatMap((group) => {
+
+    const mcpSectionParts: HTMLElement[] = [];
+    if (approvedMCP.length) {
+      const list = el('ul');
+      list.className = 'mcp-client-access-list';
+      for (const server of approvedMCP) {
+        const status = mcpStatusSummary(server);
+        const statusText = status.ready ? 'Assigned' : status.reason;
+        const manage = button('Manage', () =>
+          context.navigate('Routes', `mcp:${server.id}:access`),
+        );
+        const remove = confirmAction(
+          'Remove…',
+          async () => {
+            await api.mcpRemove(server.id, server.version, caller.id);
+            await context.refresh(`caller:${caller.id}`);
+            context.announce(`Removed ${label}’s access to ${server.id}.`);
+          },
+          context,
+          `Remove ${label}’s access to MCP server ${server.id}? The upstream account and other clients remain intact.`,
+        );
+        remove.setAttribute('aria-label', `Remove ${label}’s access to ${server.id}`);
+        const row = el(
+          'li',
+          el('span', el('strong', server.id), el('small', ` · ${statusText}`)),
+          actions(manage, remove),
+        );
+        row.className = 'mcp-client-access-row';
+        list.append(row);
+      }
+      const mcpBlock = el(
+        'div',
+        el('h3', 'MCP server access'),
+        el(
+          'p',
+          'MCP approvals are managed individually per server. Approve new MCP servers from Providers → Access.',
+        ),
+        list,
+      );
+      mcpBlock.className = 'mcp-client-access';
+      mcpSectionParts.push(mcpBlock);
+    }
+
+    const handoffs = nonMCPGroups.flatMap((group) => {
       const route = relayRoute(group);
       return route && caller.grants.includes(route.name)
         ? [
@@ -868,7 +976,7 @@ export function callersView(state: ProxyState, api: ProxyClient, context: UICont
           ]
         : [];
     });
-    return [meta, editor, ...handoffs];
+    return [meta, editor, ...mcpSectionParts, ...handoffs];
   }
   let closeOpen: (() => void) | undefined;
   function activeRow(caller: ProxyCaller): HTMLElement {

@@ -11,27 +11,29 @@ import (
 
 // Lock acquires an exclusive lock on path and returns a function that releases it.
 func Lock(path string) (func() error, error) {
-	return lock(path, false)
+	return lock(path, syscall.LOCK_EX)
 }
 
 // TryLock acquires an exclusive lock without waiting. It returns an error matching
 // ErrContended when another process already holds the lock.
 func TryLock(path string) (func() error, error) {
-	return lock(path, true)
+	return lock(path, syscall.LOCK_EX|syscall.LOCK_NB)
 }
 
-func lock(path string, nonblocking bool) (func() error, error) {
+// TryLockShared takes a shared lock without waiting. It returns an error
+// matching ErrContended if an exclusive lock is held.
+func TryLockShared(path string) (func() error, error) {
+	return lock(path, syscall.LOCK_SH|syscall.LOCK_NB)
+}
+
+func lock(path string, operation int) (func() error, error) {
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open lock file: %w", err)
 	}
-	operation := syscall.LOCK_EX
-	if nonblocking {
-		operation |= syscall.LOCK_NB
-	}
 	if err := syscall.Flock(int(file.Fd()), operation); err != nil {
 		_ = file.Close()
-		if nonblocking && err == syscall.EWOULDBLOCK {
+		if operation&syscall.LOCK_NB != 0 && err == syscall.EWOULDBLOCK {
 			err = errors.Join(ErrContended, err)
 		}
 		return nil, fmt.Errorf("acquire file lock: %w", err)

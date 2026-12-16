@@ -149,14 +149,25 @@ func selectStrings(ctx context.Context, db callerReader, query string, args ...a
 }
 
 func (s *store) insertCaller(ctx context.Context, name string, grants []string, snap *snapshot, keyID, externalID string, values routeClientValues) (Caller, string, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Caller{}, "", err
+	}
+	defer tx.Rollback()
+	caller, token, err := insertCallerTx(ctx, tx, name, grants, snap, keyID, externalID, values)
+	if err != nil {
+		return caller, "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return caller, "", err
+	}
+	return caller, token, nil
+}
+
+func insertCallerTx(ctx context.Context, tx *sql.Tx, name string, grants []string, snap *snapshot, keyID, externalID string, values routeClientValues) (Caller, string, error) {
 	c := Caller{ID: randomToken("c_")[:26], Name: name, Created: time.Now().UnixMilli(), Grants: grants, CreatedBy: keyID, ExternalID: externalID}
 	token := randomToken("sk-tlp-")
 	hash, _ := callerTokenHash(token)
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return c, "", err
-	}
-	defer tx.Rollback()
 	if externalID != "" {
 		if err := checkExternalID(ctx, tx, externalID); err != nil {
 			return c, "", err
@@ -169,9 +180,6 @@ func (s *store) insertCaller(ctx context.Context, name string, grants []string, 
 		return c, "", err
 	}
 	if err := writeGrants(tx, c.ID, grants, snap, values); err != nil {
-		return c, "", err
-	}
-	if err := tx.Commit(); err != nil {
 		return c, "", err
 	}
 	return c, token, nil

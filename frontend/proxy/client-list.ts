@@ -106,6 +106,17 @@ function approvalLabels(caller: ProxyCaller, groups: ProviderGroup[]): ProviderL
   const granted = new Set(caller.grants);
   const grouped = new Set<string>();
   for (const group of groups) {
+    if (group.mcp) {
+      if (!caller.revoked && group.mcp.approved.includes(caller.id)) {
+        const degraded = group.status !== 'green' && group.reason;
+        labels.push({
+          name: providerName(group),
+          note: degraded ? ` (${group.reason})` : '',
+          caution: Boolean(degraded),
+        });
+      }
+      continue;
+    }
     let covered = 0;
     for (const route of group.routes) {
       grouped.add(route.name);
