@@ -11,7 +11,25 @@ export interface WebExtension {
   /** An SVG sprite whose symbols replace UI icons by name. */
   icons?: string;
   icon_symbols?: string[];
+  /** External origins added to the page Content-Security-Policy while enabled. */
+  permissions?: ExtensionPermissions;
   error?: string;
+}
+export interface ExtensionPermissions {
+  connect?: string[];
+  img?: string[];
+  font?: string[];
+  style?: string[];
+}
+/** A distinct request the page policy blocked or would block (report-only). */
+export interface CSPViolation {
+  directive: string;
+  blocked: string;
+  source_path?: string;
+  extension?: string;
+  disposition?: string;
+  count: number;
+  last_seen: string;
 }
 export interface ExtensionStatus {
   directory: string;
@@ -24,6 +42,7 @@ export interface ExtensionStatus {
   disabled: boolean;
   config_revision: string;
   config_path: string;
+  csp?: { mode: 'report-only' | 'enforce' | 'off'; violations: CSPViolation[] };
   /** Install records for extensions installed from GitHub, keyed by ID. */
   installed?: Record<string, InstalledExtension>;
   installed_error?: string;
@@ -66,6 +85,10 @@ export interface ExtensionPlan {
   official: boolean;
   has_js: boolean;
   adds_js: boolean;
+  /** Hosts added to the page policy while enabled. */
+  permissions?: ExtensionPermissions;
+  /** For updates, the declared hosts the installed copy lacks. */
+  added_permissions?: ExtensionPermissions;
   up_to_date: boolean;
   file_count: number;
   size: number;

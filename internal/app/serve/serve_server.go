@@ -13,6 +13,7 @@ import (
 	"github.com/term-llm/term-llm/internal/app/serve/authorship"
 	"github.com/term-llm/term-llm/internal/app/serve/autotitle"
 	"github.com/term-llm/term-llm/internal/app/serve/browserauth"
+	"github.com/term-llm/term-llm/internal/app/serve/csp"
 	"github.com/term-llm/term-llm/internal/app/serve/mentionsearch"
 	"github.com/term-llm/term-llm/internal/app/serve/modelcatalog"
 	"github.com/term-llm/term-llm/internal/app/serve/notification"
@@ -115,6 +116,7 @@ type serveServer struct {
 	widgetEndpoints          widgetweb.Endpoints
 	notifications            notification.Endpoints
 	extensions               *serveExtensions
+	csp                      *csp.Host // nil: report-only, reports discarded
 	indexHTMLMu              sync.Mutex
 	cachedIndexHTML          []byte
 	cachedIndexAgentChoices  *webagents.ChoiceSnapshot

@@ -1,3 +1,4 @@
+import { Fragment } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { APIError } from '../api/client';
 import type { ExtensionFinding, ExtensionPlan, ExtensionStatus } from '../stores/extension-runtime';
@@ -5,6 +6,41 @@ import { errorMessage } from '../domain/text';
 import type { ExtensionInstallEndpoints } from '../api/extension-install';
 
 export const shortCommit = (commit: string) => commit.slice(0, 7);
+
+export const permissionLabels = {
+  connect: 'Connects to',
+  img: 'Images from',
+  font: 'Fonts from',
+  style: 'Stylesheets from',
+} as const;
+export const permissionKinds = Object.keys(permissionLabels) as (keyof typeof permissionLabels)[];
+
+/** Hosts the extension adds to the page policy while enabled; an update marks new ones. */
+function PlanNetwork({ plan }: { plan: ExtensionPlan }) {
+  const kinds = permissionKinds.filter((kind) => plan.permissions?.[kind]?.length);
+  if (!kinds.length) return null;
+  return (
+    <>
+      <dt>Network</dt>
+      <dd>
+        {kinds.map((kind) => (
+          <div key={kind}>
+            {permissionLabels[kind]}{' '}
+            {plan.permissions?.[kind]?.map((origin, i) => (
+              <Fragment key={origin}>
+                {i > 0 && ', '}
+                <code>{origin}</code>
+                {plan.added_permissions?.[kind]?.includes(origin) && (
+                  <strong class="extension-new-permission"> (new)</strong>
+                )}
+              </Fragment>
+            ))}
+          </div>
+        ))}
+      </dd>
+    </>
+  );
+}
 
 function humanBytes(n: number) {
   if (n >= 1 << 20) return `${(n / (1 << 20)).toFixed(1)} MiB`;
@@ -258,6 +294,7 @@ export function ExtensionPlanReview({
         <dd>
           {plan.file_count} ({humanBytes(plan.size)})
         </dd>
+        <PlanNetwork plan={plan} />
       </dl>
       {plan.changes && (
         <ul class="extension-changes">

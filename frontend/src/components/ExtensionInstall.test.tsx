@@ -151,9 +151,15 @@ describe('ExtensionSettings install from GitHub', () => {
       adds_js: true,
       review_recommended: false,
       changes: { added: ['main.js'], changed: ['extension.yaml'], removed: [], dropped: [] },
+      permissions: { connect: ['https://old.example.com', 'https://api.example.com'] },
+      added_permissions: { connect: ['https://api.example.com'] },
     });
     fireEvent.click(await screen.findByRole('button', { name: 'Check Glow for an update' }));
     await screen.findByText('+ main.js');
+    const network = screen.getByText('Network').nextElementSibling;
+    expect(network).toHaveTextContent(
+      'Connects to https://old.example.com, https://api.example.com (new)',
+    );
     const update = screen.getByRole('button', { name: 'Update' });
     expect(update).toBeDisabled();
     fireEvent.click(screen.getByLabelText(/Allow this extension to run JavaScript/));

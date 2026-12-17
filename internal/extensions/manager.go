@@ -33,6 +33,8 @@ type Manifest struct {
 	Database      bool   `yaml:"database" json:"database,omitempty"`
 	// Icons is an SVG sprite whose <symbol id> elements replace web UI icons by name.
 	Icons string `yaml:"icons" json:"icons,omitempty"`
+	// Permissions declares external origins added to the page CSP when enabled.
+	Permissions Permissions `yaml:"permissions" json:"permissions"`
 }
 type Entry struct {
 	Manifest
@@ -50,6 +52,8 @@ type Snapshot struct {
 	Disabled       bool     `json:"disabled"`
 	ConfigRevision string   `json:"config_revision"`
 	ConfigPath     string   `json:"config_path"`
+	// CSP is the page policy mode and recent violations (see SetCSPStatus).
+	CSP any `json:"csp,omitempty"`
 	// Installed holds install records for extensions installed from a source.
 	Installed map[string]InstalledSummary `json:"installed"`
 	// InstalledError reports an unreadable extensions.lock.json.
@@ -58,8 +62,16 @@ type Snapshot struct {
 	databases      map[string]map[string][]byte
 }
 type Manager struct {
-	mu      sync.RWMutex
-	current *Snapshot
+	mu        sync.RWMutex
+	current   *Snapshot
+	cspStatus func() any
+}
+
+// SetCSPStatus installs the provider for Snapshot.CSP in Status results.
+func (m *Manager) SetCSPStatus(provider func() any) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.cspStatus = provider
 }
 
 func NewManager() *Manager   { return &Manager{} }
@@ -202,7 +214,7 @@ func validateExtensionManifest(e *Entry) error {
 	if (e.CSS != "" && (!safePath(e.CSS) || path.Ext(e.CSS) != ".css")) || (e.JS != "" && (!safePath(e.JS) || (path.Ext(e.JS) != ".js" && path.Ext(e.JS) != ".mjs"))) {
 		return fmt.Errorf("entry points must be relative CSS/JS paths")
 	}
-	return nil
+	return e.Permissions.normalize()
 }
 
 // walkExtensionFiles captures public assets and private SQL, bounded
@@ -313,6 +325,8 @@ func snapshotGeneration(s *Snapshot, ids []string) string {
 		for _, entry := range s.Entries {
 			if entry.ID == id {
 				fmt.Fprintf(h, "%s\x00%s\x00%s\x00%s\x00", entry.CSS, entry.JS, entry.Icons, entry.Error)
+				// Declared origins change the page policy, so they need a reload too.
+				fmt.Fprintf(h, "%q\x00%q\x00%q\x00%q\x00", entry.Permissions.Connect, entry.Permissions.Img, entry.Permissions.Font, entry.Permissions.Style)
 			}
 		}
 	}
@@ -384,6 +398,9 @@ func (m *Manager) Status() Snapshot {
 	s.Errors = append([]string{}, s.Errors...)
 	s.assets = nil
 	s.databases = nil
+	if m.cspStatus != nil {
+		s.CSP = m.cspStatus()
+	}
 	return s
 }
 func (m *Manager) Asset(generation, name string) ([]byte, bool) {

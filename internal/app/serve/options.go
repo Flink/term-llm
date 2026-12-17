@@ -71,6 +71,8 @@ type Options struct {
 	PasskeyTrustedProxies  []string
 	PasskeySessionIdle     time.Duration
 	PasskeySessionMaxAge   time.Duration
+	// CSP overrides serve.csp when non-empty: report-only, enforce or off.
+	CSP string
 }
 
 // Validate checks the server limits before configuration or listener setup.

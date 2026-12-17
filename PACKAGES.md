@@ -76,6 +76,7 @@ One line per root-module package, generated from package doc comments by `make d
 - `internal/app/serve/branchnotes` — owns conversation branch endpoints, web path-note jobs and branch context preparation helpers.
 - `internal/app/serve/browserauth` — owns shared browser passkey authentication and native-client handoff for Web and Hub hosts.
 - `internal/app/serve/commitops` — owns web Git commit workflows, operations and publish endpoints.
+- `internal/app/serve/csp` — builds the web UI Content-Security-Policy, rewrites it for Hub proxying and records browser violation reports for Settings → Extensions.
 - `internal/app/serve/extasset` — serves enabled web extension assets from the current snapshot.
 - `internal/app/serve/extdbweb` — owns the lifetime and wire contract of enabled extension databases.
 - `internal/app/serve/extinstall` — holds the web Settings install flow's pending plans, approval rules and JSON views.

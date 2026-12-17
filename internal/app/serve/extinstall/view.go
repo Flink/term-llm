@@ -34,27 +34,32 @@ type ReviewView struct {
 
 // PlanView is what the Settings review screen shows before install.
 type PlanView struct {
-	PlanID            string        `json:"plan_id,omitempty"`
-	ID                string        `json:"id"`
-	Title             string        `json:"title,omitempty"`
-	Description       string        `json:"description,omitempty"`
-	Source            string        `json:"source"`
-	Commit            string        `json:"commit"`
-	CurrentCommit     string        `json:"current_commit,omitempty"`
-	Official          bool          `json:"official"`
-	HasJS             bool          `json:"has_js"`
-	AddsJS            bool          `json:"adds_js"`
-	UpToDate          bool          `json:"up_to_date"`
-	FileCount         int           `json:"file_count"`
-	Size              int           `json:"size"`
-	Changes           *ChangesView  `json:"changes,omitempty"`
-	Findings          []FindingView `json:"findings"`
-	ReviewRecommended bool          `json:"review_recommended"`
-	Reviewed          bool          `json:"reviewed"`
-	Review            *ReviewView   `json:"review,omitempty"`
-	ReviewError       string        `json:"review_error,omitempty"`
-	ReviewUnavailable bool          `json:"review_unavailable"`
-	Risky             bool          `json:"risky"`
+	PlanID        string `json:"plan_id,omitempty"`
+	ID            string `json:"id"`
+	Title         string `json:"title,omitempty"`
+	Description   string `json:"description,omitempty"`
+	Source        string `json:"source"`
+	Commit        string `json:"commit"`
+	CurrentCommit string `json:"current_commit,omitempty"`
+	Official      bool   `json:"official"`
+	HasJS         bool   `json:"has_js"`
+	AddsJS        bool   `json:"adds_js"`
+	// Permissions are the origins the extension adds to the page CSP while
+	// enabled; AddedPermissions, set for updates, are those the installed
+	// copy does not declare.
+	Permissions       extensions.Permissions  `json:"permissions"`
+	AddedPermissions  *extensions.Permissions `json:"added_permissions,omitempty"`
+	UpToDate          bool                    `json:"up_to_date"`
+	FileCount         int                     `json:"file_count"`
+	Size              int                     `json:"size"`
+	Changes           *ChangesView            `json:"changes,omitempty"`
+	Findings          []FindingView           `json:"findings"`
+	ReviewRecommended bool                    `json:"review_recommended"`
+	Reviewed          bool                    `json:"reviewed"`
+	Review            *ReviewView             `json:"review,omitempty"`
+	ReviewError       string                  `json:"review_error,omitempty"`
+	ReviewUnavailable bool                    `json:"review_unavailable"`
+	Risky             bool                    `json:"risky"`
 }
 
 // UpToDateView reports an update with nothing to apply.
@@ -68,12 +73,14 @@ func View(planID string, p *Pending) PlanView {
 	v := PlanView{
 		PlanID: planID, ID: plan.ID, Title: plan.Manifest.Title, Description: plan.Manifest.Description,
 		Source: plan.Source.String(), Commit: plan.Commit, Official: plan.Official,
-		HasJS: plan.HasJS, AddsJS: plan.AddsJS(), FileCount: len(plan.Files()), Size: plan.Size(),
+		HasJS: plan.HasJS, AddsJS: plan.AddsJS(), Permissions: plan.Manifest.Permissions, FileCount: len(plan.Files()), Size: plan.Size(),
 		Findings: findingViews(p.Check.Findings), ReviewRecommended: p.Check.ReviewRecommended,
 		Reviewed: p.Reviewed, ReviewError: p.ReviewError, ReviewUnavailable: p.Unavailable, Risky: p.Risky(),
 	}
 	if plan.Current != nil {
 		v.CurrentCommit = plan.Current.Commit
+		added := plan.AddedPermissions()
+		v.AddedPermissions = &added
 	}
 	if c := plan.Changes; c != nil {
 		v.Changes = &ChangesView{Added: nonNil(c.Added), Changed: nonNil(c.Changed), Removed: nonNil(c.Removed), Dropped: nonNil(c.Dropped)}

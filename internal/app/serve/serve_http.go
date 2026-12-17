@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/term-llm/term-llm/internal/app/serve/browserauth"
+	"github.com/term-llm/term-llm/internal/app/serve/csp"
 	appserver "github.com/term-llm/term-llm/internal/app/serve/server"
 	"github.com/term-llm/term-llm/internal/usage"
 )
@@ -208,6 +209,7 @@ func (s *serveServer) httpHandler() http.Handler {
 
 	if s.cfg.ui {
 		inner.HandleFunc("/", s.cors(s.handleUI)) // catch-all SPA
+		inner.HandleFunc(csp.ReportPath, s.csp.ReportHandler(csp.Site{BasePath: s.cfg.basePath, PublicURL: s.cfg.publicURL, ViaHub: s.bearerTokenValid, NoToken: s.cfg.token == ""}))
 	}
 	s.linkedDevices.SetPeerHandler(s.reloadTransport().Handler(inner))
 

@@ -74,6 +74,10 @@
   margin-top: 0.2rem;
 }
 
+.extension-card .extension-csp-warning {
+  color: var(--accent-amber);
+}
+
 .extension-order {
   display: flex;
   flex-wrap: wrap;
@@ -181,6 +185,10 @@
 .extension-plan-facts dd {
   margin: 0;
   overflow-wrap: anywhere;
+}
+
+.extension-plan-facts .extension-new-permission {
+  color: var(--accent-amber);
 }
 
 .extension-changes,

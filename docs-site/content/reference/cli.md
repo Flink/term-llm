@@ -1344,6 +1344,7 @@ Run the agent as a server (web, api, jobs, Telegram, or any combination)
 | `--auto` | bool | Use guardian LLM review for unmatched shell and file approvals instead of prompting when safe |
 | `--base-path` | string | URL prefix the UI uses for session URLs (e.g. /chat) |
 | `--cors-origin` | stringArray | Allowed CORS origin (repeatable, or '*' for all) |
+| `--csp` | string | Web UI Content-Security-Policy mode: report-only, enforce or off (overrides serve.csp; default report-only) |
 | `--debug, -d` | bool | Show debug information |
 | `--default-agent` | string | Agent for new Web UI chats outside projects (overrides web.default_agent; empty selects Chat) |
 | `--disable-extensions` | bool | Disable all web extension code for this process |
@@ -1377,7 +1378,7 @@ Run the agent as a server (web, api, jobs, Telegram, or any combination)
 | `--passkey-recovery-token-file` | string | Private file containing a short-lived passkey recovery secret |
 | `--passkey-session-idle` | duration | Passkey session timeout without requests (default 12h; min 1m; cannot exceed --passkey-session-max-age) |
 | `--passkey-session-max-age` | duration | Maximum passkey session age since login, regardless of activity (default 168h; max 9600h) |
-| `--passkey-trusted-proxy` | stringSlice | Trusted proxy IP/CIDR for passkey rate limits (repeatable; never determines the public origin) |
+| `--passkey-trusted-proxy` | stringSlice | Trusted proxy IP/CIDR for passkey and CSP report rate limits (repeatable; never determines the public origin) |
 | `--port` | int | Bind port |
 | `--print-passkey-bootstrap-token` | bool | Explicitly allow printing the one-time setup code to non-interactive output |
 | `--projects` | bool | Strictly enable Web UI project selection |

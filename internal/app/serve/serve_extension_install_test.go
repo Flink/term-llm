@@ -59,7 +59,7 @@ func installFixture(t *testing.T) (*serveExtensions, *installFetcher, *installRe
 	e := extensionFixture(t)
 	f := &installFetcher{head: installCommitA, commits: map[string]map[string][]byte{
 		installCommitA: {"extension.yaml": []byte("title: Glow\nformat_version: 1\ncss: style.css\n"), "style.css": []byte("a{}")},
-		installCommitB: {"extension.yaml": []byte("title: Glow\nformat_version: 1\ncss: style.css\njs: main.js\n"), "style.css": []byte("a{}"), "main.js": []byte("export function activate(){}\n")},
+		installCommitB: {"extension.yaml": []byte("title: Glow\nformat_version: 1\ncss: style.css\njs: main.js\npermissions:\n  connect: [https://api.example.com]\n"), "style.css": []byte("a{}"), "main.js": []byte("export function activate(){}\n")},
 	}}
 	r := &installReviewer{review: &extapp.Review{Summary: "Looks fine.", Model: "fake"}}
 	e.install.Host = e
@@ -185,6 +185,11 @@ func TestSettingsUpdateAddingJavaScriptNeedsApproval(t *testing.T) {
 	_, update := postExtension(t, mux, "/admin/extensions/update/preview", map[string]string{"id": "glow"})
 	if update["adds_js"] != true || update["current_commit"] != installCommitA {
 		t.Fatalf("update preview: %v", update)
+	}
+	// The update's new network origin is surfaced for review.
+	added, _ := update["added_permissions"].(map[string]any)
+	if fmt.Sprint(added["connect"]) != "[https://api.example.com]" || fmt.Sprint(update["permissions"].(map[string]any)["connect"]) != "[https://api.example.com]" {
+		t.Fatalf("update permissions: %v / %v", update["permissions"], update["added_permissions"])
 	}
 	if code, out := postExtension(t, mux, "/admin/extensions/install/apply", map[string]any{"plan_id": update["plan_id"]}); code != http.StatusConflict || errorType(out) != extinstall.KindAddsJS {
 		t.Fatalf("apply without allow_js: %d %v", code, out)
