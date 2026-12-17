@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -123,7 +124,7 @@ func (in *Installer) PlanInstall(ctx context.Context, raw, id string) (*Plan, er
 		id = src.DefaultID()
 	}
 	if !ValidID(id) {
-		return nil, fmt.Errorf("invalid extension ID %q; choose one with --name (lowercase letters, numbers and hyphens)", id)
+		return nil, fmt.Errorf("invalid extension ID %q; choose another ID (lowercase letters, numbers and hyphens)", id)
 	}
 	if err := in.recoverInterrupted(); err != nil {
 		return nil, err
@@ -134,14 +135,14 @@ func (in *Installer) PlanInstall(ctx context.Context, raw, id string) (*Plan, er
 	}
 	if current := lock[id]; current != nil {
 		if current.Source.SameRepository(src) {
-			return nil, fmt.Errorf("%s is already installed from %s; use `term-llm extensions update %s`", id, current.Source, id)
+			return nil, fmt.Errorf("%s is already installed from %s; update it instead", id, current.Source)
 		}
-		return nil, fmt.Errorf("%s is already installed from %s; remove it first or choose another --name", id, current.Source)
+		return nil, fmt.Errorf("%s is already installed from %s; remove it first or choose another ID", id, current.Source)
 	}
 	if exists, err := in.exists(id); err != nil {
 		return nil, err
 	} else if exists {
-		return nil, fmt.Errorf("a local extension named %s already exists; choose another --name", id)
+		return nil, fmt.Errorf("a local extension named %s already exists; choose another ID", id)
 	}
 	if err := in.checkNotEnabled(id); err != nil {
 		return nil, err
@@ -721,18 +722,22 @@ func (in *Installer) enabledIDs() (enabled map[string]bool, fromFile bool, err e
 }
 
 // checkNotEnabled refuses to install an ID the enabled list already names:
-// the next rescan would turn it on without the user choosing to.
+// the next rescan would turn it on without the user choosing to. IDs listed in
+// serve.extensions count even when extensions.yaml exists, since deleting that
+// file would bring the config list back.
 func (in *Installer) checkNotEnabled(id string) error {
 	enabled, fromFile, err := in.enabledIDs()
 	if err != nil {
 		return err
 	}
-	if !enabled[id] {
+	where := ""
+	switch {
+	case enabled[id] && fromFile:
+		where = SettingsFile
+	case slices.Contains(in.ConfigEnabled, id):
+		where = "serve.extensions in your config"
+	default:
 		return nil
 	}
-	where := SettingsFile
-	if !fromFile {
-		where = "serve.extensions in your config"
-	}
-	return fmt.Errorf("%s is already in the enabled list (%s); remove it there or choose another --name", id, where)
+	return fmt.Errorf("%s is already in the enabled list (%s); remove it there or choose another ID", id, where)
 }

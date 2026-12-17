@@ -273,7 +273,7 @@ func TestInstallUpdateRollbackRemove(t *testing.T) {
 		t.Fatalf("List = %+v, %v, %v", items, enabledKnown, err)
 	}
 
-	if _, err := in.PlanInstall(ctx, "someone/term-llm-glow", ""); err == nil || !strings.Contains(err.Error(), "extensions update glow") {
+	if _, err := in.PlanInstall(ctx, "someone/term-llm-glow", ""); err == nil || !strings.Contains(err.Error(), "update it instead") {
 		t.Fatalf("reinstall err = %v", err)
 	}
 
@@ -392,7 +392,7 @@ func TestPlanRejectsInvalidExtension(t *testing.T) {
 
 func TestPlanInstallRejectsInvalidID(t *testing.T) {
 	in, _ := newTestInstaller(t)
-	if _, err := in.PlanInstall(context.Background(), "someone/glow", "Bad_ID"); err == nil || !strings.Contains(err.Error(), "--name") {
+	if _, err := in.PlanInstall(context.Background(), "someone/glow", "Bad_ID"); err == nil || !strings.Contains(err.Error(), "choose another ID") {
 		t.Fatalf("err = %v", err)
 	}
 }

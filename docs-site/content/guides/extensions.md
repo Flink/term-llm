@@ -60,6 +60,16 @@ term-llm extensions install owner/repo --provider claude-bin:sonnet
 
 `--yes` accepts the default AI review. High-severity findings (including sign-in token access and runtime code generation), failed or incomplete reviews require additional confirmation or `--accept-risk`. Neither check guarantees safety.
 
+### Installing from Settings
+
+**Settings → Extensions → Install from GitHub** takes the same sources as the command. **Preview** downloads and validates the extension on the server and shows its source, commit, whether it contains JavaScript, its files and the static check's findings. Nothing is written until you install. Extensions with server-side SQL (`database: true`) can only be installed or updated from the command, where you approve the SQL itself.
+
+For JavaScript from outside the `term-llm` organization, **Scan for safety with the AI reviewer first** is checked by default. With it checked, the button reads **Scan and install**: the review runs first, and if either check reports a high-severity issue, or the review fails, nothing installs. The review stays on screen and **Install** stays disabled until you tick the box that accepts the risk. The review uses the server's default provider and the `extension-reviewer` agent's preferences.
+
+Installed extensions show their source and commit in the list, with **Check for update**, **Roll back** (after an update) and **Remove**. An update shows the files it changes and is checked the same way; one that adds JavaScript to a CSS-only extension needs **Allow this extension to run JavaScript** ticked. Installs start disabled, like from the command line; turn them on in the list and save. **Install under a different ID** picks the ID when the default one is taken. Each preview gets one AI review; preview again for a fresh one. Previews expire after 15 minutes, and the files installed are exactly the ones previewed and reviewed.
+
+These are ordinary signed-in API calls, so an enabled JavaScript extension can make them too, and install and enable more code without asking. That follows from extensions running as you; it is one more reason to enable only JavaScript you trust.
+
 ## Directory and manifest
 
 Default: `$XDG_CONFIG_HOME/term-llm/extensions` (normally `~/.config/term-llm/extensions`).

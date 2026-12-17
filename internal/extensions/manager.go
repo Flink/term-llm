@@ -50,6 +50,10 @@ type Snapshot struct {
 	Disabled       bool     `json:"disabled"`
 	ConfigRevision string   `json:"config_revision"`
 	ConfigPath     string   `json:"config_path"`
+	// Installed holds install records for extensions installed from a source.
+	Installed map[string]InstalledSummary `json:"installed"`
+	// InstalledError reports an unreadable extensions.lock.json.
+	InstalledError string `json:"installed_error,omitempty"`
 	assets         map[string][]byte
 	databases      map[string]map[string][]byte
 }
@@ -121,6 +125,12 @@ func scan(dir string, ids []string) (*Snapshot, error) {
 		s.Entries = append(s.Entries, e)
 	}
 	s.collectErrors(ids)
+	s.Installed = map[string]InstalledSummary{}
+	if root != nil {
+		if s.Installed, err = summarizeLock(root); err != nil {
+			s.InstalledError = err.Error()
+		}
+	}
 	s.Generation = snapshotGeneration(s, ids)
 	return s, nil
 }
