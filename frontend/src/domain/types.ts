@@ -218,6 +218,7 @@ export interface Message {
 export interface MCPServer {
   name: string;
   configured: boolean;
+  proxy?: boolean;
   enabled: boolean;
   status: string;
   error: string;

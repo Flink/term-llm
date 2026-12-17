@@ -36,18 +36,8 @@ type clientProviderDefault struct {
 func (s *Service) serveClientProviders(w http.ResponseWriter, r *http.Request) {
 	w.Header().Add("Vary", proxyprofile.ClassificationDiscoveryHeader)
 	s.serveClientQuery(w, r, func(w http.ResponseWriter, caller Caller) {
-		s.clientProviders(w, caller, discoveryCapabilities(r.Header))
+		s.clientProviders(w, caller, proxyprofile.DiscoveryCapabilities(r.Header))
 	})
-}
-
-func discoveryCapabilities(h http.Header) map[string]bool {
-	capabilities := make(map[string]bool)
-	for _, value := range h.Values(proxyprofile.ClassificationDiscoveryHeader) {
-		for token := range strings.SplitSeq(value, ",") {
-			capabilities[strings.TrimSpace(token)] = true
-		}
-	}
-	return capabilities
 }
 
 // clientProviders serves caller-token-authenticated discovery for granted
@@ -89,7 +79,16 @@ func (s *Service) clientProviders(w http.ResponseWriter, caller Caller, caps map
 			defaults[slot] = clientProviderDefault{provider, name}
 		}
 	}
-	jsonReply(w, http.StatusOK, map[string]any{"revision": s.snap.revision, "providers": providers, "defaults": defaults})
+	out := map[string]any{"revision": s.snap.revision, "providers": providers, "defaults": defaults}
+	if caps[proxyprofile.MCPDiscoveryCapability] {
+		servers, err := s.mcp.ClientServers(caller.ID)
+		if err != nil {
+			fail(w, http.StatusServiceUnavailable, "MCP providers unavailable")
+			return
+		}
+		out["mcp_servers"] = servers
+	}
+	jsonReply(w, http.StatusOK, out)
 }
 
 func (s *Service) providerConfigAPI(w http.ResponseWriter, r *http.Request, path string) bool {

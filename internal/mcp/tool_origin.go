@@ -31,14 +31,17 @@ func (t *MCPTool) ToolOrigin() core.ToolOrigin {
 // which authority an MCP tool call reaches. Presentation-only settings
 // (AlwaysLoad, Sampling) do not invalidate a binding.
 type mcpServerBindingConfig struct {
-	LinkedInstaller string            `json:"linked_installer,omitempty"`
-	Type            string            `json:"type,omitempty"`
-	URL             string            `json:"url,omitempty"`
-	Command         string            `json:"command,omitempty"`
-	Args            []string          `json:"args,omitempty"`
-	Env             map[string]string `json:"env,omitempty"`
-	Headers         map[string]string `json:"headers,omitempty"`
-	OAuth           *OAuthConfig      `json:"oauth,omitempty"`
+	LinkedInstaller  string            `json:"linked_installer,omitempty"`
+	Type             string            `json:"type,omitempty"`
+	URL              string            `json:"url,omitempty"`
+	Command          string            `json:"command,omitempty"`
+	Args             []string          `json:"args,omitempty"`
+	Env              map[string]string `json:"env,omitempty"`
+	Headers          map[string]string `json:"headers,omitempty"`
+	OAuth            *OAuthConfig      `json:"oauth,omitempty"`
+	ProxySource      string            `json:"proxy_source,omitempty"`
+	ProxyTokenDigest string            `json:"proxy_token_digest,omitempty"`
+	ProxyHost        string            `json:"proxy_host,omitempty"`
 }
 
 // ToolBindingID is stable across an identical catalogue refresh of the same
@@ -88,7 +91,7 @@ func (t *MCPTool) serverBindingConfig() (*mcpServerBindingConfig, bool) {
 	if !ok {
 		return nil, false
 	}
-	return &mcpServerBindingConfig{
+	binding := &mcpServerBindingConfig{
 		LinkedInstaller: server.LinkedInstaller,
 		Type:            server.Type,
 		URL:             server.URL,
@@ -97,5 +100,12 @@ func (t *MCPTool) serverBindingConfig() (*mcpServerBindingConfig, bool) {
 		Env:             cloneStringMap(server.Env),
 		Headers:         cloneStringMap(server.Headers),
 		OAuth:           server.OAuth,
-	}, true
+	}
+	if server.IsProxy() {
+		binding.URL = server.proxy.endpoint
+		binding.ProxySource = server.proxy.source
+		binding.ProxyTokenDigest = proxyTokenDigest(server.proxy.token)
+		binding.ProxyHost = server.proxy.host
+	}
+	return binding, true
 }

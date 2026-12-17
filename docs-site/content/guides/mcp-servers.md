@@ -32,6 +32,22 @@ term-llm chat --mcp playwright,filesystem
 
 Adding a server does not enable it for every conversation. Select servers per run with `--mcp`, or set per-agent defaults with `term-llm agents set developer mcp=github,playwright`; see [default MCP servers per agent](/guides/agents/#default-mcp-servers-per-agent).
 
+### Use a server approved in Bridge
+
+If your `proxy:` block already points at [Bridge](/guides/credential-proxy/#connect-a-remote-mcp-server), approve that same client for the MCP provider. Start a new process and use its provider ID, not the display label:
+
+```bash
+term-llm mcp list                 # Look for source: proxy (Bridge)
+term-llm mcp info hubspot         # Connect and list tools
+term-llm chat --mcp hubspot       # Select for this conversation
+```
+
+No `mcp add`, `mcp login` or second copy of the token is needed. Bridge handles upstream OAuth. Discovery does **not** connect to the MCP server or load its tools. Select it with `--mcp`, an agent default, or the chat or web picker. The normal tool discovery and agent access policies still apply.
+
+- If you set `proxy.providers`, include `mcp:hubspot` there. In automatic mode, `proxy.direct: [mcp:hubspot]` excludes just that mount. The `mcp:` prefix is for proxy configuration only; use `hubspot` in `--mcp`. Restart long-running clients after approval changes; Bridge checks access on each request.
+- Local and `--mcp-config` entries keep their names. For a collision, look for `proxy-hubspot` in `mcp list` and use the name shown. `--strict-mcp-config` excludes Bridge servers.
+- Connections exist only at runtime. Manage approvals in Bridge, not with `mcp remove`. `mcp status` reports local authentication state, not Bridge grants. Discovered connections are not shared with linked devices.
+
 ### Select servers from a linked device
 
 Set `"linked_devices": true` on an `mcp.json` server to let ordinary paired devices select its tools for a conversation. Share only tools you trust every device to use. Existing entries are not shared by default.
@@ -198,6 +214,8 @@ How a server authenticates depends on its transport, as the [MCP authorization s
 | Any other HTTP server | Automatic MCP OAuth, described below. Servers that never ask for authentication connect normally, and nothing is stored for them. |
 
 To keep static tokens and client secrets out of `mcp.json`, see [Keeping secrets out of `mcp.json`](#keeping-secrets-out-of-mcpjson).
+
+For a manually configured loopback tunnel, `headers.Host` sets the HTTP request authority without changing the dial address. For example, use `"url": "http://127.0.0.1:8082/mcp/hubspot/"` with `"headers": {"Host": "bridge.example", "Authorization": "${BRIDGE_AUTH_HEADER}"}`. The variable must hold the complete `Bearer …` value. Host overrides are restricted to loopback URLs and do not change TLS SNI or certificate verification. Automatically discovered Bridge mounts handle the public hostname for HTTP loopback tunnels without this configuration.
 
 ### OAuth sign-in for remote servers
 

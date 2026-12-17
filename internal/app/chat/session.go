@@ -75,7 +75,6 @@ func (r *chatInvocation) buildChatSessionRuntime(ctx context.Context, launch cha
 	if err != nil {
 		return nil, err
 	}
-	loadMCP := mcpstart.OverlayLoader(mcpOverlay, r.deps.LoadMCPConfig)
 	cfg := launch.config
 	if cfg == nil {
 		cfg, err = r.deps.LoadConfig()
@@ -83,6 +82,7 @@ func (r *chatInvocation) buildChatSessionRuntime(ctx context.Context, launch cha
 			return nil, err
 		}
 	}
+	loadMCP := mcpstart.ProxyLoader(cfg, mcpstart.OverlayLoader(mcpOverlay, r.deps.LoadMCPConfig))
 	// The initial runtime shares the exact launch snapshot used to construct the
 	// terminal-host manager. Session switches and relaunches pass nil and reload.
 	rawConfigInstructions := cfg.Chat.Instructions

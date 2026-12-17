@@ -215,6 +215,7 @@ export function draftTestSection(config: DraftTestConfig): DraftTestControl | un
   });
 
   if (kind === 'get') {
+    output.classList.add('get-result');
     view.className = 'route-form-advanced';
     const initial = suggestGetPath(config.getAllow?.());
 

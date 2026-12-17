@@ -27,15 +27,7 @@ func unavailableProxyEndpoint(root, profile string) string {
 	return root + "/_proxy/client/unavailable/" + profile
 }
 
-func (c *Config) bindDiscoveredProxy(root, token string, catalog *proxyDiscoveryCatalog, file *fileSettings) ([]proxyclient.Binding, error) {
-	selected, err := c.proxyProviderSelection(catalog)
-	if err != nil {
-		return nil, err
-	}
-	direct, err := c.directProxyExceptions(catalog)
-	if err != nil {
-		return nil, err
-	}
+func (c *Config) bindDiscoveredProxy(root, token string, catalog *proxyDiscoveryCatalog, file *fileSettings, selected proxySelection, direct map[string]bool) ([]proxyclient.Binding, error) {
 	inference, features, err := selectedProxyRoutes(catalog, selected, direct)
 	if err != nil {
 		return nil, err

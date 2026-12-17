@@ -161,7 +161,7 @@ func (c *Client) start(ctx, processCtx context.Context) error {
 			}
 		},
 	}
-	if samplingHandler != nil {
+	if samplingHandler != nil && !c.config.IsProxy() {
 		clientName := c.name
 		clientOpts.CreateMessageHandler = func(ctx context.Context, req *mcp.CreateMessageRequest) (*mcp.CreateMessageResult, error) {
 			return samplingHandler.Handle(ctx, clientName, req)
@@ -295,15 +295,25 @@ func (c *Client) createHTTPTransport() (mcp.Transport, error) {
 	}
 	innerTransport := publicTransport
 
-	// If headers are specified, wrap the transport with a custom round tripper.
-	// Header values support deferred resolution (op://, file://, $(), ${VAR})
-	// and are only resolved here, when the server is actually connected.
-	if len(c.config.Headers) > 0 {
+	endpoint := c.config.URL
+	if c.config.IsProxy() {
+		// The private binding is the sole pinning authority; mutating the
+		// exported URL must never re-pin the bearer to another endpoint.
+		endpoint = c.config.proxy.endpoint
+		pinned, err := newProxyTransport(publicTransport, endpoint, c.config.proxy.token, c.config.proxy.host)
+		if err != nil {
+			return nil, fmt.Errorf("mcp server %s: %w", c.name, err)
+		}
+		innerTransport = pinned
+	} else if len(c.config.Headers) > 0 {
+		// If headers are specified, wrap the transport with a custom round tripper.
+		// Header values support deferred resolution (op://, file://, $(), ${VAR})
+		// and are only resolved here, when the server is actually connected.
 		headers, err := config.ResolveDeferredMap(c.config.Headers)
 		if err != nil {
 			return nil, fmt.Errorf("mcp server %s: headers: %w", c.name, err)
 		}
-		innerTransport, err = newHeaderTransport(publicTransport, headers, c.config.URL)
+		innerTransport, err = newHeaderTransport(publicTransport, headers, endpoint)
 		if err != nil {
 			return nil, fmt.Errorf("mcp server %s: headers: %w", c.name, err)
 		}
@@ -316,10 +326,14 @@ func (c *Client) createHTTPTransport() (mcp.Transport, error) {
 	// innerTransport (which may inject auth headers) is called first, then this
 	// wrapper observes the response body.
 	httpClient := &http.Client{Transport: newLimitedBodyTransport(innerTransport)}
+	if c.config.IsProxy() {
+		// Proxy credentials are pinned to one endpoint; never follow redirects.
+		httpClient.CheckRedirect = refuseProxyRedirect
+	}
 
 	// Use StreamableClientTransport (the modern MCP transport)
 	transport := &mcp.StreamableClientTransport{
-		Endpoint:   c.config.URL,
+		Endpoint:   endpoint,
 		HTTPClient: httpClient,
 		MaxRetries: 5,
 	}
@@ -346,15 +360,7 @@ func (c *Client) createHTTPTransport() (mcp.Transport, error) {
 }
 
 func (c *Client) automaticOAuthEnabled() bool {
-	if c.config.OAuth != nil && c.config.OAuth.Disabled {
-		return false
-	}
-	for key := range c.config.Headers {
-		if strings.EqualFold(key, "Authorization") {
-			return false
-		}
-	}
-	return true
+	return automaticOAuthForServer(c.config)
 }
 
 func isClientAuthenticationRequired(err error) bool {

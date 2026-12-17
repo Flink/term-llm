@@ -37,7 +37,17 @@ function menuPositionFor(trigger: HTMLElement): MenuPosition {
   return { top: rect.bottom + MENU_GAP_PX, right };
 }
 
-function ServerMenu({ server, disabled }: { server: MCPServer; disabled: boolean }) {
+function ServerMenu({
+  server,
+  canRemove,
+  canSignOut,
+  disabled,
+}: {
+  server: MCPServer;
+  canRemove: boolean;
+  canSignOut: boolean;
+  disabled: boolean;
+}) {
   const store = useStore();
   const trigger = useRef<HTMLButtonElement>(null);
   const [position, setPosition] = useState<MenuPosition | null>(null);
@@ -55,7 +65,6 @@ function ServerMenu({ server, disabled }: { server: MCPServer; disabled: boolean
     };
   }, [open]);
 
-  const canSignOut = server.canSignOut && server.authState === 'signed_in';
   return (
     <>
       <button
@@ -99,19 +108,21 @@ function ServerMenu({ server, disabled }: { server: MCPServer; disabled: boolean
                 Sign out
               </button>
             )}
-            <button
-              type="button"
-              role="menuitem"
-              class="danger"
-              disabled={disabled}
-              onClick={() => {
-                close();
-                void store.removeMCPServer(server.name);
-              }}
-            >
-              <Icon name="trash" />
-              Remove server
-            </button>
+            {canRemove && (
+              <button
+                type="button"
+                role="menuitem"
+                class="danger"
+                disabled={disabled}
+                onClick={() => {
+                  close();
+                  void store.removeMCPServer(server.name);
+                }}
+              >
+                <Icon name="trash" />
+                Remove server
+              </button>
+            )}
           </Menu>
         </div>
       )}
@@ -186,11 +197,13 @@ function rowMeta(server: MCPServer, oauth: MCPOAuthUIState | undefined, linked: 
   return server.status === 'auth_required' && !server.canSignIn ? 'Sign in on the host' : '';
 }
 
-/** Dot + name + one muted line + actions + on/off switch. */
+/** Dot + name + source tag + one muted line + actions + on/off switch. */
 function SwitchRow({
   name,
   meta,
   tone,
+  tag,
+  tagTitle,
   checked,
   disabled,
   onToggle,
@@ -199,6 +212,8 @@ function SwitchRow({
   name: string;
   meta: string;
   tone: MCPTone;
+  tag?: string;
+  tagTitle?: string;
   checked: boolean;
   disabled: boolean;
   onToggle: () => void;
@@ -209,6 +224,11 @@ function SwitchRow({
       <span class={`mcp-dot ${tone}`} aria-hidden="true" />
       <span class="mcp-row-text">
         <span class="mcp-row-name">{name}</span>
+        {tag && (
+          <span class="mcp-tag" title={tagTitle}>
+            {tag}
+          </span>
+        )}
         {meta && (
           <span class="mcp-row-meta" title={meta}>
             {meta}
@@ -228,20 +248,34 @@ function SwitchRow({
 
 function ServerRow({ server, disabled }: { server: MCPServer; disabled: boolean }) {
   const store = useStore();
+  const linked = store.linkedDevicesMode.value;
+  const canSignOut =
+    !linked && server.configured && Boolean(server.canSignOut) && server.authState === 'signed_in';
+  const canRemove = linked
+    ? store.linkedMCPManage.value && Boolean(server.canRemove) && server.configured
+    : server.configured && !server.proxy;
   return (
     <SwitchRow
       name={server.name}
-      meta={rowMeta(server, store.mcp.value.oauth?.[server.name], store.linkedDevicesMode.value)}
+      meta={rowMeta(server, store.mcp.value.oauth?.[server.name], linked)}
       tone={mcpServerTone(server)}
+      tag={server.proxy ? 'proxy' : undefined}
+      tagTitle={server.proxy ? 'Provided by the credential proxy (Bridge)' : undefined}
       checked={store.mcp.value.enabled.includes(server.name)}
       disabled={disabled}
       onToggle={() => void store.toggleMCP(server.name)}
     >
-      {(!store.linkedDevicesMode.value || (store.linkedMCPManage.value && server.canSignIn)) && (
+      {(!linked || (store.linkedMCPManage.value && server.canSignIn)) && (
         <AuthActions server={server} />
       )}
-      {(!store.linkedDevicesMode.value || (store.linkedMCPManage.value && server.canRemove)) &&
-        server.configured && <ServerMenu server={server} disabled={disabled} />}
+      {(canRemove || canSignOut) && (
+        <ServerMenu
+          server={server}
+          canRemove={canRemove}
+          canSignOut={canSignOut}
+          disabled={disabled}
+        />
+      )}
     </SwitchRow>
   );
 }

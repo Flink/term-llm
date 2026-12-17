@@ -125,34 +125,31 @@ function tokenFields(route?: ProxyRoute) {
     ['X-Api-Key', 'X-Api-Key'],
     ['custom', 'Custom'],
   ];
+  const defaultPrefix = (name: string) => (name === 'Authorization' ? 'Bearer ' : '');
   const known = choices
     .slice(0, -1)
-    .find(([name]) => header.value.toLowerCase() === name.toLowerCase());
+    .find(
+      ([name]) =>
+        header.value.toLowerCase() === name.toLowerCase() && prefix.value === defaultPrefix(name),
+    );
   const choice = select(choices, known?.[0] ?? 'custom');
-  const custom = field('Custom client token header', header);
+  const custom = grid(
+    field('Custom client token header', header),
+    field(
+      'Client token prefix',
+      prefix,
+      'Include any trailing space. Leave blank for a bare token.',
+    ),
+  );
   custom.hidden = choice.value !== 'custom';
   choice.addEventListener('change', () => {
     custom.hidden = choice.value !== 'custom';
-    header.value = custom.hidden ? choice.value : '';
-    prefix.value = choice.value === 'Authorization' ? 'Bearer ' : '';
-    if (!custom.hidden) header.focus();
+    if (custom.hidden) {
+      header.value = choice.value;
+      prefix.value = defaultPrefix(choice.value);
+    } else header.focus();
   });
-  return {
-    header,
-    prefix,
-    fields: group(
-      'Client authentication',
-      grid(
-        field('Client token header', choice),
-        field(
-          'Client token prefix',
-          prefix,
-          'Include any trailing space, such as after Bearer. Leave blank for a bare token.',
-        ),
-        custom,
-      ),
-    ),
-  };
+  return { header, prefix, choice: field('Client token header', choice), custom };
 }
 
 function fixedHeaders(saved: [string, ProxyHeaderRule][], onChange: () => void) {
@@ -194,6 +191,7 @@ function fixedHeaders(saved: [string, ProxyHeaderRule][], onChange: () => void) 
 function upstreamKey(
   state: ProxyState,
   saved: [string, ProxyHeaderRule] | undefined,
+  token: ReturnType<typeof tokenFields>,
   editing: boolean,
   upstreamInput: HTMLInputElement,
   context: UIContext,
@@ -201,13 +199,22 @@ function upstreamKey(
 ) {
   const initialExchange = saved?.[1].exchange ?? '';
   const [name, rule] = saved ?? ['Authorization', { prefix: 'Bearer ' }];
-  let savedHeaderName = initialExchange ? 'Authorization' : name;
-  let savedHeaderPrefix = initialExchange ? 'Bearer ' : (rule.prefix ?? '');
   let selectedExchange = initialExchange;
-  let wasExchange = !!initialExchange;
-
-  const header = input(savedHeaderName);
-  const prefix = input(savedHeaderPrefix);
+  const header = input(name);
+  const prefix = input(rule.prefix ?? '');
+  const custom =
+    saved &&
+    !initialExchange &&
+    (name.toLowerCase() !== token.header.value.toLowerCase() ||
+      prefix.value !== token.prefix.value);
+  const format = select(
+    [
+      ['relay', 'Same as client'],
+      ['custom', 'Custom'],
+    ],
+    custom ? 'custom' : 'relay',
+  );
+  const formatField = field('Upstream key format', format);
   const password = input('', 'password');
   const source = select(
     [
@@ -391,20 +398,8 @@ function upstreamKey(
 
   function sync() {
     const useExchange = source.value === 'exchange';
-    if (useExchange && !wasExchange) {
-      savedHeaderName = header.value;
-      savedHeaderPrefix = prefix.value;
-      header.value = 'Authorization';
-      prefix.value = 'Bearer ';
-      wasExchange = true;
-    } else if (!useExchange && wasExchange) {
-      header.value = savedHeaderName;
-      prefix.value = savedHeaderPrefix;
-      wasExchange = false;
-    }
-    header.readOnly = useExchange;
-    prefix.readOnly = useExchange;
-    headerFields.hidden = source.value === 'none';
+    formatField.hidden = useExchange || source.value === 'none';
+    headerFields.hidden = formatField.hidden || format.value !== 'custom';
     exchangeNote.hidden = !useExchange;
     secretField.hidden = source.value !== 'existing';
     exchangeField.hidden = !useExchange;
@@ -419,18 +414,27 @@ function upstreamKey(
   });
   upstreamInput.addEventListener('input', syncExchange);
   upstreamInput.addEventListener('change', syncExchange);
+  format.addEventListener('change', () => {
+    if (format.value === 'custom') {
+      header.value = token.header.value;
+      prefix.value = token.prefix.value;
+    }
+    sync();
+  });
   source.addEventListener('change', sync);
   sync();
   return {
     source,
-    header,
-    prefix,
+    get credentials() {
+      return format.value === 'custom' ? { header, prefix } : token;
+    },
     password,
     secret,
     exchange,
     fields: group(
-      'Upstream authentication',
-      field('Upstream key source', source),
+      'Authentication',
+      grid(token.choice, formatField, field('Upstream key source', source)),
+      token.custom,
       headerFields,
       exchangeNote,
       secretField,
@@ -464,7 +468,7 @@ export function relayForm(
   const secretHeaders = headers.filter(([, rule]) => rule.secret !== undefined);
   const primary = exchangeHeader ?? secretHeaders[0];
   const preserved = exchangeHeader ? secretHeaders : secretHeaders.slice(1);
-  const key = upstreamKey(state, primary, !!route, upstream, context, api);
+  const key = upstreamKey(state, primary, token, !!route, upstream, context, api);
   if (preserved.length)
     key.fields.append(
       el(
@@ -502,7 +506,6 @@ export function relayForm(
       field('Local prefix', mount, 'Clients use this path on the proxy. Must end with /.'),
     ),
     ...(route ? [enabledLabel] : []),
-    token.fields,
     key.fields,
     fixed.fields,
     group(
@@ -612,13 +615,10 @@ export function relayForm(
       }
       setHeader('Authorization', { exchange: exchangeName, prefix: 'Bearer ' });
     } else if (key.source.value !== 'none') {
+      const { header, prefix } = key.credentials;
       if (key.source.value === 'new') {
         value = key.password.value;
-        if (
-          !value.trim() ||
-          !validHeaderValue(value + key.prefix.value, 16384) ||
-          /\$[({]/.test(value)
-        )
+        if (!value.trim() || !validHeaderValue(value + prefix.value, 16384) || /\$[({]/.test(value))
           throw new RelayFieldError(
             'Enter a nonempty single-line API key without shell expansions (maximum 16 KiB with prefix).',
           );
@@ -626,11 +626,11 @@ export function relayForm(
         secret = key.secret.value;
         if (!secret) throw new RelayFieldError('Choose a stored secret.');
       }
-      if (!validHeaderValue(key.prefix.value, 16384))
+      if (!validHeaderValue(prefix.value, 16384))
         throw new RelayFieldError('Enter a valid upstream key prefix.');
-      setHeader(key.header.value.trim(), {
+      setHeader(header.value.trim(), {
         secret: secret ?? id,
-        ...(key.prefix.value ? { prefix: key.prefix.value } : {}),
+        ...(prefix.value ? { prefix: prefix.value } : {}),
       });
     }
     for (const { header, value } of fixed.controls) {

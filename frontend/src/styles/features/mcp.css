@@ -259,6 +259,10 @@
   min-width: 0;
 }
 
+.mcp-row-text .mcp-tag {
+  align-self: center;
+}
+
 .mcp-row-name {
   flex: 0 1 auto;
   min-width: 0;

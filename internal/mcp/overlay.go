@@ -346,6 +346,10 @@ func cloneServerConfig(server ServerConfig) ServerConfig {
 	cp.Env = cloneStringMap(server.Env)
 	cp.OAuth = cloneOAuthConfig(server.OAuth)
 	cp.Sampling = cloneSamplingConfig(server.Sampling)
+	if server.proxy != nil {
+		binding := *server.proxy
+		cp.proxy = &binding
+	}
 	return cp
 }
 

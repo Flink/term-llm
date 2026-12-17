@@ -165,3 +165,63 @@ func TestHeaderTransport_OriginBoundary(t *testing.T) {
 		})
 	}
 }
+
+func TestHeaderTransportLoopbackHost(t *testing.T) {
+	const authority = "bridge.example:8443"
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host == authority || r.Header.Get("Authorization") != "" {
+			t.Error("cross-origin redirect inherited tunnel headers")
+		}
+	}))
+	defer target.Close()
+	tunnel := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != authority || r.Header.Get("Authorization") != "Bearer test" {
+			t.Errorf("missing tunnel headers; received Host %q", r.Host)
+		}
+		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+	}))
+	defer tunnel.Close()
+	tr, err := newHeaderTransport(http.DefaultTransport, map[string]string{"hOsT": authority, "Authorization": "Bearer test"}, tunnel.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := (&http.Client{Transport: tr}).Get(tunnel.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+}
+
+func TestHeaderTransportRejectsUnsafeHost(t *testing.T) {
+	for _, host := range []string{"", "bridge.example:", "bridge.example:0", "bridge.example:99999", "https://bridge.example", "user@bridge.example", "bridge.example/path", "bridge.example\r\nX: injected"} {
+		if _, err := newHeaderTransport(http.DefaultTransport, map[string]string{"Host": host}, "http://127.0.0.1:8080"); err == nil {
+			t.Errorf("accepted Host %q", host)
+		}
+	}
+	if _, err := newHeaderTransport(http.DefaultTransport, map[string]string{"Host": "other.example"}, "https://remote.example/mcp"); err == nil {
+		t.Error("accepted virtual Host on a non-loopback endpoint")
+	}
+}
+
+func TestLoopbackHeaderTransportSnapshotsAndStripsHeaders(t *testing.T) {
+	var observed *http.Request
+	headers := map[string]string{"Host": "bridge.example", "X-Secret": "private"}
+	tr, err := newHeaderTransport(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		observed = r
+		return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+	}), headers, "http://localhost:8082/mcp/docs/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	headers["Host"] = "changed.example"
+	req, _ := http.NewRequest(http.MethodGet, "http://localhost:8082/mcp/docs/", nil)
+	req.Header = nil
+	if _, err := tr.RoundTrip(req); err != nil || observed.Host != "bridge.example" || observed.Header.Get("X-Secret") != "private" {
+		t.Fatalf("invalid tunnel request: %v", err)
+	}
+	req.URL.Host = "other.example"
+	req.Header = http.Header{"x-secret": {"private"}, "hOST": {"bridge.example"}}
+	if _, err := tr.RoundTrip(req); err != nil || len(observed.Header) != 0 || observed.Host != req.URL.Host {
+		t.Fatalf("inherited tunnel headers on another origin: %v", err)
+	}
+}

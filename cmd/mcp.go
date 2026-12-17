@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/term-llm/term-llm/internal/app/runtime/mcpstart"
 	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/mcp"
 	"github.com/term-llm/term-llm/internal/terminalpolicy"
@@ -159,7 +160,7 @@ func init() {
 }
 
 func mcpList(cmd *cobra.Command, args []string) error {
-	cfg, err := mcp.LoadConfig()
+	cfg, err := mcpstart.LoadCatalogue("", cmd.ErrOrStderr())
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
@@ -176,6 +177,9 @@ func mcpList(cmd *cobra.Command, args []string) error {
 	for _, name := range cfg.ServerNames() {
 		server := cfg.Servers[name]
 		fmt.Printf("  %s\n", name)
+		if server.IsProxy() {
+			fmt.Println("    source: proxy (Bridge)")
+		}
 		if server.TransportType() == "http" {
 			fmt.Printf("    url: %s\n", server.URL)
 			if len(server.Headers) > 0 {
@@ -505,7 +509,7 @@ func mcpRemove(cmd *cobra.Command, args []string) error {
 
 	if err := mcp.UpdateConfig(func(cfg *mcp.Config) error {
 		if !cfg.RemoveServer(name) {
-			return fmt.Errorf("server '%s' not found in config", name)
+			return fmt.Errorf("server '%s' not found in mcp.json; manage proxy servers in Bridge", name)
 		}
 		return nil
 	}); err != nil {
@@ -579,7 +583,7 @@ func formatSchemaParams(schema map[string]any, maxParams int) string {
 func mcpInfo(cmd *cobra.Command, args []string) error {
 	name := args[0]
 
-	cfg, err := mcp.LoadConfig()
+	cfg, err := mcpstart.LoadCatalogue(name, cmd.ErrOrStderr())
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}
@@ -735,7 +739,7 @@ func mcpRun(cmd *cobra.Command, args []string) error {
 	}
 
 	// Load config and start client
-	cfg, err := mcp.LoadConfig()
+	cfg, err := mcpstart.LoadCatalogue(serverName, cmd.ErrOrStderr())
 	if err != nil {
 		return fmt.Errorf("load config: %w", err)
 	}

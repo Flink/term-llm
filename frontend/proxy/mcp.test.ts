@@ -576,6 +576,70 @@ describe('MCP blocked reasons, repair/rotate/refresh, access & guarded token, co
     expect(root).toHaveTextContent('published OAuth metadata no longer matches');
   });
 
+  it('shows a concise term-llm quick start for approved clients while preserving generic instructions', async () => {
+    const server = mcpServer({ status: 'connected', approved: ['c_1'] });
+    const caller = makeCaller({ id: 'c_1', name: 'Workstation' });
+    const api = new ProxyClient(vi.fn());
+    const { context, toast } = makeContext();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { clipboard: { writeText } });
+
+    const root = routesView(
+      makeState({ mcp: [server], callers: [caller] }),
+      api,
+      context,
+      'mcp:team-docs:config',
+    );
+    document.body.append(root);
+
+    expect(getByRole(root, 'heading', { name: 'term-llm quick start' })).toBeVisible();
+    expect(root).toHaveTextContent(
+      'discovered automatically by term-llm clients already using Bridge',
+    );
+    expect(root).toHaveTextContent('term-llm mcp info team-docs');
+    expect(root).toHaveTextContent('term-llm chat --mcp team-docs');
+    expect(root).toHaveTextContent(
+      'If a local MCP server already uses the same name, run term-llm mcp list to see the actual name.',
+    );
+    expect(root).toHaveTextContent('If the client sets proxy.providers, add mcp:team-docs.');
+
+    fireEvent.click(getByRole(root, 'button', { name: 'Copy info command' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('term-llm mcp info team-docs'));
+    expect(toast).toHaveBeenLastCalledWith('MCP info command copied.', 'success');
+
+    fireEvent.click(getByRole(root, 'button', { name: 'Copy chat command' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('term-llm chat --mcp team-docs'));
+    expect(toast).toHaveBeenLastCalledWith('MCP chat command copied.', 'success');
+
+    // Generic client setup and security guidance stay available.
+    expect(getByRole(root, 'heading', { name: 'Streamable HTTP URL' })).toBeVisible();
+    expect(root).toHaveTextContent(server.client_url);
+    expect(root).toHaveTextContent('Bearer token field');
+    expect(root).toHaveTextContent('Authorization: Bearer <bridge-token>');
+    expect(root).toHaveTextContent('Use only the Bridge token.');
+    expect(root).toHaveTextContent('GET /_proxy/client/v1/whoami');
+  });
+
+  it('omits the approved-client quick start while keeping generic client instructions when blocked', () => {
+    const server = mcpServer({ status: 'connected', approved: [] });
+    const api = new ProxyClient(vi.fn());
+    const { context } = makeContext();
+
+    const root = routesView(
+      makeState({ mcp: [server], callers: [makeCaller()] }),
+      api,
+      context,
+      'mcp:team-docs:config',
+    );
+    document.body.append(root);
+
+    expect(queryByRole(root, 'heading', { name: 'term-llm quick start' })).toBeNull();
+    expect(root).toHaveTextContent('Calls are blocked.');
+    expect(getByRole(root, 'heading', { name: 'Streamable HTTP URL' })).toBeVisible();
+    expect(root).toHaveTextContent(server.client_url);
+    expect(root).toHaveTextContent('Authorization: Bearer <bridge-token>');
+  });
+
   it('handles dedicated client creation with guarded one-time token, existing client approval, and removal', async () => {
     const server = mcpServer({ status: 'connected', account: 'Sam · Team', version: 10 });
     const existing = makeCaller({ id: 'c_exist', name: 'Existing App', grants: ['openai'] });

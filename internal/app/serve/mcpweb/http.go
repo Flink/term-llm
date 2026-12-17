@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/term-llm/term-llm/internal/app/serve/wire"
+	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/linkeddevices"
 	"github.com/term-llm/term-llm/internal/mcp"
 	mcpoauth "github.com/term-llm/term-llm/internal/mcp/oauth"
@@ -26,6 +27,7 @@ type Host interface {
 type WebConfig struct {
 	PublicURL, BasePath string
 	RequireAuth         bool
+	ProxyServers        func() map[string]config.ProxyMCPServer
 }
 
 type Web struct {
@@ -37,7 +39,7 @@ type Web struct {
 // NewWeb binds configuration management and OAuth HTTP handlers to a host.
 func NewWeb(registry RegistrySearcher, host Host, cfg WebConfig) *Web {
 	h := &Web{host: host, cfg: cfg}
-	h.Handler = Handler{Registry: registry, MutationAllowed: h.MutationAllowed}
+	h.Handler = Handler{Registry: registry, ProxyServers: cfg.ProxyServers, MutationAllowed: h.MutationAllowed}
 	return h
 }
 

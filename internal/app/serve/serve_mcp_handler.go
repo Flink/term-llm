@@ -61,7 +61,7 @@ func (rt *serveRuntime) ensureMCPManagerLocked() error {
 	}
 	if rt.mcpManager == nil {
 		mgr := mcp.NewManager(mcp.WithPolicyIdentity(rt.mcpIdentity))
-		if err := mgr.LoadConfig(); err != nil {
+		if err := mcpstart.ProxyLoader(rt.modelPolicyConfig, nil)(mgr); err != nil {
 			return fmt.Errorf("failed to load MCP config: %w", err)
 		}
 		if rt.engine != nil {

@@ -39,15 +39,17 @@ type proxyDiscoveredDefault struct {
 }
 
 type proxyDiscoveryCatalog struct {
-	Revision  int64
-	Providers map[string]proxyDiscoveredProvider
-	Defaults  map[string]proxyDiscoveredDefault
+	Revision   int64
+	Providers  map[string]proxyDiscoveredProvider
+	Defaults   map[string]proxyDiscoveredDefault
+	MCPServers map[string]proxyprofile.MCPDiscoveryServer
 }
 
 type proxyDiscoveryPayload struct {
-	Revision  int64                             `json:"revision"`
-	Providers []proxyDiscoveredProvider         `json:"providers"`
-	Defaults  map[string]proxyDiscoveredDefault `json:"defaults"`
+	Revision   int64                             `json:"revision"`
+	Providers  []proxyDiscoveredProvider         `json:"providers"`
+	Defaults   map[string]proxyDiscoveredDefault `json:"defaults"`
+	MCPServers []proxyprofile.MCPDiscoveryServer `json:"mcp_servers,omitempty"`
 }
 
 type proxyDiscoveryKey struct {
@@ -135,7 +137,7 @@ func fetchProxyProvidersHTTP(root, token string) (*proxyDiscoveryCatalog, error)
 		req.Header.Set("Accept", "application/json")
 		if version == "v2" {
 			req.Header.Set(proxyprofile.ClassificationDiscoveryHeader,
-				proxyprofile.ClassificationDiscoveryCapability+", "+proxyprofile.ClassificationDefaultCapability+", "+proxyprofile.ClassificationNamesCapability+", "+proxyprofile.StallGuardDiscoveryCapability)
+				proxyprofile.ClassificationDiscoveryCapability+", "+proxyprofile.ClassificationDefaultCapability+", "+proxyprofile.ClassificationNamesCapability+", "+proxyprofile.StallGuardDiscoveryCapability+", "+proxyprofile.MCPDiscoveryCapability)
 		}
 		return client.Do(req)
 	}
@@ -221,6 +223,11 @@ func validateDiscoveryPayload(payload proxyDiscoveryPayload) (*proxyDiscoveryCat
 			return nil, fmt.Errorf("proxy route %q collides with an unrelated provider ID", name)
 		}
 	}
+	mcpServers, err := validateDiscoveredMCPServers(payload.MCPServers, providerIDs, routeOwners)
+	if err != nil {
+		return nil, err
+	}
+	catalog.MCPServers = mcpServers
 	for slot, d := range payload.Defaults {
 		if skipped[d.Provider] && !providerIDs[d.Provider] {
 			continue

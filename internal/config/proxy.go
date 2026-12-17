@@ -21,6 +21,7 @@ type ProxyConfig struct {
 	Direct       []string `mapstructure:"direct" yaml:"direct,omitempty"`
 	Providers    []string `mapstructure:"providers" yaml:"providers,omitempty"`
 	materialized bool
+	mcpServers   map[string]ProxyMCPServer
 }
 
 var (
@@ -143,7 +144,15 @@ func (c *Config) materializeProxy(file *fileSettings) error {
 	if err != nil {
 		return err
 	}
-	bound, err := c.bindDiscoveredProxy(root, token, catalog, file)
+	selected, err := c.proxyProviderSelection(catalog)
+	if err != nil {
+		return err
+	}
+	direct, err := c.directProxyExceptions(catalog)
+	if err != nil {
+		return err
+	}
+	bound, err := c.bindDiscoveredProxy(root, token, catalog, file, selected, direct)
 	if err != nil {
 		return err
 	}
@@ -152,7 +161,8 @@ func (c *Config) materializeProxy(file *fileSettings) error {
 	if err := proxyclient.Register(bindings); err != nil {
 		return err
 	}
-	c.Proxy.materialized = len(bindings) != 0
+	c.bindProxyMCPServers(root, token, catalog, selected, direct)
+	c.Proxy.materialized = len(bindings) != 0 || len(c.Proxy.mcpServers) != 0
 	// If nothing was bound and this config can still be saved, keep its
 	// discovery reference instead of replacing it with a transient DNS result.
 	if c.Proxy.materialized || proxyURL.Scheme != "srv" {

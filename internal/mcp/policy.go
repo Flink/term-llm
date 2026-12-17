@@ -120,6 +120,18 @@ func (m *Manager) revokeDeniedServers() {
 }
 
 func (m *Manager) policyError(name string) error {
+	var server ServerConfig
+	m.mu.RLock()
+	if m.config != nil {
+		server = m.config.Servers[name]
+	}
+	m.mu.RUnlock()
+	return m.policyErrorFor(name, server)
+}
+
+// policyErrorFor evaluates policy for an already-resolved server entry. It
+// never takes Manager.mu so locked callers can use it directly.
+func (m *Manager) policyErrorFor(name string, server ServerConfig) error {
 	if IsReservedServerName(name) {
 		return fmt.Errorf("MCP server name %q is reserved for client tool routing; rename the server", name)
 	}
@@ -128,8 +140,14 @@ func (m *Manager) policyError(name string) error {
 	if !m.policy.loaded {
 		return fmt.Errorf("MCP access policy unavailable: %w", m.policy.err)
 	}
-	if !m.policy.value.Allows(name, m.policy.identity) {
-		return &PermissionError{Server: name, Identity: m.policy.identity}
+	for _, candidate := range server.proxyPolicyNames(name) {
+		if !m.policy.value.Allows(candidate, m.policy.identity) {
+			denied := &PermissionError{Server: name, Identity: m.policy.identity}
+			if candidate != name {
+				return fmt.Errorf("Bridge policy for %q: %w", candidate, denied)
+			}
+			return denied
+		}
 	}
 	return nil
 }

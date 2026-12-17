@@ -14,6 +14,7 @@ import (
 type ServerView struct {
 	Name           string    `json:"name"`
 	Configured     bool      `json:"configured"`
+	Proxy          bool      `json:"proxy,omitempty"`
 	Enabled        bool      `json:"enabled"`
 	Status         string    `json:"status"`
 	Error          string    `json:"error"`
@@ -65,6 +66,10 @@ func BuildState(manager *mcp.Manager, engine *engine.Engine, mcpSetting, session
 
 	available := manager.AvailableServers()
 	availableSet := stringSet(available)
+	configServers := map[string]mcp.ServerConfig{}
+	if cfg := manager.Config(); cfg != nil {
+		configServers = cfg.Servers
+	}
 	mcpSetting = strings.Join(manager.FilterSelection(mcpstart.ParseServerList(mcpSetting)), ",")
 	enabled := mcpstart.NormalizeSelection(append(manager.EnabledServers(), mcpstart.ParseServerList(mcpSetting)...))
 	enabledSet := stringSet(enabled)
@@ -97,6 +102,7 @@ func BuildState(manager *mcp.Manager, engine *engine.Engine, mcpSetting, session
 		view := ServerView{
 			Name:       name,
 			Configured: true,
+			Proxy:      configServers[name].IsProxy(),
 			Enabled:    enabledSet[name],
 			Status:     string(status),
 			Tools:      toolCounts[name],

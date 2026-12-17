@@ -16,10 +16,7 @@ import (
 // listings. Saved agent names are re-resolved. This read path filters the view
 // only; actual session restore owns persistence of a cleaned selection.
 func LoadSessionManager(ctx context.Context, cfg *config.Config, store session.Store, sessionID, defaultAgent string) (*mcp.Manager, string, error) {
-	connections, err := mcp.LoadConfig()
-	if err != nil {
-		return nil, "", fmt.Errorf("load MCP connections: %w", err)
-	}
+	var err error
 	setting, agentName := "", defaultAgent
 	var sess *session.Session
 	if store != nil && strings.TrimSpace(sessionID) != "" {
@@ -39,9 +36,9 @@ func LoadSessionManager(ctx context.Context, cfg *config.Config, store session.S
 		}
 		identity = agents.PolicyIdentity(resolved)
 	}
-	manager := mcp.NewManagerWithConfig(connections, mcp.WithPolicyIdentity(identity))
-	if err := manager.RefreshPolicy(); err != nil {
-		return nil, "", err
+	manager := mcp.NewUnloadedManager(mcp.WithPolicyIdentity(identity))
+	if err := ProxyLoader(cfg, nil)(manager); err != nil {
+		return nil, "", fmt.Errorf("load MCP connections: %w", err)
 	}
 	cleaned := strings.Join(manager.FilterSelection(ParseServerList(setting)), ",")
 

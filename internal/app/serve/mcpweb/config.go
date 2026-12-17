@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"sort"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/term-llm/term-llm/internal/app/serve/wire"
+	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/linkeddevices"
 	"github.com/term-llm/term-llm/internal/mcp"
 	mcpoauth "github.com/term-llm/term-llm/internal/mcp/oauth"
@@ -18,6 +20,7 @@ import (
 
 type Handler struct {
 	Registry        RegistrySearcher
+	ProxyServers    func() map[string]config.ProxyMCPServer
 	MutationAllowed func(http.ResponseWriter, *http.Request) bool
 }
 
@@ -105,6 +108,9 @@ func (s Handler) Catalogue(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		wire.WriteOpenAIError(w, 500, "server_error", "MCP configuration unavailable")
 		return
+	}
+	if !linked && s.ProxyServers != nil {
+		cfg.AddProxyServers(s.ProxyServers())
 	}
 	query := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
 	response := CatalogueResponse{Servers: mcpBundledCatalogue(query, cfg.Servers)}
@@ -314,23 +320,33 @@ func (s Handler) Servers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	response := AddResponse{Name: name, Transport: cfg.TransportType(), ConfigPath: path, NeedsInput: needsInput}
-	writeInstallation(w, response, cfg, req.DryRun)
+	s.writeInstallation(w, response, cfg, req.DryRun)
 }
 
-func writeInstallation(w http.ResponseWriter, response AddResponse, cfg mcp.ServerConfig, dryRun bool) {
+func (s Handler) writeInstallation(w http.ResponseWriter, response AddResponse, cfg mcp.ServerConfig, dryRun bool) {
+	// An installation must not silently redirect a saved selection, especially
+	// when a linked device names its own server after a host-only Bridge mount.
+	exists := func(current *mcp.Config) bool {
+		if s.ProxyServers != nil {
+			current = &mcp.Config{Servers: maps.Clone(current.Servers)}
+			current.AddProxyServers(s.ProxyServers())
+		}
+		_, found := current.Servers[response.Name]
+		return found
+	}
 	if dryRun {
 		current, err := mcp.LoadConfig()
 		if err != nil {
 			wire.WriteOpenAIError(w, 500, "server_error", "MCP configuration unavailable")
 			return
 		}
-		_, response.Exists = current.Servers[response.Name]
+		response.Exists = exists(current)
 		wire.WriteJSON(w, 200, response)
 		return
 	}
 	duplicate := errors.New("MCP server exists")
 	err := mcp.UpdateConfig(func(current *mcp.Config) error {
-		if _, exists := current.Servers[response.Name]; exists {
+		if exists(current) {
 			return duplicate
 		}
 		current.AddServer(response.Name, cfg)

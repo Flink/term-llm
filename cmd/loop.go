@@ -484,7 +484,7 @@ func enableLoopMCP(ctx context.Context, cmd *cobra.Command, cfg *config.Config, 
 	mcpOpts := &MCPOptions{
 		PolicyIdentity:    agents.PolicyIdentity(agent),
 		ImplicitSelection: !cmd.Flags().Changed("mcp"),
-		LoadConfig:        mcpstart.OverlayLoader(overlay, nil),
+		LoadConfig:        mcpstart.ProxyLoader(cfg, nil),
 		Overlay:           overlay,
 		Provider:          provider,
 		YoloMode:          resolvedYolo,

@@ -56,7 +56,6 @@ func Run(ctx context.Context, args []string, opts Options, deps Dependencies) er
 	if err != nil {
 		return err
 	}
-	loadMCP := mcpstart.OverlayLoader(mcpOverlay, deps.LoadMCPConfig)
 	if opts.Timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, opts.Timeout)
@@ -67,6 +66,7 @@ func Run(ctx context.Context, args []string, opts Options, deps Dependencies) er
 	if err != nil {
 		return err
 	}
+	loadMCP := mcpstart.ProxyLoader(cfg, mcpstart.OverlayLoader(mcpOverlay, deps.LoadMCPConfig))
 	if deps.ResolveApproval == nil {
 		return fmt.Errorf("ask approval resolver is required")
 	}

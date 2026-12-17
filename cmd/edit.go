@@ -306,7 +306,7 @@ func enableEditMCP(ctx context.Context, cmd *cobra.Command, cfg *config.Config, 
 	eng := newEngine(provider, cfg)
 	mcpOpts := &MCPOptions{
 		ImplicitSelection: !cmd.Flags().Changed("mcp"),
-		LoadConfig:        mcpstart.OverlayLoader(overlay, nil),
+		LoadConfig:        mcpstart.ProxyLoader(cfg, nil),
 		Overlay:           overlay,
 		Provider:          provider,
 		YoloMode:          resolvedYolo,

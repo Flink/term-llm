@@ -20,5 +20,5 @@ func (h mcpHTTPHostAdapter) MCPOAuthSignedOut(sessionID string) {
 }
 
 func (s *serveServer) mcpHTTP() *mcpweb.Web {
-	return mcpweb.NewWeb(s.mcpRegistry, mcpHTTPHostAdapter{server: s}, mcpweb.WebConfig{PublicURL: s.cfg.publicURL, BasePath: s.cfg.basePath, RequireAuth: s.cfg.requireAuth})
+	return mcpweb.NewWeb(s.mcpRegistry, mcpHTTPHostAdapter{server: s}, mcpweb.WebConfig{PublicURL: s.cfg.publicURL, BasePath: s.cfg.basePath, RequireAuth: s.cfg.requireAuth, ProxyServers: s.cfgRef.ProxyMCPServers})
 }

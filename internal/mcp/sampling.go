@@ -68,8 +68,9 @@ func (h *SamplingHandler) Handle(ctx context.Context, serverName string, req *mc
 	approved := h.approvedServers[serverName]
 	h.mu.Unlock()
 
-	// Check if sampling is enabled for this server
-	if !config.Sampling.IsSamplingEnabled() {
+	// Check if sampling is enabled for this server. Runtime proxy servers
+	// never use sampling.
+	if config.IsProxy() || !config.Sampling.IsSamplingEnabled() {
 		return nil, fmt.Errorf("sampling is disabled for server %s", serverName)
 	}
 

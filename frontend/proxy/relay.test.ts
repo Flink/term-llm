@@ -152,8 +152,9 @@ it('sets up a relay from the picker, validates before saving, and displays curat
   fireEvent.change(getByLabelText(root, 'Client token header', { exact: true }), {
     target: { value: 'Api-Key' },
   });
-  fill(root, 'Upstream key header', 'Api-Key');
-  fill(root, 'Upstream key prefix', '');
+  expect(getByLabelText(root, 'Upstream key format')).toHaveValue('relay');
+  expect(getByLabelText(root, 'Client token prefix')).not.toBeVisible();
+  expect(getByLabelText(root, 'Upstream key header')).not.toBeVisible();
   fill(root, 'Upstream key value', 'one-time-input');
   click(root, 'Add fixed header');
   fill(root, 'Fixed header name', 'X-Tenant');
@@ -190,6 +191,36 @@ it('sets up a relay from the picker, validates before saving, and displays curat
   expect(getByLabelText(root, 'Upstream key value')).toHaveValue('');
 });
 
+it('keeps custom upstream credentials independent across client and source changes', () => {
+  const { root, api } = setup();
+  const create = vi.spyOn(api, 'createProvider').mockResolvedValue({ revision: 5 });
+  click(root, 'Add provider');
+  click(getByRole(root, 'region', { name: 'Relay' }), 'Relay to an HTTPS API');
+  fill(root, 'Relay name', 'custom-test');
+  fill(root, 'Upstream base URL', 'https://example.test');
+  fill(root, 'Allow entries', 'GET /*');
+  const choose = (label: string, value: string) =>
+    fireEvent.change(getByLabelText(root, label), { target: { value } });
+  choose('Upstream key format', 'custom');
+  expect(getByLabelText(root, 'Upstream key header')).toBeVisible();
+  fill(root, 'Upstream key header', 'X-Service');
+  fill(root, 'Upstream key prefix', 'Key ');
+  choose('Upstream key source', 'exchange');
+  choose('Client token header', 'X-Api-Key');
+  choose('Upstream key source', 'new');
+  fill(root, 'Upstream key value', 'one-time-input');
+  submit(root, 'Create relay');
+  expect(create).toHaveBeenCalledWith(
+    4,
+    expect.objectContaining({
+      route: expect.objectContaining({
+        caller_auth: { header: 'X-Api-Key', prefix: '' },
+        set_headers: { 'X-Service': { secret: 'custom-test', prefix: 'Key ' } },
+      }),
+    }),
+  );
+});
+
 it('groups relays and offers relay-only connection settings and masked dry run', async () => {
   const { root, api, context } = setup();
   expect(
@@ -202,6 +233,8 @@ it('groups relays and offers relay-only connection settings and masked dry run',
   const connection = openTab(root, 'Connection');
   click(connection, 'Edit forum-route');
   expect(getByLabelText(connection, 'Stored secret')).toHaveValue('private-secret-ref');
+  expect(getByLabelText(connection, 'Client token header')).toHaveValue('custom');
+  expect(getByLabelText(connection, 'Upstream key format')).toHaveValue('custom');
   expect(getByLabelText(connection, 'Upstream key prefix')).toHaveValue('');
   const config = vi.spyOn(api, 'config').mockResolvedValue();
   fill(connection, 'Rate limit per client per minute', '42');
@@ -379,6 +412,7 @@ it('sends a one-click GET from the Test tab with preselected approved client and
   );
   expect(getByRole(testPanel, 'status')).toHaveTextContent('✓ HTTP 200 OK');
   expect(getByRole(testPanel, 'status')).toHaveTextContent('140 ms');
+  expect(getByRole(testPanel, 'status')).toHaveTextContent('GET https://forum.example.test/api/t/');
   // Dots update in place while keeping the manual result visible.
   expect(root.querySelector('.provider-detail-title .provider-dot')).toHaveClass(
     'provider-dot-green',
@@ -500,12 +534,8 @@ it('creates a relay backed by a matching credential exchange with fixed Authoriz
 
   // Switching to credential exchange fixes Authorization: Bearer and filters by matching origin.
   fireEvent.change(getByLabelText(root, 'Upstream key source'), { target: { value: 'exchange' } });
-  const headerInput = getByLabelText(root, 'Upstream key header') as HTMLInputElement;
-  const prefixInput = getByLabelText(root, 'Upstream key prefix') as HTMLInputElement;
-  expect(headerInput).toHaveValue('Authorization');
-  expect(prefixInput).toHaveValue('Bearer ');
-  expect(headerInput).toHaveAttribute('readonly');
-  expect(prefixInput).toHaveAttribute('readonly');
+  expect(getByLabelText(root, 'Upstream key format')).not.toBeVisible();
+  expect(getByLabelText(root, 'Upstream key header')).not.toBeVisible();
 
   const exchangeSelect = getByLabelText(root, 'Credential exchange') as HTMLSelectElement;
   expect([...exchangeSelect.options].map((o) => o.value)).toEqual(['', 'analytics-reader']);
@@ -619,8 +649,7 @@ it('displays and preserves exchange references on relay detail and edit', async 
   click(connection, 'Edit bigquery');
   expect(getByLabelText(connection, 'Upstream key source')).toHaveValue('exchange');
   expect(getByLabelText(connection, 'Credential exchange')).toHaveValue('analytics-reader');
-  expect(getByLabelText(connection, 'Upstream key header')).toHaveValue('Authorization');
-  expect(getByLabelText(connection, 'Upstream key prefix')).toHaveValue('Bearer ');
+  expect(getByLabelText(connection, 'Upstream key format')).not.toBeVisible();
 
   fill(connection, 'Rate limit per client per minute', '60');
   submit(connection, 'Save relay');

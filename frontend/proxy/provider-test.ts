@@ -474,7 +474,7 @@ function buildGetPanel(
   form.append(hintLine);
 
   const output = el('div');
-  output.className = 'provider-note';
+  output.className = 'provider-note get-result';
   output.setAttribute('role', 'status');
 
   let seq = 0;

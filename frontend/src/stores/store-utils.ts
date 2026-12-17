@@ -76,6 +76,7 @@ export const normalizeMCPState = (value: unknown): { servers: MCPServer[]; enabl
       return {
         name,
         configured: server.configured !== false,
+        ...(server.proxy ? { proxy: true } : {}),
         enabled: serverEnabled,
         status: String(server.status || (serverEnabled ? 'ready' : 'stopped')).trim() || 'stopped',
         error: String(server.error || '').trim(),

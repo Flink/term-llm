@@ -247,8 +247,10 @@ Before starting:
    the popup is blocked, continue in the same browser. Return to Bridge to
    review the proposed sign-in and give it a label. The label is not a verified
    identity. Replacing a sign-in clears **every** client approval for that server.
-3. Under **Access**, create a dedicated client for each application. Save the
-   token when it is shown. In the consuming app use the **Client config** URL
+3. Under **Access**, approve the application's existing client or create a
+   dedicated client and save the token when it is shown. For term-llm, see
+   [automatic discovery](/guides/mcp-servers/#use-a-server-approved-in-bridge).
+   For other clients use the **Client config** URL
    (`https://your-bridge.example/mcp/<id>/`) with Streamable HTTP. Paste the
    raw token in a bearer-token field, **or** set a custom `Authorization` header
    to `Bearer ` followed by the token. Do not use both, send the app secret, or
@@ -1050,6 +1052,17 @@ proxy:
   token: file:///run/secrets/proxy-client-token
   tag: laptop
 ```
+
+To use **only** a remote MCP provider through Bridge while keeping inference
+local or direct, add `providers: [mcp:hubspot]` inside `proxy:` (replace `hubspot`
+with the provider ID). The `mcp:` prefix selects only that mount and keeps the
+configuration valid if it is paused or revoked. Bare IDs also work while
+advertised, but can also select a same-named built-in provider and unknown
+bare names are rejected. Run `term-llm mcp list` and `term-llm mcp info hubspot`.
+Both the client and Bridge must support MCP discovery. With an older Bridge,
+use the manual Client config instructions or upgrade it. When `proxy.url` is an
+HTTP loopback tunnel to Bridge, term-llm dials the tunnel and presents Bridge's
+advertised public Host for MCP requests. The tunnel must preserve this Host.
 
 - `proxy.tag` is an optional label for this client, useful when clients share a
   token. Tagged requests appear as `<client> · <tag>` in the proxy's **By client**

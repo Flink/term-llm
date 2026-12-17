@@ -47,6 +47,10 @@ type ServerConfig struct {
 
 	// Sampling configuration
 	Sampling *SamplingConfig `json:"sampling,omitempty"`
+
+	// Runtime-only proxy connection state. It is set only by AddProxyServers
+	// and is never serialized, logged, or loaded from mcp.json.
+	proxy *proxyBinding
 }
 
 // AvailableToDevice limits a peer to explicitly shared or self-installed connections.

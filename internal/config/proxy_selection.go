@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/term-llm/term-llm/internal/proxyprofile"
 )
@@ -74,6 +75,7 @@ type proxySelection struct {
 	providers map[string]bool
 	aliases   map[string]bool
 	profiles  map[string]bool
+	mcp       map[string]bool
 }
 
 func expandProxyProfile(names map[string]bool, id string) {
@@ -92,8 +94,20 @@ func (s proxySelection) includes(p proxyDiscoveredProvider, r proxyDiscoveredRou
 }
 
 func (c *Config) proxyProviderSelection(catalog *proxyDiscoveryCatalog) (proxySelection, error) {
-	selected := proxySelection{all: c.Proxy.Providers == nil, providers: map[string]bool{}, aliases: map[string]bool{}, profiles: map[string]bool{}}
+	selected := proxySelection{all: c.Proxy.Providers == nil, providers: map[string]bool{}, aliases: map[string]bool{}, profiles: map[string]bool{}, mcp: map[string]bool{}}
 	for _, name := range c.Proxy.Providers {
+		// A qualified MCP selector can outlive its grant. Never use it to
+		// opt a same-named inference provider into proxy routing.
+		if id, ok := strings.CutPrefix(name, "mcp:"); ok && proxyRouteName.MatchString(id) {
+			selected.mcp[id] = true
+			continue
+		}
+		_, advertisedMCP := catalog.MCPServers[name]
+		if advertisedMCP {
+			// Preserve the existing fail-closed routing of a built-in profile
+			// even when a Bridge mount has the same name.
+			selected.mcp[name] = true
+		}
 		if provider, ok := catalog.Providers[name]; ok {
 			selected.providers[name] = true
 			if provider.Family == "classification" {
@@ -124,7 +138,9 @@ func (c *Config) proxyProviderSelection(catalog *proxyDiscoveryCatalog) (proxySe
 				continue
 			}
 		}
-		return selected, fmt.Errorf("proxy.providers entry %q is not a known provider or integration", name)
+		if !advertisedMCP {
+			return selected, fmt.Errorf("proxy.providers entry %q is not a known provider or integration", name)
+		}
 	}
 	return selected, nil
 }
@@ -154,14 +170,20 @@ func (c *Config) directProxyExceptions(catalog *proxyDiscoveryCatalog) (map[stri
 		_, configured := c.Providers[name]
 		_, classifier := c.Classify.Providers[name]
 		_, discovered := catalog.Providers[name]
-		if seen[name] || !(profile || builtinName || configured || classifier || discovered) {
+		_, mcp := catalog.MCPServers[name]
+		id, qualified := strings.CutPrefix(name, "mcp:")
+		if seen[name] || !(profile || builtinName || configured || classifier || discovered || mcp || qualified && proxyRouteName.MatchString(id)) {
 			return nil, fmt.Errorf("proxy.direct must contain unique known integration names")
 		}
 		seen[name] = true
-		expandProxyProfile(direct, name)
-		if p, ok := proxyprofile.ForProvider(builtin.Type); ok {
-			expandProxyProfile(direct, p.ID)
+		if profile || builtinName {
+			expandProxyProfile(direct, name)
+			if p, ok := proxyprofile.ForProvider(builtin.Type); ok {
+				expandProxyProfile(direct, p.ID)
+			}
+			continue
 		}
+		direct[name] = true
 	}
 	return direct, nil
 }

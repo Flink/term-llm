@@ -164,6 +164,42 @@ function connectionDiagram(server: ProxyMCPServer, ready: boolean): HTMLElement 
   return diagram;
 }
 
+function termLLMQuickStart(server: ProxyMCPServer, context: UIContext): HTMLElement {
+  const infoCommand = `term-llm mcp info ${server.id}`;
+  const chatCommand = `term-llm chat --mcp ${server.id}`;
+  const hints = el(
+    'ul',
+    el(
+      'li',
+      'If a local MCP server already uses the same name, run ',
+      el('code', 'term-llm mcp list'),
+      ' to see the actual name.',
+    ),
+    el(
+      'li',
+      'If the client sets ',
+      el('code', 'proxy.providers'),
+      ', add ',
+      el('code', `mcp:${server.id}`),
+      '.',
+    ),
+  );
+  hints.className = 'mcp-quickstart-hints';
+  const block = el(
+    'div',
+    el('h4', 'term-llm quick start'),
+    el(
+      'p',
+      'Approved MCP servers are discovered automatically by term-llm clients already using Bridge. Inspect this server’s tools, or select it explicitly for a chat:',
+    ),
+    copyCodeRow(infoCommand, 'Copy info command', context, 'MCP info command copied.'),
+    copyCodeRow(chatCommand, 'Copy chat command', context, 'MCP chat command copied.'),
+    hints,
+  );
+  block.className = 'mcp-quickstart';
+  return block;
+}
+
 export function mcpProviderDetail(group: ProviderGroup, deps: MCPDetailDeps): HTMLElement {
   const server = group.mcp!;
   const { state, api, context, readonly, componentContext } = deps;
@@ -1091,6 +1127,7 @@ export function mcpProviderDetail(group: ProviderGroup, deps: MCPDetailDeps): HT
       el('h3', 'Connect a client'),
       el('p', 'Clients use their own Bridge tokens. Existing tokens cannot be shown again.'),
       statusBanner,
+      ...(ready && approved.length ? [termLLMQuickStart(server, context)] : []),
       el('h4', 'Streamable HTTP URL'),
       copyCodeRow(server.client_url, 'Copy Bridge client URL', context, 'Client URL copied.'),
       el('h4', 'Authentication'),

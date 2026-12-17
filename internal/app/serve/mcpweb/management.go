@@ -51,5 +51,5 @@ func (s Handler) installLinkedMCP(w http.ResponseWriter, r *http.Request, instal
 	// deferred configuration into a delegated connection.
 	disabled := false
 	cfg = mcp.ServerConfig{Type: "http", URL: cfg.URL, LinkedInstaller: installer, Sampling: &mcp.SamplingConfig{Enabled: &disabled}}
-	writeInstallation(w, AddResponse{Name: name, Transport: cfg.TransportType()}, cfg, req.DryRun)
+	s.writeInstallation(w, AddResponse{Name: name, Transport: cfg.TransportType()}, cfg, req.DryRun)
 }

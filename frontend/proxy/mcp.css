@@ -284,6 +284,49 @@ button.route-preset-clear {
   border-top: 1px solid var(--border);
 }
 
+.mcp-quickstart {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.8rem 0.9rem;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+}
+
+.mcp-quickstart h4 {
+  margin: 0;
+  font-size: 0.9rem;
+}
+
+.mcp-quickstart > p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.84rem;
+  line-height: 1.45;
+}
+
+.mcp-quickstart .mcp-copy-row {
+  background: var(--surface);
+}
+
+.mcp-quickstart-hints {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  margin: 0.1rem 0 0;
+  padding-left: 1.1rem;
+  color: var(--muted);
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
+.mcp-quickstart-hints code {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--text);
+}
+
 .mcp-note {
   padding: 0.65rem 0.8rem;
   background: var(--surface-2);

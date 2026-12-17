@@ -807,8 +807,35 @@ button.provider-list-item[aria-current='true'] {
 }
 
 .test-get .field {
-  flex: 1 1 10rem;
+  flex: 1 1 8rem;
   margin: 0;
+}
+
+.test-get :is(input, select, button) {
+  height: 44px;
+}
+
+.get-result:not(:empty) {
+  margin-top: 0.8rem;
+  padding: 0.7rem;
+  background: var(--surface-2);
+  border-radius: var(--radius-md);
+  overflow-wrap: anywhere;
+}
+
+.get-result .actions {
+  margin: 0;
+  gap: 0.25rem;
+}
+
+.get-result span {
+  margin: 0 0 0 auto;
+}
+
+.get-result code {
+  flex-basis: 100%;
+  font-size: 0.75rem;
+  color: var(--text);
 }
 
 .test-pass {

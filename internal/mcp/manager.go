@@ -66,6 +66,7 @@ type Manager struct {
 	reloadUnregister  func()
 	config            *Config
 	overlay           *ConfigOverlay
+	proxyServers      map[string]config.ProxyMCPServer
 	clients           map[string]*Client
 	statuses          map[string]*ServerState
 	startups          map[string]*serverStartup
@@ -136,9 +137,20 @@ func (m *Manager) LoadConfig() error {
 			cfg.Servers[name] = cloneServerConfig(overlay.Servers[name])
 		}
 	}
+	if overlay == nil || !overlay.Strict {
+		cfg.AddProxyServers(m.proxyServersSnapshot())
+	}
 	m.mu.Lock()
+	defer m.mu.Unlock()
+	// Reload does not replace live clients. Never publish a different Bridge
+	// identity (or a locally shared replacement) under a running client's name.
+	for name, client := range m.clients {
+		before, after := client.config.proxy, cfg.Servers[name].proxy
+		if (before == nil) != (after == nil) || before != nil && *before != *after {
+			return fmt.Errorf("MCP server %q changed Bridge binding; disable it or restart before reloading", name)
+		}
+	}
 	m.config = cfg
-	m.mu.Unlock()
 	return nil
 }
 
@@ -312,7 +324,7 @@ func (m *Manager) AvailableServers() []string {
 	names := m.config.ServerNames()
 	allowed := names[:0]
 	for _, name := range names {
-		if m.policyError(name) == nil {
+		if m.policyErrorFor(name, m.config.Servers[name]) == nil {
 			allowed = append(allowed, name)
 		}
 	}
@@ -378,11 +390,11 @@ func (m *Manager) Enable(ctx context.Context, name string) error {
 		m.mu.Unlock()
 		return fmt.Errorf("no MCP configuration loaded")
 	}
-	if err := m.policyError(name); err != nil {
+	serverCfg, ok := m.config.Servers[name]
+	if err := m.policyErrorFor(name, serverCfg); err != nil {
 		m.mu.Unlock()
 		return err
 	}
-	serverCfg, ok := m.config.Servers[name]
 	if !ok {
 		m.mu.Unlock()
 		return fmt.Errorf("unknown MCP server: %s", name)
@@ -398,14 +410,16 @@ func (m *Manager) Enable(ctx context.Context, name string) error {
 
 	// Create client and set status to starting.
 	client := NewClient(name, serverCfg)
-	client.oauthCoordinator = m.oauthCoordinatorFor(serverCfg)
+	if !serverCfg.IsProxy() {
+		client.oauthCoordinator = m.oauthCoordinatorFor(serverCfg)
+	}
 	client.maxToolsPerServer = m.maxToolsPerServer
 	client.SetCatalogueChangeHandler(func(oldSnapshot, newSnapshot *ToolSnapshot, err error) {
 		m.handleCatalogueChange(name, client, oldSnapshot, newSnapshot, err)
 	})
 
-	// Set sampling handler if available
-	if m.samplingHandler != nil {
+	// Set sampling handler if available. Proxy servers never sample.
+	if m.samplingHandler != nil && !serverCfg.IsProxy() {
 		client.SetSamplingHandler(m.samplingHandler)
 		// Register server config with handler for per-server settings
 		m.samplingHandler.SetServerConfig(name, serverCfg)
@@ -652,6 +666,9 @@ func (m *Manager) CancelOAuth(name, flowID string) error {
 	if !ok {
 		return fmt.Errorf("unknown MCP server: %s", name)
 	}
+	if server.IsProxy() {
+		return fmt.Errorf("MCP server %s does not use automatic OAuth", name)
+	}
 	if !m.oauthCoordinatorFor(server).Cancel(server.URL, flowID) {
 		return fmt.Errorf("OAuth flow is not pending")
 	}
@@ -696,6 +713,9 @@ func (m *Manager) oauthCoordinatorFor(server ServerConfig) *mcpoauth.Coordinator
 }
 
 func automaticOAuthForServer(server ServerConfig) bool {
+	if server.IsProxy() {
+		return false
+	}
 	if server.OAuth != nil && server.OAuth.Disabled {
 		return false
 	}
