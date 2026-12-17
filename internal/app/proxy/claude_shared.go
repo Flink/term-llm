@@ -202,7 +202,16 @@ func (s *Service) boundNativeAccess(ctx context.Context, key [32]byte, account s
 	if err != nil || !check(a) {
 		return a, "", errAccountUnavailable
 	}
-	if rejected == 0 && a.State == "ready" && a.refresh.RejectedGeneration != a.Generation && a.ExpiresAt > time.Now().Add(time.Minute).Unix() {
+	// A worker can disconnect after a 401. Do not let a failed fence write
+	// make that generation eligible for fallback on the next request.
+	if rejected != 0 && rejected == a.Generation {
+		s.accountRejected.Store(a.Name, rejected)
+	}
+	window := time.Minute
+	if a.Kind == claudeProxyProvider.kind {
+		window = 5 * time.Minute
+	}
+	if rejected == 0 && a.State == "ready" && !s.accountGenerationRejected(a) && a.ExpiresAt > time.Now().Add(window).Unix() {
 		secret, err := claudeSharedSecret(key, a)
 		return a, secret.Access, err
 	}
@@ -221,28 +230,28 @@ func (s *Service) boundNativeAccess(ctx context.Context, key [32]byte, account s
 	}
 	now := time.Now()
 	if rejected != 0 && a.Generation != rejected {
-		if a.refresh.RejectedGeneration == a.Generation {
+		if s.accountGenerationRejected(a) || a.ExpiresAt <= now.Unix() {
 			return a, "", errAccountRefreshLimited
 		}
 		return a, secret.Access, nil
 	}
-	if rejected == 0 && a.refresh.RejectedGeneration != a.Generation && a.ExpiresAt > now.Add(time.Minute).Unix() {
+	if rejected == 0 && !s.accountGenerationRejected(a) && a.ExpiresAt > now.Add(window).Unix() {
 		return a, secret.Access, nil
 	}
 	if a.refresh.RetryAfter > now.UnixMilli() || a.refresh.LastSuccess > now.Add(-time.Minute).UnixMilli() {
-		if rejected != 0 && a.refresh.RejectedGeneration != a.Generation {
+		if s.accountGenerationRejected(a) && a.refresh.RejectedGeneration != a.Generation {
 			next := a
 			next.refresh.RejectedGeneration = a.Generation
 			if err := s.store.changeClaudeSharedAccount(ctx, a, next); err != nil {
 				return a, "", errAccountUnavailable
 			}
 		}
-		if rejected == 0 && a.refresh.RejectedGeneration != a.Generation && a.ExpiresAt > now.Unix() {
+		if rejected == 0 && !s.accountGenerationRejected(a) && a.ExpiresAt > now.Unix() {
 			return a, secret.Access, nil
 		}
 		return a, "", errAccountRefreshLimited
 	}
-	if rejected != 0 && a.Kind == agyProxyProvider.kind {
+	if s.accountGenerationRejected(a) {
 		a.refresh.RejectedGeneration = a.Generation
 	}
 	return s.rotateClaudeShared(ctx, key, a, secret)
@@ -252,20 +261,22 @@ func (s *Service) rotateClaudeShared(ctx context.Context, key [32]byte, a accoun
 	fence := a
 	fence.State = "refreshing"
 	provider := nativeProviderForKind(a.Kind)
-	// Google installed-app refresh tokens are reusable. Persist the cooldown and
-	// any 401 rejection before sending, even if the proxy exits mid-exchange.
+	// A lost rotation result may mean Claude consumed the refresh token.
+	// Keep custody sealed for operator recovery; only Google can retry it.
+	fence.refresh.RejectedGeneration = a.Generation
+	fence.refresh.Failure = "interrupted"
+	fence.refresh.HTTPStatus = 0
+	fence.Updated = time.Now().UnixMilli()
 	if provider == agyProxyProvider {
-		// An interrupted exchange has no confirmed outcome. Allow a later
-		// refresh, never fallback to the old access token after restart.
-		fence.refresh.RejectedGeneration = a.Generation
-		fence.refresh.Failure = "interrupted"
 		fence.deferRefresh(time.Now())
+	} else {
+		fence.refresh.RetryAfter = 0
 	}
 	if err := s.store.changeClaudeSharedAccount(ctx, a, fence); err != nil {
 		return a, "", errAccountUnavailable
 	}
-	// A rotating credential may be consumed even if a worker disconnects. Fence
-	// before sending; Claude must never replay an ambiguous exchange on restart.
+	// A rotating credential may be consumed even if a worker disconnects. Finish
+	// the exchange independently of the triggering request.
 	own, cancel := context.WithTimeout(context.WithoutCancel(ctx), claudeVaultOAuthTimeout)
 	defer cancel()
 	contentType, body := nativeRefreshRequest(provider, secret)
@@ -273,13 +284,16 @@ func (s *Service) rotateClaudeShared(ctx context.Context, key [32]byte, a accoun
 	commit, finish := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer finish()
 	if err != nil {
-		if failure, ok := err.(nativeoauth.Failure); ok && provider == agyProxyProvider {
-			return s.deferGoogleRefresh(commit, a, fence, secret, failure)
+		failure, ok := err.(nativeoauth.ExchangeError)
+		if !ok {
+			return a, "", errAccountUnavailable
+		}
+		if failure.Retryable(provider == claudeProxyProvider) {
+			a.refresh.Failure, a.refresh.HTTPStatus = string(failure.Reason), failure.Status
+			return s.deferNativeRefresh(commit, a, fence, secret, failure.Retry)
 		}
 		failed := fence
-		if provider == agyProxyProvider {
-			failed.refresh = accountRefreshState{Failure: "login_required"}
-		}
+		failed.refresh = accountRefreshState{Failure: "login_required", HTTPStatus: failure.Status}
 		failed.State, failed.claudeSharedCipher, failed.ExpiresAt = "needs_login", nil, 0
 		failed.Updated = time.Now().UnixMilli()
 		s.mu.Lock()
@@ -295,6 +309,7 @@ func (s *Service) rotateClaudeShared(ctx context.Context, key [32]byte, a accoun
 	if err := sealNativeAccount(key, &next, reply, secret.ClientSecret); err != nil || s.store.changeClaudeSharedAccount(commit, fence, next) != nil {
 		return a, "", errAccountUnavailable
 	}
+	s.accountRejected.CompareAndDelete(a.Name, a.Generation)
 	return next, reply.AccessToken, nil
 }
 
@@ -311,15 +326,16 @@ func nativeRefreshRequest(provider *nativeProxyProvider, secret claudeVaultPriva
 	return "application/json", body
 }
 
-func (s *Service) deferGoogleRefresh(ctx context.Context, a, fence accountRecord, secret claudeVaultPrivate, failure nativeoauth.Failure) (accountRecord, string, error) {
+func (s *Service) deferNativeRefresh(ctx context.Context, a, fence accountRecord, secret claudeVaultPrivate, retry time.Duration) (accountRecord, string, error) {
 	next := a
-	next.refresh.Failure = string(failure)
-	next.deferRefresh(time.Now())
+	now := time.Now()
+	next.deferRefresh(now)
+	next.refresh.RetryAfter = max(next.refresh.RetryAfter, now.Add(min(retry, accountRetryMaximum)).UnixMilli())
 	if s.store.changeClaudeSharedAccount(ctx, fence, next) != nil {
 		return a, "", errAccountUnavailable
 	}
 	// Only proactive refresh can fall back. Never send expired or rejected access.
-	if next.refresh.RejectedGeneration != next.Generation && next.ExpiresAt > time.Now().Unix() {
+	if !s.accountGenerationRejected(next) && next.ExpiresAt > time.Now().Unix() {
 		return next, secret.Access, nil
 	}
 	return next, "", errAccountRefreshLimited

@@ -114,8 +114,8 @@ func TestNativeRefreshFailurePolicy(t *testing.T) {
 	for _, tc := range []struct {
 		kind   string
 		status int
-	}{{"agy-bin", 400}, {"agy-bin", 200}, {"claude-bin", 503}} {
-		t.Run(http.StatusText(tc.status), func(t *testing.T) {
+	}{{"agy-bin", 400}, {"agy-bin", 200}, {"claude-bin", 400}, {"claude-bin", 401}} {
+		t.Run(tc.kind+"/"+http.StatusText(tc.status), func(t *testing.T) {
 			s := testService(t)
 			a := usageTestAccount(t, s, tc.kind, "slot", "old-access")
 			f, err := s.nativeForwarder(nativeProviderForKind(tc.kind))

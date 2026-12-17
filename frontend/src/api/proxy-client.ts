@@ -488,6 +488,8 @@ export interface ProxyMCPPending {
   version?: number;
   scope?: string;
   error?: string;
+  /** With status none: this admin has a sign-in that another browser cookie owns. */
+  elsewhere?: boolean;
 }
 
 export interface ProxyMCPTestResult {

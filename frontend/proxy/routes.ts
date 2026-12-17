@@ -192,48 +192,53 @@ export function routesView(
     );
   }
 
+  const showConnection = (id?: string) => {
+    if (id && !composing && !blocked() && groups.some((g) => g.mcp?.id === id)) {
+      prefs.selected = id;
+      prefs.tab = 'connection';
+      syncSidebarSelection?.(id);
+      rerenderDetail?.();
+    }
+  };
+  // Never revert a tracked sign-in to plain "Sign in" without saying why.
+  const reportLost = (id: string | undefined, message: string) => {
+    setMCPPendingState(context, undefined);
+    pendingMCP = undefined;
+    if (id) setMCPNotice(context, id, message);
+    else context.announce(message);
+    showConnection(id);
+  };
   const poller = createMCPPendingPoller(
     api,
     context,
     () => view.isConnected,
     (next) => {
       if (next.status === 'error') {
-        if (next.id) {
-          setMCPNotice(
-            context,
-            next.id,
-            next.error || 'Sign-in did not complete. No changes were made.',
-          );
-        } else if (next.error) {
-          context.announce(next.error);
-        }
-        setMCPPendingState(context, undefined);
-        pendingMCP = undefined;
-        if (next.id && !composing && !blocked() && groups.some((g) => g.mcp?.id === next.id)) {
-          prefs.selected = next.id;
-          prefs.tab = 'connection';
-          syncSidebarSelection?.(next.id);
-          rerenderDetail?.();
-        }
+        reportLost(next.id, next.error || 'Sign-in did not complete. No changes were made.');
         return;
       }
       if (next.status === 'waiting' || next.status === 'review') {
         setMCPPendingState(context, next);
         pendingMCP = next;
-        if (next.id && !composing && !blocked() && groups.some((g) => g.mcp?.id === next.id)) {
-          prefs.selected = next.id;
-          prefs.tab = 'connection';
-          syncSidebarSelection?.(next.id);
-          rerenderDetail?.();
-        }
+        showConnection(next.id);
         return;
       }
-      const hadPending = pendingMCP?.status === 'waiting' || pendingMCP?.status === 'review';
-      setMCPPendingState(context, undefined);
-      pendingMCP = undefined;
-      if (hadPending && !composing && !blocked()) {
-        rerenderDetail?.();
-      }
+      const lost = pendingMCP?.status === 'waiting' || pendingMCP?.status === 'review';
+      if (!lost) return;
+      reportLost(
+        pendingMCP?.id,
+        next.elsewhere
+          ? 'Bridge has this sign-in, but this browser did not send the cookie that links it to this tab, so it cannot be reviewed here. Start sign-in again from this tab.'
+          : 'Bridge no longer has a sign-in for this browser. It expired, a newer sign-in replaced it, or your admin session changed. Start sign-in again.',
+      );
+    },
+    (error) => {
+      if (pendingMCP?.status !== 'waiting' && pendingMCP?.status !== 'review') return;
+      const reason = error instanceof Error && error.message ? ` (${error.message})` : '';
+      reportLost(
+        pendingMCP.id,
+        `Could not check the sign-in status${reason}. Reload this page to check again.`,
+      );
     },
   );
 

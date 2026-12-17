@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -113,6 +114,17 @@ func (c *Controller) pending(r *http.Request, owner Owner) any {
 	defer c.Mu.Unlock()
 	a := c.find(r, owner)
 	if a == nil {
+		// Say when this admin has a live attempt that another browser cookie
+		// owns, so a tab that lost its review cookie doesn't silently revert.
+		for _, other := range c.attempts {
+			if other.owner.ID == owner.ID && time.Now().Before(other.expires) {
+				log.Printf("proxy mcp: %s sign-in pending, but none of the %d review cookies this browser sent matches it", other.id, len(r.CookiesNamed(browserCookie)))
+				return map[string]any{"status": "none", "id": other.id, "elsewhere": true}
+			}
+		}
+		if len(c.attempts) != 0 {
+			log.Printf("proxy mcp: %d sign-ins pending, none for this admin session", len(c.attempts))
+		}
 		return map[string]string{"status": "none"}
 	}
 	result := map[string]any{"id": a.id, "version": a.version, "status": "waiting"}
@@ -172,6 +184,30 @@ func (c *Controller) confirm(w http.ResponseWriter, r *http.Request, v server, i
 	return nil
 }
 
+// Callback outcomes. The landing page receives only one of these fixed
+// results, never a code, state, error text or return URL.
+const (
+	resultReview   = "review"
+	resultError    = "error"
+	resultDeclined = "declined"
+	resultLost     = "lost"
+)
+
+var landingPages = map[string][2]string{
+	"":             {"Return to Bridge", "Check the sign-in result in the original tab. You can close this window."},
+	resultReview:   {"Sign-in received", "Return to the original Bridge tab to review and confirm it within 5 minutes. If that tab does not show the review, reload it. You can close this window."},
+	resultError:    {"Sign-in not completed", "Bridge could not use this sign-in. The server's Connection tab in the original Bridge tab explains why; reload it if it does not. You can close this window."},
+	resultDeclined: {"Authorization declined", "No changes were made. Start sign-in again from Bridge when ready. You can close this window."},
+	resultLost:     {"Sign-in expired", "Bridge discarded this sign-in: it expired, a newer sign-in replaced it, or the Bridge admin session ended. Start sign-in again from Bridge."},
+}
+
+func writeLanding(w http.ResponseWriter, status int, result string) {
+	page := landingPages[result]
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	io.WriteString(w, `<!doctype html><meta name="viewport" content="width=device-width"><title>Bridge sign-in</title><h1>`+page[0]+`</h1><p>`+page[1]+`</p><a href="/_proxy/?tab=routes">Return to Providers</a>`)
+}
+
 // This is not an admin endpoint: a cross-site GET will not carry the Strict
 // admin cookie. The landing page never gets a code, state or return URL.
 func (c *Controller) callback(w http.ResponseWriter, r *http.Request) {
@@ -180,9 +216,16 @@ func (c *Controller) callback(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if r.URL.Path == landing && r.URL.RawQuery == "" {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		io.WriteString(w, `<!doctype html><meta name="viewport" content="width=device-width"><title>Bridge sign-in</title><h1>Return to Bridge</h1><p>Check the sign-in result in the original tab. You can close this window.</p><a href="/_proxy/?tab=routes">Return to Providers</a>`)
+	if r.URL.Path == landing {
+		result, ok := strings.CutPrefix(r.URL.RawQuery, "result=")
+		if r.URL.RawQuery == "" {
+			result, ok = "", true
+		}
+		if _, known := landingPages[result]; !ok || !known {
+			http.NotFound(w, r)
+			return
+		}
+		writeLanding(w, 200, result)
 		return
 	}
 	q, err := url.ParseQuery(r.URL.RawQuery)
@@ -190,19 +233,26 @@ func (c *Controller) callback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid authorization response", 400)
 		return
 	}
-	a, v, creds, ok := c.consume(r, q)
-	if !ok {
-		http.Error(w, "invalid or expired sign-in", 400)
+	a, v, creds, reason := c.consume(r, q)
+	if reason != "" {
+		// Keep the specific reason in the operator log; anyone can reach this URL.
+		log.Printf("proxy mcp: sign-in callback for registration %s rejected: %s", v.registration, reason)
+		writeLanding(w, 400, resultLost)
 		return
 	}
 	setBinding(w, flowCookie, "", v.callbackPath(), -1, http.SameSiteLaxMode)
+	result := resultDeclined
 	if !q.Has("error") {
 		ctx, cancel := context.WithTimeout(c.ctx, 20*time.Second)
 		defer cancel()
 		token, err := Exchange(ctx, c.Client, v.Metadata, creds, v.callback(), q.Get("code"), a.verifier)
-		c.review(a, token, err)
+		if err != nil {
+			// Exchange errors are already sanitized of secrets and upstream bodies.
+			log.Printf("proxy mcp: %s token exchange failed: %v", v.id, err)
+		}
+		result = c.review(a, token, err)
 	}
-	w.Header().Set("Location", landing)
+	w.Header().Set("Location", landing+"?result="+result)
 	w.WriteHeader(303)
 }
 func validResponse(q url.Values) bool {
@@ -213,47 +263,68 @@ func validResponse(q url.Values) bool {
 	}
 	return q.Get("state") != "" && q.Has("code") != q.Has("error") && (q.Get("code") != "" || q.Get("error") != "")
 }
-func (c *Controller) consume(r *http.Request, q url.Values) (*attempt, server, Credentials, bool) {
+
+// consume returns a non-empty reason, for the operator log only, when the
+// callback does not belong to a live attempt.
+func (c *Controller) consume(r *http.Request, q url.Values) (*attempt, server, Credentials, string) {
 	c.Mu.Lock()
 	defer c.Mu.Unlock()
 	reg := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/_proxy/mcp/"), "/callback")
+	unknown := server{registration: reg}
 	a := c.attempts[reg]
-	if a == nil || a.consumed || !time.Now().Before(a.expires) || cookieHash(r, flowCookie) != a.flow || sha256.Sum256([]byte(q.Get("state"))) != a.state {
-		return nil, server{}, Credentials{}, false
+	switch {
+	case a == nil:
+		return nil, unknown, Credentials{}, "no pending sign-in (expired, replaced or Bridge restarted)"
+	case a.consumed:
+		return nil, unknown, Credentials{}, "callback already used"
+	case !time.Now().Before(a.expires):
+		return nil, unknown, Credentials{}, "sign-in expired"
+	case cookieHash(r, flowCookie) != a.flow:
+		return nil, unknown, Credentials{}, "callback cookie missing or from another sign-in"
+	case sha256.Sum256([]byte(q.Get("state"))) != a.state:
+		return nil, unknown, Credentials{}, "state does not match"
 	}
 	v, err := c.load(a.id)
-	if err != nil || v.registration != reg || v.version != a.version || r.URL.Path != v.callbackPath() || (v.RequireIssuer || q.Has("iss")) && q.Get("iss") != v.Issuer {
-		return nil, v, Credentials{}, false
+	if err != nil || v.registration != reg || v.version != a.version || r.URL.Path != v.callbackPath() {
+		return nil, unknown, Credentials{}, "server changed during sign-in"
+	}
+	if (v.RequireIssuer || q.Has("iss")) && q.Get("iss") != v.Issuer {
+		return nil, v, Credentials{}, "issuer does not match"
 	}
 	unlock, valid := a.owner.Lock()
 	defer unlock()
 	if !valid {
 		c.drop(reg)
-		return nil, v, Credentials{}, false
+		return nil, v, Credentials{}, "admin session ended"
 	}
 	a.consumed = true
 	if q.Has("error") {
 		a.problem = "Authorization declined. Start sign-in again when ready."
-		return a, v, Credentials{}, true
+		return a, v, Credentials{}, ""
 	}
 	creds, err := c.credentials(v)
 	if err != nil {
 		c.drop(reg)
-		return nil, v, Credentials{}, false
+		return nil, v, Credentials{}, "client secret unavailable"
 	}
-	return a, v, creds, true
+	return a, v, creds, ""
 }
-func (c *Controller) review(a *attempt, t Token, exchangeErr error) {
+
+// review records the exchange result for the browser's review and returns
+// the callback outcome shown on the landing page.
+func (c *Controller) review(a *attempt, t Token, exchangeErr error) string {
 	c.Mu.Lock()
 	defer c.Mu.Unlock()
 	if c.attempts[a.registration] != a {
-		return
+		log.Printf("proxy mcp: %s sign-in replaced during token exchange", a.id)
+		return resultLost
 	}
 	unlock, valid := a.owner.Lock()
 	defer unlock()
 	if !valid || !time.Now().Before(a.expires) {
 		c.drop(a.registration)
-		return
+		log.Printf("proxy mcp: %s sign-in discarded after token exchange: admin session ended or sign-in expired", a.id)
+		return resultLost
 	}
 	c.expire(a, 5*time.Minute)
 	switch {
@@ -263,5 +334,7 @@ func (c *Controller) review(a *attempt, t Token, exchangeErr error) {
 		a.problem = "Could not obtain a renewable sign-in. Check the app permissions and try again."
 	default:
 		a.candidate = &t
+		return resultReview
 	}
+	return resultError
 }

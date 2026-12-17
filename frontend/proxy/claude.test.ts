@@ -338,6 +338,7 @@ it('offers only shared Claude setup and presents an operator-only launcher', asy
 it.each([
   ['needs_login', 'Sign in to shared subscription'],
   ['refreshing', 'Reconnect'],
+  ['interrupted', 'Reconnect'],
   ['ready', 'Reconnect'],
 ])(
   'uses shared account state %s to show operator and worker actions directly',
@@ -349,6 +350,7 @@ it.each([
 
     expect(action.querySelector('details')).toBeNull();
     expect(getByRole(action, 'button', { name: operatorLabel })).toBeInTheDocument();
+    if (state === 'interrupted') expect(action).toHaveTextContent('Refresh was interrupted');
     expect(queryByRole(action, 'button', { name: 'Add device' }) !== null).toBe(state === 'ready');
     expect(
       providerRouteAction({ ...route, enabled: false }, snapshot, api, context),

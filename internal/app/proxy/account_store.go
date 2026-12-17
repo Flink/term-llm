@@ -210,6 +210,7 @@ func (s *store) interruptAccounts(ctx context.Context) error {
 	return s.accountWrite(ctx, func(tx *sql.Tx) error {
 		_, err := tx.Exec(`UPDATE accounts SET state=CASE
  WHEN kind='copilot' THEN 'ready'
+ WHEN kind='claude-bin' THEN 'interrupted'
  WHEN kind='agy-bin' AND json_extract(data,'$.refresh.failure')='interrupted' THEN 'ready'
  ELSE 'needs_login' END WHERE state='refreshing'`)
 		return err
@@ -219,7 +220,7 @@ func (s *store) interruptAccounts(ctx context.Context) error {
 func (a accountRecord) publicInfo() AccountInfo {
 	info := a.AccountInfo
 	info.RefreshFailure, info.RetryAfter = "", 0
-	if a.Kind == agyProxyProvider.kind && a.State != "refreshing" {
+	if a.claudeShared() && a.State != "refreshing" {
 		switch a.refresh.Failure {
 		case "network", "rate_limited", "issuer_unavailable", "interrupted", "login_required":
 			info.RefreshFailure, info.RetryAfter = a.refresh.Failure, a.refresh.RetryAfter

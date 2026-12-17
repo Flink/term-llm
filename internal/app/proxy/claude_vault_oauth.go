@@ -1,7 +1,6 @@
 package proxy
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -12,7 +11,7 @@ import (
 	"github.com/term-llm/term-llm/internal/app/proxy/nativeoauth"
 )
 
-const claudeVaultMaxBody = 64 << 10
+const claudeVaultMaxBody = nativeoauth.MaxBody
 const claudeVaultOAuthTimeout = 30 * time.Second
 
 // Only an operator enrollment can exchange a code. Client-side refresh only
@@ -68,48 +67,28 @@ func writeNativeOAuthError(w http.ResponseWriter, err error) {
 }
 
 func (s *Service) exchangeNativeOAuth(ctx context.Context, provider *nativeProxyProvider, contentType string, body []byte, previous *claudeVaultRecord) (claudeVaultReply, error) {
-	googleRefresh := previous != nil && provider == agyProxyProvider
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, provider.tokenURL, io.NopCloser(bytes.NewReader(body)))
+	kind := nativeoauth.Enrollment
+	if previous != nil {
+		kind = nativeoauth.ClaudeRefresh
+		if provider == agyProxyProvider {
+			kind = nativeoauth.GoogleRefresh
+		}
+	}
+	data, err := nativeoauth.Exchange(ctx, s.transport, kind, provider.tokenURL, contentType, body)
 	if err != nil {
-		return claudeVaultReply{}, nativeOAuthError{502, "login_required"}
-	}
-	req.Header.Set("Content-Type", contentType)
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Accept-Encoding", "identity")
-	req.ContentLength = int64(len(body))
-	req.GetBody = nil // Never replay a code or rotating refresh, including empty/safe requests.
-	resp, err := s.transport.RoundTrip(req)
-	if err != nil {
-		if resp != nil && resp.Body != nil {
-			resp.Body.Close()
+		if previous != nil {
+			return claudeVaultReply{}, err
 		}
-		if googleRefresh {
-			return claudeVaultReply{}, nativeoauth.Network
+		if e, ok := err.(nativeoauth.ExchangeError); ok && e.Status != 0 && e.Status != 200 {
+			return claudeVaultReply{}, nativeOAuthError{400, "invalid_grant"}
 		}
-		return claudeVaultReply{}, nativeOAuthError{502, "login_required"}
-	}
-	defer resp.Body.Close()
-	// Do not read, log, reflect or follow issuer error/redirect bodies or headers.
-	if googleRefresh {
-		if failure := nativeoauth.TransientStatus(resp.StatusCode); failure != "" {
-			return claudeVaultReply{}, failure
-		}
-	}
-	if resp.StatusCode != 200 || resp.Header.Get("Content-Encoding") != "" {
-		return claudeVaultReply{}, nativeOAuthError{400, "invalid_grant"}
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, claudeVaultMaxBody+1))
-	if err != nil {
-		if googleRefresh {
-			return claudeVaultReply{}, nativeoauth.Network
-		}
-		return claudeVaultReply{}, nativeOAuthError{502, "login_required"}
-	}
-	if len(data) > claudeVaultMaxBody {
 		return claudeVaultReply{}, nativeOAuthError{502, "login_required"}
 	}
 	reply, err := provider.parseVaultReply(data, previous)
 	if err != nil {
+		if previous != nil {
+			return claudeVaultReply{}, nativeoauth.ExchangeError{Reason: nativeoauth.Unavailable, Status: 200}
+		}
 		return claudeVaultReply{}, nativeOAuthError{400, "subscription_login_required"}
 	}
 	return reply, nil

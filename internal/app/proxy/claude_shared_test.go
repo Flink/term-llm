@@ -576,6 +576,9 @@ func TestClaudeSharedRefreshFenceSurvivesRestart(t *testing.T) {
 	}
 	claudeSharedAssertNoSecrets(t, "failed rotation", failed.body)
 	claudeSharedAssertSealed(t, before, w1.Token, w2.Token)
+	if _, err := before.store.db.Exec(`DROP TRIGGER shared_test_reject_refresh_result`); err != nil {
+		t.Fatal(err)
+	}
 	f.server.Close()
 	if err = before.Close(); err != nil {
 		t.Fatal(err)
@@ -586,8 +589,16 @@ func TestClaudeSharedRefreshFenceSurvivesRestart(t *testing.T) {
 	}
 	t.Cleanup(func() { reopened.Close() })
 	f.startProxy(t, reopened)
-	// Reuse the second worker's pre-restart access and trust material. A
-	// freshly discovered worker must ask the operator to connect again.
+	// A successful rotation with no durable result cannot safely be retried.
+	// Keep custody sealed, but do not offer a retry time or a usable binding.
+	accounts, err := reopened.store.accountInfos()
+	if err != nil || len(accounts) != 1 || accounts[0].RefreshFailure != "interrupted" || accounts[0].RetryAfter != 0 || accounts[0].State != "interrupted" {
+		t.Fatalf("missing interrupted refresh fence: %+v, %v", accounts, err)
+	}
+	sealed, err := reopened.store.account(accounts[0].Name)
+	if err != nil || len(sealed.claudeSharedCipher) == 0 {
+		t.Fatal("lost sealed credentials on interruption")
+	}
 	m2.ProxyURL = f.server.URL
 	c2 := claudeSharedNativeClient(t, m2, w2.Token)
 	retry, err := claudeSharedRequest(c2, http.MethodGet, "https://"+claudeAPIHost+"/v1/models", m2.AccessPlaceholder, "")

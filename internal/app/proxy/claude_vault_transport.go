@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"errors"
 	"net/http"
 )
@@ -58,7 +59,9 @@ func (t *accountTransport) claudeVaultRoundTrip(req *http.Request, a accountReco
 		if resp.StatusCode == http.StatusUnauthorized {
 			status := "login-required"
 			// Refresh for the next request; never replay a potentially charged one.
-			_, _, refreshErr := s.claudeSharedAccess(req.Context(), key, scope, a.Generation)
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(req.Context()), claudeVaultOAuthTimeout)
+			_, _, refreshErr := s.claudeSharedAccess(ctx, key, scope, a.Generation)
+			cancel()
 			if refreshErr == nil {
 				status = "refreshed"
 			} else if errors.Is(refreshErr, errAccountRefreshLimited) {

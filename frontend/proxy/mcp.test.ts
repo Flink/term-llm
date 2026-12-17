@@ -420,6 +420,61 @@ describe('MCP OAuth login popup, version bump, polling, resume, review, and conf
     await waitFor(() => expect(refresh).toHaveBeenCalledWith('mcp:team-docs:access'));
   });
 
+  it('explains a sign-in that disappears or cannot be checked instead of silently reverting', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    for (const [next, expected] of [
+      [{ status: 'none', id: 'team-docs', elsewhere: true }, 'did not send the cookie'],
+      [{ status: 'none' }, 'Bridge no longer has a sign-in for this browser'],
+      [new ProxyAPIError(403, 'Forbidden by gateway'), 'Could not check the sign-in status'],
+    ] as const) {
+      const server = mcpServer({ status: 'signin', account: '', version: 4 });
+      const api = new ProxyClient(vi.fn());
+      vi.spyOn(api, 'mcpStart').mockResolvedValue({
+        authorization_url: 'https://auth.example.org/authorize?state=s3',
+        version: 5,
+      });
+      const pendingSpy = vi.spyOn(api, 'mcpPending').mockResolvedValueOnce({ status: 'none' });
+      if (next instanceof Error) pendingSpy.mockRejectedValueOnce(next);
+      else pendingSpy.mockResolvedValueOnce(next);
+      vi.spyOn(window, 'open').mockReturnValue(null);
+      const { context } = makeContext();
+      const root = routesView(makeState({ mcp: [server] }), api, context);
+      document.body.append(root);
+      await waitFor(() => expect(pendingSpy).toHaveBeenCalledTimes(1));
+
+      fireEvent.click(getByRole(root, 'button', { name: 'Sign in' }));
+      await waitFor(() =>
+        expect(getByRole(root, 'heading', { name: 'Waiting for auth.example.org' })).toBeVisible(),
+      );
+      await vi.advanceTimersByTimeAsync(1500);
+      await waitFor(() => expect(root).toHaveTextContent(expected));
+      expect(root.querySelector('.mcp-oauth-panel')).toBeNull();
+      expect(getByRole(root, 'button', { name: 'Retry sign-in' })).toBeVisible();
+      disposeView(root);
+      root.remove();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it('checks a waiting sign-in as soon as the window regains focus', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const server = mcpServer({ status: 'signin', account: '', version: 4 });
+    const api = new ProxyClient(vi.fn());
+    const pendingSpy = vi
+      .spyOn(api, 'mcpPending')
+      .mockResolvedValue({ status: 'waiting', id: 'team-docs', version: 4 });
+    const { context } = makeContext();
+    const root = routesView(makeState({ mcp: [server] }), api, context);
+    document.body.append(root);
+    await waitFor(() => expect(pendingSpy).toHaveBeenCalledTimes(1));
+    pendingSpy.mockResolvedValue({ status: 'review', id: 'team-docs', version: 4 });
+    window.dispatchEvent(new Event('focus'));
+    await waitFor(() =>
+      expect(getByRole(root, 'heading', { name: 'Review your sign-in' })).toBeVisible(),
+    );
+    disposeView(root);
+  });
+
   it('cancels using bumped pending version and cleans up polling on disposeView', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const server = mcpServer({ status: 'signin', account: '', version: 4 });

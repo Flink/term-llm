@@ -194,7 +194,9 @@ export function providerRouteAction(
       ? 'Create a separately revocable device launcher for each worker, or reconnect the shared sign-in.'
       : needsLogin
         ? 'Sign in to the shared subscription from one of your own clients, not a worker.'
-        : 'Shared sign-in is refreshing. You can reconnect from one of your own clients if needed.';
+        : shared.state === 'interrupted'
+          ? 'Refresh was interrupted. Reconnect from one of your own clients to resume access.'
+          : 'Shared sign-in is refreshing. You can reconnect from one of your own clients if needed.';
     const renderControls = () => {
       const parts: HTMLElement[] = [el('p', help)];
       if (provider.setupRequirements) {

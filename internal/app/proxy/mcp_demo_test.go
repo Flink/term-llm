@@ -200,7 +200,7 @@ func (d *demoBridge) signIn() {
 		d.t.Fatal("callback failed")
 	}
 	res.Body.Close()
-	if res.StatusCode != 303 || res.Header.Get("Location") != "/_proxy/mcp/complete" {
+	if res.StatusCode != 303 || res.Header.Get("Location") != "/_proxy/mcp/complete?result=review" {
 		d.t.Fatalf("expected clean callback redirect, got %d", res.StatusCode)
 	}
 	var pending struct {

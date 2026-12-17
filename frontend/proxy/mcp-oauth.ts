@@ -181,12 +181,17 @@ function isTransientPollError(error: unknown): boolean {
   );
 }
 
-/** Polls GET /_proxy/api/mcp/pending only while mounted and visible; always cleans up on stop. */
+/**
+ * Polls GET /_proxy/api/mcp/pending only while mounted and visible; always
+ * cleans up on stop. onFailure reports an active poll that gave up, so the
+ * view never silently stops tracking a sign-in.
+ */
 export function createMCPPendingPoller(
   api: ProxyClient,
   context: UIContext,
   isConnected: () => boolean,
   onUpdate: (pending: ProxyMCPPending) => void,
+  onFailure?: (error: unknown) => void,
 ): MCPPendingPoller {
   let timer: number | undefined;
   let controller: AbortController | undefined;
@@ -251,8 +256,10 @@ export function createMCPPendingPoller(
         schedule();
         return undefined;
       }
+      const wasActive = active;
       active = false;
       clearTimer();
+      if (wasActive) onFailure?.(error);
       return undefined;
     } finally {
       if (controller === requestController) controller = undefined;
@@ -269,6 +276,12 @@ export function createMCPPendingPoller(
     }
   };
   document.addEventListener('visibilitychange', onVisibilityChange);
+  // Returning from the sign-in popup focuses this window, which may not
+  // change visibility (side-by-side windows): check at once, not on the timer.
+  const onFocus = () => {
+    if (!stopped && active && !document.hidden && isConnected()) void pollOnce(false);
+  };
+  window.addEventListener('focus', onFocus);
 
   function startPolling() {
     if (stopped) return;
@@ -287,6 +300,7 @@ export function createMCPPendingPoller(
     stopped = true;
     stopPolling();
     document.removeEventListener('visibilitychange', onVisibilityChange);
+    window.removeEventListener('focus', onFocus);
   }
 
   return {

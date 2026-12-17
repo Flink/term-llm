@@ -152,7 +152,7 @@ function section(title: string, ...children: (Node | string)[]): HTMLElement {
 const refreshReasons = {
   network: 'network error',
   rate_limited: 'rate limit',
-  issuer_unavailable: 'Google temporarily unavailable',
+  issuer_unavailable: 'OAuth provider temporarily unavailable',
   interrupted: 'interrupted exchange',
   login_required: 'sign-in required',
 };

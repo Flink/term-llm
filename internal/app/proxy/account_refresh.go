@@ -18,7 +18,7 @@ import (
 
 // Claude Code's official OAuth token endpoint and client ID are native protocol
 // constants, source-backed by the installed Claude Code client. They are kept
-// for the native backend; the proxy itself never exchanges Claude credentials.
+// for the shared native OAuth exchange.
 const claudeTokenURL = "https://platform.claude.com/v1/oauth/token"
 const claudeClientID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
 
@@ -274,6 +274,7 @@ const accountRetryMaximum = 2 * time.Minute
 var errAccountRefreshLimited = errors.New("account refresh temporarily limited")
 
 type accountRefreshState struct {
+	HTTPStatus         int    `json:"http_status,omitempty"`
 	Failure            string `json:"failure,omitempty"`
 	LastSuccess        int64  `json:"last_success,omitempty"`
 	RetryAfter         int64  `json:"retry_after,omitempty"`

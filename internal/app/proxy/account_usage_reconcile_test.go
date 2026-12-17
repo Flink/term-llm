@@ -33,7 +33,7 @@ func TestAccountFailureRemovesUsageBinding(t *testing.T) {
 					if r.URL.String() != p.tokenURL {
 						t.Errorf("unexpected synthetic request: %s", r.URL.Path)
 					}
-					return nativeUsageFixture(400, ""), nil
+					return nativeUsageFixture(400, `{"error":"invalid_grant"}`), nil
 				}))
 				_, _, err = s.boundNativeAccess(t.Context(), f.ca.vaultKey, a.Name, a.Generation, func(accountRecord) bool { return true }, func() bool { return true })
 				if err == nil {
