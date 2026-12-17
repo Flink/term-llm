@@ -106,7 +106,11 @@ func (s *Service) checkProvider(r *http.Request, snap *snapshot, name string, in
 		transport = custody
 	}
 	target := providercheck.Target{Route: ar.Name, URL: ar.target, Header: ar.headers, Transport: transport}
-	result := providercheck.Run(r.Context(), target, probe, providercheck.AccountErrors{Unavailable: errAccountUnavailable, Limited: errAccountRefreshLimited})
+	accountErrs := providercheck.AccountErrors{Unavailable: errAccountUnavailable, Limited: errAccountRefreshLimited}
+	result := providercheck.Run(r.Context(), target, probe, accountErrs)
+	if chat, ok := providercheck.ChatFallback(probe, snap.config.Providers[name].Client, result); ok && s.routePolicyAllows(ar, chat.Method, "/"+chat.Path) {
+		result = providercheck.MergeChatFallback(result, providercheck.Run(r.Context(), target, chat, accountErrs), chat.Model())
+	}
 	if !ar.usesProviderCredential() && (result.Status == http.StatusUnauthorized || result.Status == http.StatusForbidden) {
 		result.OutcomeOnly = true
 	}

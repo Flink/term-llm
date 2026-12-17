@@ -84,6 +84,8 @@ func prepareOperation(p Probe) (preparedOp, string) {
 	case KindVoices:
 		op.parse = applyVoicesResult
 		return op, ""
+	case KindChat:
+		return prepareChatOp(op, p)
 	default:
 		return preparedOp{}, "Unsupported test operation"
 	}

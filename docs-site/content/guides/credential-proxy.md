@@ -69,7 +69,10 @@ rules. If several conditions apply, the first matching row wins:
 The proxy learns from traffic rather than polling upstreams. Refresh the page
 state to see new activity. A successful request is evidence for the route used,
 not a guarantee that every operation or client works. A change to credentials
-or destination invalidates old evidence; renaming a label does not.
+or destination invalidates old evidence; renaming a label does not. On
+inference providers, a client `GET` refused with a 4xx other than 429 (such as
+a gateway that denies `GET /models`) does not change the dot. Inference requests
+decide it.
 
 **Providers** lists every provider by family with its dot, any reason, and how
 many clients have access; a filter appears once the list is long. Selecting a
@@ -188,7 +191,13 @@ send a request. The available operation depends on the route:
 
 - **Inference** normally lists models without generating a response. A public
   model list proves reachability, not access to a specific model. OpenRouter
-  tests the key directly because its catalog is public.
+  tests the key directly because its catalog is public. Some OpenAI-compatible
+  and vLLM gateways deny or omit `GET /models`. If the list is refused (any 4xx
+  except 429) or unrecognized, and the provider's client config names a model
+  (`model`, else the first `models` or `allowed_models` entry), the test sends
+  one non-streaming chat completion asking that model to "Say 1". Any HTTP 200
+  counts as connected. This uses a little quota, and route policy must allow
+  `POST /chat/completions`.
 - **Classification** asks the classifier to route a short message to Billing
   or Technical. **Search** requests one result. You can change the sample.
   These requests may consume credits or quota, as can an embedding test.

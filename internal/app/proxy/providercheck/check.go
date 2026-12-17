@@ -43,6 +43,7 @@ type Probe struct {
 	Input       string
 
 	profile string
+	model   string
 }
 
 // ForProfile returns the test probe for a route profile. Companion profiles

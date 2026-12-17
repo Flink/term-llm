@@ -140,6 +140,12 @@ func (s *Service) recordDispatchHealth(snap *snapshot, ar activeRoute, custody *
 	if ar.Profile == "openrouter" && rec.Method == http.MethodGet && rec.Path != "/key" {
 		return
 	}
+	// On an inference route a refused read (usually a catalog such as GET
+	// /models that a compatible gateway denies or omits) describes that
+	// resource, not the provider. Inference requests decide whether it works.
+	if rec.Method == http.MethodGet && rec.Status >= 400 && rec.Status < 500 && rec.Status != http.StatusTooManyRequests && !ar.Relay && inferenceProfiles[ar.Profile] {
+		return
+	}
 	if (rec.Status == http.StatusUnauthorized || rec.Status == http.StatusForbidden) && !ar.usesProviderCredential() {
 		return
 	}
@@ -147,6 +153,17 @@ func (s *Service) recordDispatchHealth(snap *snapshot, ar activeRoute, custody *
 		s.health.RecordDispatch(ar.Name, fp, key, gen, providerhealth.DispatchObservation{Status: rec.Status, Outcome: rec.Outcome, UpstreamAuth: upstreamAuth, RefusedRedirect: refusedRedirect, TransportErr: transportErr, Usage: rec.Usage, ResponseMeta: rec.ResponseMeta})
 	}
 }
+
+// inferenceProfiles is built once so the dispatch path never rebuilds the profile table.
+var inferenceProfiles = func() map[string]bool {
+	ids := map[string]bool{}
+	for _, p := range proxyprofile.All() {
+		if p.Family == "inference" {
+			ids[p.ID] = true
+		}
+	}
+	return ids
+}()
 
 func (s *Service) recordWebSocketTurnHealth(snap *snapshot, routeName string, custody *accountTransport, rec Record) {
 	if fp, key, _, ok := s.resolveLiveHealthRoute(snap, routeName, custody, false); ok {

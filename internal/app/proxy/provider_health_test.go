@@ -573,3 +573,45 @@ func TestOpenRouterPublicCatalogCannotClearRejectedKey(t *testing.T) {
 		}
 	}
 }
+
+func TestInferenceRouteRefusedCatalogDoesNotDegradeHealth(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /v1/models":
+			w.WriteHeader(http.StatusForbidden)
+		case "POST /v1/chat/completions":
+			io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"1"}}]}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer up.Close()
+	s := testService(t)
+	r := route("compat", "/compat/", up.URL+"/v1", "Authorization", "key")
+	r.Profile = "openai-compatible"
+	configure(t, s, Config{Routes: []Route{r}}, map[string]material{"key": {Value: "real-upstream-key"}})
+	token := caller(t, s, "compat")
+	send := func(method, path, body string, want int) {
+		t.Helper()
+		if w := call(s, method, "/compat/"+path, "Authorization", token, strings.NewReader(body)); w.Code != want {
+			t.Fatalf("%s %s: HTTP %d", method, path, w.Code)
+		}
+	}
+	status := func() string {
+		providers, _ := adminProviderMap(t, s)
+		return providers["compat"].Status + " " + providers["compat"].Reason
+	}
+	for range 3 {
+		send("GET", "models", "", http.StatusForbidden)
+	}
+	if got := status(); got != "grey " {
+		t.Fatalf("refused catalog changed status: %q", got)
+	}
+	send("POST", "chat/completions", `{"model":"m","messages":[]}`, http.StatusOK)
+	for range 3 {
+		send("GET", "models", "", http.StatusForbidden)
+	}
+	if got := status(); got != "green " {
+		t.Fatalf("inference success should stay green: %q", got)
+	}
+}

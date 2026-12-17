@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/term-llm/term-llm/internal/app/proxy/providercheck"
+	"github.com/term-llm/term-llm/internal/proxyprofile"
 )
 
 func providerCheck(t *testing.T, s *Service, name string, want int) providercheck.Result {
@@ -110,5 +111,61 @@ func TestProviderCheckStaticKeyAndAvailability(t *testing.T) {
 	}
 	if !testable["keyed"] || testable["custom"] {
 		t.Fatalf("testable flags %+v", testable)
+	}
+}
+
+func TestProviderCheckOpenAICompatibleFallsBackToChat(t *testing.T) {
+	var chats atomic.Int32
+	var chatBody map[string]any
+	modelsStatus := http.StatusForbidden
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Upstream-Key") != "Real real-upstream-key" || r.Header.Get("X-Static") != "on" {
+			t.Errorf("probe missing route or provider headers: %v", r.Header)
+		}
+		switch r.Method + " " + r.URL.Path {
+		case "GET /v1/models":
+			w.WriteHeader(modelsStatus)
+		case "POST /v1/chat/completions":
+			chats.Add(1)
+			chatBody = nil
+			json.NewDecoder(r.Body).Decode(&chatBody)
+			io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"1"}}]}`)
+		default:
+			t.Errorf("unexpected probe %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer up.Close()
+	s := testService(t)
+	compat := route("compat", "/compat/", up.URL+"/v1", "Authorization", "key")
+	compat.Profile = "openai-compatible"
+	client := &proxyprofile.ClientProviderConfig{
+		Model:   "fast",
+		Models:  []proxyprofile.ClientModelEntry{{ID: "vendor/model-1", Alias: "fast"}},
+		Headers: map[string]string{"X-Static": "on"},
+	}
+	secrets := map[string]material{"key": {Value: "real-upstream-key"}}
+	configure(t, s, Config{Routes: []Route{compat}, Providers: map[string]Provider{"compat": {Client: client}}}, secrets)
+
+	got := providerCheck(t, s, "compat", 200)
+	if !got.OK || got.Status != 200 || chats.Load() != 1 || !strings.Contains(got.Message, "vendor/model-1 answered") || !strings.Contains(got.Message, "HTTP 403") {
+		t.Fatalf("chat fallback: %+v (chats %d)", got, chats.Load())
+	}
+	if chatBody["model"] != "vendor/model-1" || chatBody["stream"] != false {
+		t.Fatalf("chat body %v", chatBody)
+	}
+
+	// Server errors are reported as they are, without a chat request.
+	modelsStatus = http.StatusBadGateway
+	if got = providerCheck(t, s, "compat", 200); got.OK || got.Status != http.StatusBadGateway || chats.Load() != 1 {
+		t.Fatalf("5xx fell back: %+v", got)
+	}
+
+	// A route policy that forbids completions is never bypassed.
+	modelsStatus = http.StatusForbidden
+	compat.Allow = []string{"GET /models"}
+	configure(t, s, Config{Routes: []Route{compat}, Providers: map[string]Provider{"compat": {Client: client}}}, secrets)
+	if got = providerCheck(t, s, "compat", 200); got.OK || got.Status != http.StatusForbidden || chats.Load() != 1 {
+		t.Fatalf("policy bypassed: %+v", got)
 	}
 }
