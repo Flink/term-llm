@@ -76,14 +76,17 @@ func (c *Controller) start(w http.ResponseWriter, r *http.Request, v server, own
 	if v.Refreshing {
 		return nil, conflict
 	}
+	// A new sign-in supersedes this browser's attempt (its single review cookie
+	// is about to be replaced) and any attempt on the same registration, such
+	// as one abandoned in a closed popup or another tab. The superseded
+	// attempt's callback fails its state check and its review fails the version
+	// check below, so replacement never needs an arbitrary wait.
 	if old := c.find(r, owner); old != nil {
-		if old.problem == "" {
-			return nil, problem{409, "Finish or discard the current sign-in first."}
-		}
 		c.drop(old.registration)
 	}
-	if len(c.attempts) >= 32 || c.attempts[v.registration] != nil {
-		return nil, problem{409, "Another sign-in is pending. Wait for it to finish or expire."}
+	c.drop(v.registration)
+	if len(c.attempts) >= 32 {
+		return nil, problem{409, "Too many sign-ins are pending. Try again in a few minutes."}
 	}
 	state, browser, flow := newID(), newID(), newID()
 	verifier := oauth2.GenerateVerifier()

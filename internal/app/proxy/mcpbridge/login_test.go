@@ -109,6 +109,37 @@ func TestReviewBoundToSpecificAttempt(t *testing.T) {
 		t.Fatal("approval survived sign-in replacement")
 	}
 }
+
+// Restarting sign-in, from the same tab or a browser that lost its review
+// cookie, replaces the abandoned attempt instead of waiting for it to expire.
+func TestRestartSupersedesPendingAttempt(t *testing.T) {
+	c, _ := connectedFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte(`{"access_token":"candidate","token_type":"Bearer","refresh_token":"renewable","expires_in":3600}`))
+	})
+	owner := liveOwner()
+	sameTab, firstCallback, first := beginAttempt(t, c, owner)
+	v, err := c.load("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.start(httptest.NewRecorder(), sameTab, v, owner); err != nil {
+		t.Fatalf("same tab restart: %v", err)
+	}
+	api, cb, latest := beginAttempt(t, c, owner)
+	if callbackStatus(c, firstCallback) != 400 {
+		t.Fatal("superseded callback accepted")
+	}
+	if callbackStatus(c, cb) != 303 {
+		t.Fatal("latest callback failed")
+	}
+	if _, err := c.run(httptest.NewRecorder(), api, "confirm", first, owner); !errors.Is(err, conflict) {
+		t.Fatalf("superseded confirm: %v", err)
+	}
+	if _, err := c.run(httptest.NewRecorder(), api, "confirm", latest, owner); err != nil {
+		t.Fatal(err)
+	}
+}
 func TestLoginOwnerRevoked(t *testing.T) {
 	c, _ := connectedFixture(t, func(w http.ResponseWriter, r *http.Request) { t.Error("exchanged after logout") })
 	owner := liveOwner()
