@@ -24,6 +24,8 @@ var (
 	askProvider        string
 	askFiles           []string
 	askMCP             string
+	askMCPConfigs      []string
+	askStrictMCPConfig bool
 	askMaxTurns        int
 	askMaxOutputTokens int
 	askInlineMaxBytes  string
@@ -92,7 +94,7 @@ Line range syntax for files:
 
 func init() {
 	AddCommonFlags(askCmd,
-		CommonCoreFlags|CommonSearchFlags|CommonMaxTurns|CommonMaxOutputTokens|CommonFiles|CommonAgent|CommonSkills|CommonProjectSkillTools,
+		CommonCoreFlags|CommonSearchFlags|CommonMaxTurns|CommonMaxOutputTokens|CommonFiles|CommonAgent|CommonSkills|CommonProjectSkillTools|CommonMCPConfig,
 		CommonFlagBindings{
 			Provider:         &askProvider,
 			Debug:            &askDebug,
@@ -102,6 +104,8 @@ func init() {
 			NoNativeSearch:   &askNoNativeSearch,
 			NoWebFetch:       &askNoWebFetch,
 			MCP:              &askMCP,
+			MCPConfigs:       &askMCPConfigs,
+			StrictMCPConfig:  &askStrictMCPConfig,
 			MaxTurns:         &askMaxTurns,
 			MaxTurnsDefault:  50,
 			MaxOutputTokens:  &askMaxOutputTokens,
@@ -163,6 +167,8 @@ func captureAskInvocation(cmd *cobra.Command) (ask.Options, ask.Dependencies) {
 		Provider:        askProvider,
 		Files:           append([]string(nil), askFiles...),
 		MCP:             askMCP,
+		MCPConfigs:      append([]string(nil), askMCPConfigs...),
+		StrictMCPConfig: askStrictMCPConfig,
 		MaxTurns:        askMaxTurns,
 		MaxOutputTokens: askMaxOutputTokens,
 		InlineMaxBytes:  askInlineMaxBytes,

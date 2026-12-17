@@ -11,6 +11,7 @@ import (
 	"github.com/term-llm/term-llm/internal/app/runtime/mcpstart"
 	appserve "github.com/term-llm/term-llm/internal/app/serve"
 	"github.com/term-llm/term-llm/internal/config"
+	"github.com/term-llm/term-llm/internal/mcp"
 	"github.com/term-llm/term-llm/internal/session"
 )
 
@@ -61,10 +62,24 @@ func resolveAskRunAgent(ctx context.Context, opts Options, cfg *config.Config, s
 	return agent, sess, nil
 }
 
-func restoreAskMCP(ctx context.Context, opts Options, agent *agents.Agent, store session.Store, sess *session.Session, settings *appserve.SessionSettings, warnings io.Writer, prepared *mcpstart.PreparedSelection, load mcpstart.ConfigLoader) (*mcpstart.PreparedSelection, error) {
+func resolveAskMCPOverlay(opts Options) (*mcp.ConfigOverlay, error) {
+	if opts.MCPOverlay != nil {
+		return opts.MCPOverlay, nil
+	}
+	return mcp.ParseConfigOverlay(opts.MCPConfigs, opts.StrictMCPConfig)
+}
+
+func prepareAskExplicitMCP(opts Options, agent *agents.Agent, warnings io.Writer, load mcpstart.ConfigLoader, overlay *mcp.ConfigOverlay) (*mcpstart.PreparedSelection, error) {
+	if !opts.Changed.MCP {
+		return nil, nil
+	}
+	return mcpstart.PrepareSelection(agents.PolicyIdentity(agent), opts.MCP, true, warnings, load, mcpstart.PrepareOptions{Overlay: overlay})
+}
+
+func restoreAskMCP(ctx context.Context, opts Options, agent *agents.Agent, store session.Store, sess *session.Session, settings *appserve.SessionSettings, warnings io.Writer, prepared *mcpstart.PreparedSelection, load mcpstart.ConfigLoader, overlay *mcp.ConfigOverlay) (*mcpstart.PreparedSelection, error) {
 	if prepared == nil {
 		var err error
-		prepared, err = mcpstart.PrepareSelection(agents.PolicyIdentity(agent), settings.MCP, opts.Changed.MCP, warnings, load)
+		prepared, err = mcpstart.PrepareSelection(agents.PolicyIdentity(agent), settings.MCP, opts.Changed.MCP, warnings, load, mcpstart.PrepareOptions{Overlay: overlay})
 		if err != nil {
 			return nil, err
 		}
@@ -75,7 +90,7 @@ func restoreAskMCP(ctx context.Context, opts Options, agent *agents.Agent, store
 			sess.Agent = agents.Reference(agent)
 		}
 		if prepared.CanPersist() {
-			sess.MCP = settings.MCP
+			sess.MCP = prepared.Durable
 		}
 		if err := store.Update(ctx, sess); err != nil {
 			return nil, fmt.Errorf("save resumed agent/MCP selection: %w", err)

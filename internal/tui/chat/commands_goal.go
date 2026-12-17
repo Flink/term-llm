@@ -468,7 +468,7 @@ func (m *Model) cmdClear() (tea.Model, tea.Cmd) {
 		UpdatedAt:    time.Now(),
 		Search:       m.searchEnabled,
 		Tools:        m.toolsStr,
-		MCP:          m.mcpStr,
+		MCP:          m.newSessionMCPSelection(),
 		ApprovalMode: sessionApprovalModeFromTools(m.requestedApprovalMode),
 	}
 	if cwd, err := os.Getwd(); err == nil {

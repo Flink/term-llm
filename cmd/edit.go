@@ -11,6 +11,7 @@ import (
 	"github.com/spf13/cobra"
 	appmemory "github.com/term-llm/term-llm/internal/app/memory"
 	appruntime "github.com/term-llm/term-llm/internal/app/runtime"
+	"github.com/term-llm/term-llm/internal/app/runtime/mcpstart"
 	appserve "github.com/term-llm/term-llm/internal/app/serve"
 	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/diagnostics"
@@ -27,13 +28,15 @@ import (
 )
 
 var (
-	editDryRun     bool
-	editDebug      bool
-	editProvider   string
-	editFiles      []string
-	editContext    []string
-	editDiffFormat string
-	editMCP        string
+	editDryRun          bool
+	editDebug           bool
+	editProvider        string
+	editFiles           []string
+	editContext         []string
+	editDiffFormat      string
+	editMCP             string
+	editMCPConfigs      []string
+	editStrictMCPConfig bool
 	// Tool flags
 	editTools         string
 	editReadDirs      []string
@@ -84,20 +87,22 @@ func init() {
 	editCmd.Flags().StringVar(&editDiffFormat, "diff-format", "", "Force diff format: 'udiff' or 'replace' (default: auto)")
 
 	AddCommonFlags(editCmd,
-		CommonCoreFlags|CommonSkills,
+		CommonCoreFlags|CommonSkills|CommonMCPConfig,
 		CommonFlagBindings{
-			Provider:      &editProvider,
-			Debug:         &editDebug,
-			MCP:           &editMCP,
-			Tools:         &editTools,
-			ReadDirs:      &editReadDirs,
-			WriteDirs:     &editWriteDirs,
-			ShellAllow:    &editShellAllow,
-			SystemMessage: &editSystemMessage,
-			Approval:      &editApproval,
-			Yolo:          &editYolo,
-			Auto:          &editAuto,
-			Skills:        &editSkills,
+			Provider:        &editProvider,
+			Debug:           &editDebug,
+			MCP:             &editMCP,
+			MCPConfigs:      &editMCPConfigs,
+			StrictMCPConfig: &editStrictMCPConfig,
+			Tools:           &editTools,
+			ReadDirs:        &editReadDirs,
+			WriteDirs:       &editWriteDirs,
+			ShellAllow:      &editShellAllow,
+			SystemMessage:   &editSystemMessage,
+			Approval:        &editApproval,
+			Yolo:            &editYolo,
+			Auto:            &editAuto,
+			Skills:          &editSkills,
 		})
 	editCmd.Flags().Lookup("skills").Usage = "Skill instructions: comma-separated names to preload, or 'none' (no skill discovery or declared capabilities)"
 	// The edit flow never hands a tool registry to the model; say so instead of advertising tools it cannot call.
@@ -138,7 +143,7 @@ func runEdit(cmd *cobra.Command, args []string) error {
 	ctx, stop := signal.NotifyContext()
 	defer stop()
 
-	cfg, err := loadConfigWithSetup()
+	cfg, editOverlay, err := loadConfigWithMCPOverlay(editMCPConfigs, editStrictMCPConfig)
 	if err != nil {
 		return err
 	}
@@ -225,25 +230,13 @@ func runEdit(cmd *cobra.Command, args []string) error {
 		appserve.WireStaticAgentModelAdmission(cfg, toolMgr, spawnRunner, policy, selected)
 	}
 
-	// Initialize MCP servers if --mcp flag is set
-	var mcpManager *mcp.Manager
-	if editMCP != "" {
-		engine := newEngine(provider, cfg)
-		mcpOpts := &MCPOptions{
-			Provider:      provider,
-			YoloMode:      resolvedYolo,
-			ToolDiscovery: cfg.ToolDiscovery,
-		}
-		if providerCfg := cfg.GetActiveProviderConfig(); providerCfg != nil {
-			mcpOpts.Model = providerCfg.Model
-		}
-		mcpManager, err = enableMCPServersWithFeedback(ctx, editMCP, engine, cmd.ErrOrStderr(), mcpOpts)
-		if err != nil {
-			return err
-		}
-		if mcpManager != nil {
-			defer mcpManager.StopAll()
-		}
+	// Initialize MCP servers if --mcp or --mcp-config is set
+	mcpManager, err := enableEditMCP(ctx, cmd, cfg, editMCP, editOverlay, provider, resolvedYolo)
+	if err != nil {
+		return err
+	}
+	if mcpManager != nil {
+		defer mcpManager.StopAll()
 	}
 
 	// Parse file specs and read files
@@ -304,6 +297,25 @@ func runEdit(cmd *cobra.Command, args []string) error {
 	}
 
 	return runStreamEdit(ctx, cfg, provider, request, files, specs, contextFiles, stdinContent)
+}
+
+func enableEditMCP(ctx context.Context, cmd *cobra.Command, cfg *config.Config, selection string, overlay *mcp.ConfigOverlay, provider core.Provider, resolvedYolo bool) (*mcp.Manager, error) {
+	if selection == "" && overlay == nil {
+		return nil, nil
+	}
+	eng := newEngine(provider, cfg)
+	mcpOpts := &MCPOptions{
+		ImplicitSelection: !cmd.Flags().Changed("mcp"),
+		LoadConfig:        mcpstart.OverlayLoader(overlay, nil),
+		Overlay:           overlay,
+		Provider:          provider,
+		YoloMode:          resolvedYolo,
+		ToolDiscovery:     cfg.ToolDiscovery,
+	}
+	if providerCfg := cfg.GetActiveProviderConfig(); providerCfg != nil {
+		mcpOpts.Model = providerCfg.Model
+	}
+	return enableMCPServersWithFeedback(ctx, selection, eng, cmd.ErrOrStderr(), mcpOpts)
 }
 
 // getActiveModel returns the model name for the active provider

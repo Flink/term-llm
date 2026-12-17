@@ -7,15 +7,17 @@ import (
 )
 
 var (
-	chatDebug          bool
-	chatSearch         bool
-	chatNoSearch       bool
-	chatProvider       string
-	chatMCP            string
-	chatMaxTurns       int
-	chatNativeSearch   bool
-	chatNoNativeSearch bool
-	chatNoWebFetch     bool
+	chatDebug           bool
+	chatSearch          bool
+	chatNoSearch        bool
+	chatProvider        string
+	chatMCP             string
+	chatMCPConfigs      []string
+	chatStrictMCPConfig bool
+	chatMaxTurns        int
+	chatNativeSearch    bool
+	chatNoNativeSearch  bool
+	chatNoWebFetch      bool
 	// Tool flags
 	chatTools         string
 	chatReadDirs      []string
@@ -111,7 +113,7 @@ Slash commands:
 
 func init() {
 	AddCommonFlags(chatCmd,
-		CommonCoreFlags|CommonSearchFlags|CommonMaxTurns|CommonAgent|CommonSkills|CommonProjectSkillTools,
+		CommonCoreFlags|CommonSearchFlags|CommonMaxTurns|CommonAgent|CommonSkills|CommonProjectSkillTools|CommonMCPConfig,
 		CommonFlagBindings{
 			Provider:        &chatProvider,
 			Debug:           &chatDebug,
@@ -121,6 +123,8 @@ func init() {
 			NoNativeSearch:  &chatNoNativeSearch,
 			NoWebFetch:      &chatNoWebFetch,
 			MCP:             &chatMCP,
+			MCPConfigs:      &chatMCPConfigs,
+			StrictMCPConfig: &chatStrictMCPConfig,
 			MaxTurns:        &chatMaxTurns,
 			MaxTurnsDefault: 200,
 			Tools:           &chatTools,

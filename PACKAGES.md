@@ -26,6 +26,7 @@ One line per root-module package, generated from package doc comments by `make d
 - `internal/app/chat` — runs the interactive `term-llm chat` TUI: orchestration, sessions, handover and reload.
 - `internal/app/extensions` — implements `term-llm extensions`: installing, updating, rolling back, removing and listing web extensions.
 - `internal/app/image` — implements image operation validation and request preparation.
+- `internal/app/mcpauth` — implements the MCP OAuth login, status, and logout commands.
 - `internal/app/memory` — implements the `term-llm memory` command family.
 - `internal/app/models` — implements `term-llm models`, listing and caching provider model catalogs.
 - `internal/app/notify` — implements the `term-llm notify` command family.

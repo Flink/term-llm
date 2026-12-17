@@ -11,6 +11,7 @@ import (
 	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/llm/debug"
+	"github.com/term-llm/term-llm/internal/mcp"
 )
 
 // Options is the invocation-scoped snapshot of ask flags.
@@ -28,6 +29,9 @@ type Options struct {
 	Provider            string
 	Files               []string
 	MCP                 string
+	MCPConfigs          []string
+	StrictMCPConfig     bool
+	MCPOverlay          *mcp.ConfigOverlay
 	MaxTurns            int
 	MaxOutputTokens     int
 	InlineMaxBytes      string

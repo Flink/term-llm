@@ -125,6 +125,7 @@ Ask a question and stream the answer
 | `--json` | bool | Emit JSONL event stream on stdout (one event per line, implies --text) |
 | `--max-output-tokens` | int | Maximum output tokens (0 = provider default) |
 | `--max-turns` | int | Max agentic turns for tool execution |
+| `--mcp-config` | stringArray | Load MCP server definitions from a JSON file or inline JSON (repeatable) |
 | `--mcp` | string | Enable MCP server(s), comma-separated (e.g., playwright,filesystem) |
 | `--native-search` | bool | Use provider's native search (override config) |
 | `--no-native-search` | bool | Use external search tools instead of provider's native search |
@@ -141,6 +142,7 @@ Ask a question and stream the answer
 | `--shell-allow` | stringArray | Shell command patterns to allow (repeatable, glob syntax) |
 | `--skills` | string | Skills: names to preload, 'name,+' to preload with discovery, 'all'/'*' for discovery, or 'none' to disable |
 | `--stop-when` | string | Progressive stop condition: done or timeout (defaults to done in progressive mode) |
+| `--strict-mcp-config` | bool | Only use MCP servers from --mcp-config, ignoring global mcp.json |
 | `--system-message, -m` | string | System message/instructions for the LLM (overrides config) |
 | `--text, -t` | bool | Output plain text instead of rendered markdown |
 | `--timeout` | duration | Set a hard deadline for the run; outside --progressive, reaching it is an error (progressive uses it as the finalization budget) |
@@ -248,6 +250,7 @@ Start an interactive chat session
 | `--auto` | bool | Use guardian LLM review for unmatched shell and file approvals instead of prompting when safe |
 | `--debug, -d` | bool | Show debug information |
 | `--max-turns` | int | Max agentic turns for tool execution |
+| `--mcp-config` | stringArray | Load MCP server definitions from a JSON file or inline JSON (repeatable) |
 | `--mcp` | string | Enable MCP server(s), comma-separated (e.g., playwright,filesystem) |
 | `--native-search` | bool | Use provider's native search (override config) |
 | `--no-native-search` | bool | Use external search tools instead of provider's native search |
@@ -259,6 +262,7 @@ Start an interactive chat session
 | `--search, -s` | bool | Enable web search for current information |
 | `--shell-allow` | stringArray | Shell command patterns to allow (repeatable, glob syntax) |
 | `--skills` | string | Skills: names to preload, 'name,+' to preload with discovery, 'all'/'*' for discovery, or 'none' to disable |
+| `--strict-mcp-config` | bool | Only use MCP servers from --mcp-config, ignoring global mcp.json |
 | `--system-message, -m` | string | System message/instructions for the LLM (overrides config) |
 | `--text` | bool | Disable markdown rendering (plain text output) |
 | `--tools` | string | Enable local tools (comma-separated, or 'all'): spawn_script (includes wait_script,cancel_script),read_file,write_file,edit_file,shell,grep,glob,view_image,inspect_media,show_media,image_generate,ask_user,spawn_agent (includes wait_agent,continue_agent,cancel_agent,list_agents),queue_agent,wait_for_jobs |
@@ -519,11 +523,13 @@ Edit files using AI assistance
 | `--diff-format` | string | Force diff format: 'udiff' or 'replace' (default: auto) |
 | `--dry-run` | bool | Show what would change without applying |
 | `--file, -f` | stringArray | File(s) to edit (required, supports line ranges like file.go:10-20) |
+| `--mcp-config` | stringArray | Load MCP server definitions from a JSON file or inline JSON (repeatable) |
 | `--mcp` | string | Starts MCP server(s) but does not expose them to the editing model; use 'ask' or 'chat' for tool-assisted edits |
 | `--provider, -p` | string | Override provider, optionally with model (e.g., openai:gpt-4o) |
 | `--read-dir` | stringArray | Directories for read_file/grep/glob/view_image tools (repeatable) |
 | `--shell-allow` | stringArray | Shell command patterns to allow (repeatable, glob syntax) |
 | `--skills` | string | Skill instructions: comma-separated names to preload, or 'none' (no skill discovery or declared capabilities) |
+| `--strict-mcp-config` | bool | Only use MCP servers from --mcp-config, ignoring global mcp.json |
 | `--system-message, -m` | string | System message/instructions for the LLM (overrides config) |
 | `--tools` | string | Not available to the editing model; use 'ask' or 'chat' for tool-assisted edits |
 | `--write-dir` | stringArray | Directories for write_file/edit_file tools (repeatable) |
@@ -556,6 +562,7 @@ Translate natural language to CLI commands
 | `--file, -f` | stringArray | File(s) to include as context (supports globs, 'clipboard') |
 | `--max, -n` | int | Maximum number of options to show (0 = no limit) |
 | `--max-turns` | int | Max agentic turns for tool execution |
+| `--mcp-config` | stringArray | Load MCP server definitions from a JSON file or inline JSON (repeatable) |
 | `--mcp` | string | Enable MCP server(s), comma-separated (e.g., playwright,filesystem) |
 | `--native-search` | bool | Use provider's native search (override config) |
 | `--no-native-search` | bool | Use external search tools instead of provider's native search |
@@ -567,6 +574,7 @@ Translate natural language to CLI commands
 | `--search, -s` | bool | Enable web search for current information |
 | `--shell-allow` | stringArray | Shell command patterns to allow (repeatable, glob syntax) |
 | `--skills` | string | Skills: names to preload, 'name,+' to preload with discovery, 'all'/'*' for discovery, or 'none' to disable |
+| `--strict-mcp-config` | bool | Only use MCP servers from --mcp-config, ignoring global mcp.json |
 | `--system-message, -m` | string | System message/instructions for the LLM (overrides config) |
 | `--tools` | string | Enable local tools (comma-separated, or 'all'): spawn_script (includes wait_script,cancel_script),read_file,write_file,edit_file,shell,grep,glob,view_image,inspect_media,show_media,image_generate,ask_user,spawn_agent (includes wait_agent,continue_agent,cancel_agent,list_agents),queue_agent,wait_for_jobs |
 | `--write-dir` | stringArray | Directories for write_file/edit_file tools (repeatable) |
@@ -800,6 +808,7 @@ Run an autonomous agent loop until completion
 | `--max-output-tokens` | int | Maximum output tokens (0 = provider default) |
 | `--max-turns` | int | Max agentic turns for tool execution |
 | `--max` | int | Maximum number of iterations (0 = unlimited) |
+| `--mcp-config` | stringArray | Load MCP server definitions from a JSON file or inline JSON (repeatable) |
 | `--mcp` | string | Enable MCP server(s), comma-separated (e.g., playwright,filesystem) |
 | `--native-search` | bool | Use provider's native search (override config) |
 | `--no-native-search` | bool | Use external search tools instead of provider's native search |
@@ -809,6 +818,7 @@ Run an autonomous agent loop until completion
 | `--read-dir` | stringArray | Directories for read_file/grep/glob/view_image tools (repeatable) |
 | `--search, -s` | bool | Enable web search for current information |
 | `--shell-allow` | stringArray | Shell command patterns to allow (repeatable, glob syntax) |
+| `--strict-mcp-config` | bool | Only use MCP servers from --mcp-config, ignoring global mcp.json |
 | `--system-message, -m` | string | System message/instructions for the LLM (overrides config) |
 | `--tools` | string | Enable local tools (comma-separated, or 'all'): spawn_script (includes wait_script,cancel_script),read_file,write_file,edit_file,shell,grep,glob,view_image,inspect_media,show_media,image_generate,ask_user,spawn_agent (includes wait_agent,continue_agent,cancel_agent,list_agents),queue_agent,wait_for_jobs |
 | `--write-dir` | stringArray | Directories for write_file/edit_file tools (repeatable) |
@@ -845,7 +855,9 @@ Sign in to a remote MCP server
 | Flag | Type | Description |
 |---|---|---|
 | `--force` | bool | Sign in again even when the current grant is valid |
+| `--mcp-config` | stringArray | Load MCP server definitions from a JSON file or inline JSON (repeatable) |
 | `--no-browser` | bool | Print the authorization URL without opening a browser |
+| `--strict-mcp-config` | bool | Only use MCP servers from --mcp-config, ignoring global mcp.json |
 
 ### `term-llm mcp logout`
 
@@ -854,6 +866,8 @@ Revoke and remove an MCP OAuth grant
 | Flag | Type | Description |
 |---|---|---|
 | `--local-only` | bool | Remove local credentials without remote revocation |
+| `--mcp-config` | stringArray | Load MCP server definitions from a JSON file or inline JSON (repeatable) |
+| `--strict-mcp-config` | bool | Only use MCP servers from --mcp-config, ignoring global mcp.json |
 
 ### `term-llm mcp path`
 

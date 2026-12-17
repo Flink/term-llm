@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/term-llm/term-llm/internal/app/runtime/mcpstart"
 	appserve "github.com/term-llm/term-llm/internal/app/serve"
 	"github.com/term-llm/term-llm/internal/input"
 	"github.com/term-llm/term-llm/internal/llm"
@@ -22,19 +23,21 @@ import (
 )
 
 var (
-	execPrintOnly      bool
-	execSearch         bool
-	execNoSearch       bool
-	execDebug          bool
-	execAutoPick       bool
-	execMaxOpts        int
-	execProvider       string
-	execFiles          []string
-	execMCP            string
-	execMaxTurns       int
-	execNativeSearch   bool
-	execNoNativeSearch bool
-	execNoWebFetch     bool
+	execPrintOnly       bool
+	execSearch          bool
+	execNoSearch        bool
+	execDebug           bool
+	execAutoPick        bool
+	execMaxOpts         int
+	execProvider        string
+	execFiles           []string
+	execMCP             string
+	execMCPConfigs      []string
+	execStrictMCPConfig bool
+	execMaxTurns        int
+	execNativeSearch    bool
+	execNoNativeSearch  bool
+	execNoWebFetch      bool
 	// Tool flags
 	execTools         string
 	execReadDirs      []string
@@ -77,7 +80,7 @@ Examples:
 
 func init() {
 	AddCommonFlags(execCmd,
-		CommonCoreFlags|CommonSearchFlags|CommonMaxTurns|CommonFiles|CommonSkills,
+		CommonCoreFlags|CommonSearchFlags|CommonMaxTurns|CommonFiles|CommonSkills|CommonMCPConfig,
 		CommonFlagBindings{
 			Provider:         &execProvider,
 			Debug:            &execDebug,
@@ -87,6 +90,8 @@ func init() {
 			NoNativeSearch:   &execNoNativeSearch,
 			NoWebFetch:       &execNoWebFetch,
 			MCP:              &execMCP,
+			MCPConfigs:       &execMCPConfigs,
+			StrictMCPConfig:  &execStrictMCPConfig,
 			MaxTurns:         &execMaxTurns,
 			MaxTurnsDefault:  50,
 			Tools:            &execTools,
@@ -115,7 +120,7 @@ func runExec(cmd *cobra.Command, args []string) error {
 	ctx, stop := signal.NotifyContext()
 	defer stop()
 
-	cfg, err := loadConfigWithSetup()
+	cfg, execOverlay, err := loadConfigWithMCPOverlay(execMCPConfigs, execStrictMCPConfig)
 	if err != nil {
 		return err
 	}
@@ -194,6 +199,8 @@ func runExec(cmd *cobra.Command, args []string) error {
 		WriteDirs:          append([]string(nil), execWriteDirs...),
 		ShellAllow:         append([]string(nil), execShellAllow...),
 		MCP:                execMCP,
+		LoadMCPConfig:      mcpstart.OverlayLoader(execOverlay, nil),
+		MCPOverlay:         execOverlay,
 		MaxTurns:           execMaxTurns,
 		Search:             execSearch,
 		NoSearch:           execNoSearch,
@@ -218,6 +225,7 @@ func runExec(cmd *cobra.Command, args []string) error {
 		WriteDirs:               append([]string(nil), execWriteDirs...),
 		ShellAllow:              append([]string(nil), execShellAllow...),
 		MCP:                     execMCP,
+		MCPExplicit:             cmd.Flags().Changed("mcp"),
 		Skills:                  execSkills,
 		MaxTurns:                execMaxTurns,
 		Search:                  execBoolPtr(execSearch),

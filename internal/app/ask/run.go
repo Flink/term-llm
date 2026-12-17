@@ -52,6 +52,11 @@ func Run(ctx context.Context, args []string, opts Options, deps Dependencies) er
 	if err := progressive.ValidateAskOptions(&progressiveOpts); err != nil {
 		return err
 	}
+	mcpOverlay, err := resolveAskMCPOverlay(opts)
+	if err != nil {
+		return err
+	}
+	loadMCP := mcpstart.OverlayLoader(mcpOverlay, deps.LoadMCPConfig)
 	if opts.Timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, opts.Timeout)
@@ -83,12 +88,9 @@ func Run(ctx context.Context, args []string, opts Options, deps Dependencies) er
 		return err
 	}
 
-	var preparedMCP *mcpstart.PreparedSelection
-	if opts.Changed.MCP {
-		preparedMCP, err = mcpstart.PrepareSelection(agents.PolicyIdentity(agent), opts.MCP, true, deps.Stderr, deps.LoadMCPConfig)
-		if err != nil {
-			return err
-		}
+	preparedMCP, err := prepareAskExplicitMCP(opts, agent, deps.Stderr, loadMCP, mcpOverlay)
+	if err != nil {
+		return err
 	}
 
 	// Handle default prompt for agents invoked without a message.
@@ -228,7 +230,7 @@ func Run(ctx context.Context, args []string, opts Options, deps Dependencies) er
 			return err
 		}
 	}
-	preparedMCP, err = restoreAskMCP(ctx, opts, agent, store, sess, &settings, deps.Stderr, preparedMCP, deps.LoadMCPConfig)
+	preparedMCP, err = restoreAskMCP(ctx, opts, agent, store, sess, &settings, deps.Stderr, preparedMCP, loadMCP, mcpOverlay)
 	if err != nil {
 		return err
 	}
@@ -297,6 +299,7 @@ func Run(ctx context.Context, args []string, opts Options, deps Dependencies) er
 		if err != nil {
 			return err
 		}
+		settings.MCP = preparedMCP.Active
 		if mcpManager != nil {
 			defer mcpManager.StopAll()
 		}
@@ -306,7 +309,7 @@ func Run(ctx context.Context, args []string, opts Options, deps Dependencies) er
 	if selectedInputs == nil {
 		settings.SystemPrompt = appserve.InjectSkillsMetadata(settings.SystemPrompt, skillsSetup)
 	}
-	preparedConversation, err := prepareAskConversation(ctx, askSelected, provider, agent, store, sess, sessionID, resuming, settings, inputTicket, baseInputPrompt, preparedInput.Message, resolvedApproval.Mode, session.SessionOrigin(opts.SessionOrigin))
+	preparedConversation, err := prepareAskConversation(ctx, askSelected, provider, agent, store, sess, sessionID, resuming, settings, preparedMCP.Durable, inputTicket, baseInputPrompt, preparedInput.Message, resolvedApproval.Mode, session.SessionOrigin(opts.SessionOrigin))
 	if err != nil {
 		return err
 	}
@@ -436,7 +439,8 @@ func Run(ctx context.Context, args []string, opts Options, deps Dependencies) er
 		Provider:           opts.Provider,
 		Fast:               opts.Fast,
 		ConfigSet:          true,
-		LoadMCPConfig:      deps.LoadMCPConfig,
+		LoadMCPConfig:      loadMCP,
+		MCPOverlay:         mcpOverlay,
 		ConfigProvider:     cfg.Ask.Provider,
 		ConfigModel:        cfg.Ask.Model,
 		ConfigInstructions: cfg.Ask.Instructions,

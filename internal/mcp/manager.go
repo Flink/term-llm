@@ -65,6 +65,7 @@ type Manager struct {
 	reloadMu          sync.Mutex
 	reloadUnregister  func()
 	config            *Config
+	overlay           *ConfigOverlay
 	clients           map[string]*Client
 	statuses          map[string]*ServerState
 	startups          map[string]*serverStartup
@@ -108,9 +109,32 @@ func (m *Manager) LoadConfig() error {
 	if err := m.RefreshPolicy(); err != nil {
 		return err
 	}
-	cfg, err := LoadConfig()
-	if err != nil {
-		return err
+	m.mu.RLock()
+	overlay := cloneConfigOverlay(m.overlay)
+	m.mu.RUnlock()
+
+	var cfg *Config
+	if overlay != nil && overlay.Strict {
+		cfg = &Config{Servers: make(map[string]ServerConfig, len(overlay.Servers))}
+	} else {
+		var err error
+		cfg, err = LoadConfig()
+		if err != nil {
+			return err
+		}
+		if cfg.Servers == nil {
+			cfg.Servers = make(map[string]ServerConfig)
+		}
+	}
+	if overlay != nil {
+		for _, name := range overlay.Names() {
+			if !overlay.Strict {
+				if _, exists := cfg.Servers[name]; exists {
+					return fmt.Errorf("--mcp-config server %q conflicts with configured server; rename it or use --strict-mcp-config", name)
+				}
+			}
+			cfg.Servers[name] = cloneServerConfig(overlay.Servers[name])
+		}
 	}
 	m.mu.Lock()
 	m.config = cfg
@@ -127,17 +151,7 @@ func (m *Manager) Config() *Config {
 	}
 	copy := &Config{Servers: make(map[string]ServerConfig, len(m.config.Servers))}
 	for name, server := range m.config.Servers {
-		serverCopy := server
-		serverCopy.AlwaysLoad = append([]string(nil), server.AlwaysLoad...)
-		serverCopy.Args = append([]string(nil), server.Args...)
-		serverCopy.Headers = cloneStringMap(server.Headers)
-		serverCopy.Env = cloneStringMap(server.Env)
-		if server.OAuth != nil {
-			oauthCopy := *server.OAuth
-			oauthCopy.Scopes = cloneScopes(server.OAuth.Scopes)
-			serverCopy.OAuth = &oauthCopy
-		}
-		copy.Servers[name] = serverCopy
+		copy.Servers[name] = cloneServerConfig(server)
 	}
 	return copy
 }

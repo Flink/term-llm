@@ -19,7 +19,6 @@ import (
 	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/llm"
 	"github.com/term-llm/term-llm/internal/llm/core"
-	"github.com/term-llm/term-llm/internal/mcp"
 	"github.com/term-llm/term-llm/internal/modelpolicy"
 	runpkg "github.com/term-llm/term-llm/internal/run"
 	"github.com/term-llm/term-llm/internal/session"
@@ -30,14 +29,16 @@ import (
 // chatSessionLaunch describes one session runtime to construct: the initial
 // launch, a quit-and-relaunch iteration, or an in-process session switch.
 type chatSessionLaunch struct {
-	initialText      string
-	cliAgent         string
-	resumeRequested  bool
-	resumeID         string
-	handoverAutoSend string
-	relaunchHandoff  *chatRelaunchHandoff
-	config           *config.Config
-	warningSink      io.Writer
+	initialText           string
+	cliAgent              string
+	resumeRequested       bool
+	resumeID              string
+	handoverAutoSend      string
+	relaunchHandoff       *chatRelaunchHandoff
+	config                *config.Config
+	warningSink           io.Writer
+	skipOverlayAutoSelect bool
+	carryOverlayMCP       []string
 }
 
 // chatSessionRuntime owns every per-session resource behind a visible chat
@@ -70,8 +71,12 @@ func (r *chatInvocation) buildChatSessionRuntime(ctx context.Context, launch cha
 	handoverAutoSend := launch.handoverAutoSend
 	relaunchHandoff := launch.relaunchHandoff
 
+	mcpOverlay, err := resolveChatMCPOverlay(&r.opts)
+	if err != nil {
+		return nil, err
+	}
+	loadMCP := mcpstart.OverlayLoader(mcpOverlay, r.deps.LoadMCPConfig)
 	cfg := launch.config
-	var err error
 	if cfg == nil {
 		cfg, err = r.deps.LoadConfig()
 		if err != nil {
@@ -135,12 +140,9 @@ func (r *chatInvocation) buildChatSessionRuntime(ctx context.Context, launch cha
 	if err != nil {
 		return nil, err
 	}
-	var preparedMCP *mcpstart.PreparedSelection
-	if r.opts.Changed.MCP {
-		preparedMCP, err = mcpstart.PrepareSelection(agents.PolicyIdentity(agent), r.opts.MCP, true, warnings, r.deps.LoadMCPConfig)
-		if err != nil {
-			return nil, err
-		}
+	preparedMCP, err := prepareChatExplicitMCP(r.opts, agents.PolicyIdentity(agent), warnings, loadMCP, mcpOverlay)
+	if err != nil {
+		return nil, err
 	}
 	if sess != nil {
 		if err := store.SetCurrent(context.Background(), sess.ID); err != nil {
@@ -430,23 +432,18 @@ func (r *chatInvocation) buildChatSessionRuntime(ctx context.Context, launch cha
 	}
 
 	if preparedMCP == nil {
-		preparedMCP, err = mcpstart.PrepareSelection(agents.PolicyIdentity(agent), settings.MCP, r.opts.Changed.MCP, warnings, r.deps.LoadMCPConfig)
+		preparedMCP, err = mcpstart.PrepareSelection(agents.PolicyIdentity(agent), settings.MCP, r.opts.Changed.MCP, warnings, loadMCP, mcpstart.PrepareOptions{
+			Overlay:        mcpOverlay,
+			SkipAutoSelect: launch.skipOverlayAutoSelect,
+			CarryOverlay:   launch.carryOverlayMCP,
+		})
 		if err != nil {
 			return nil, err
 		}
 	}
-	mcpManager := preparedMCP.Manager
-	if mcpManager == nil {
-		// Even with no selected servers, commands, completions and the status
-		// indicator need the configured catalogue before the first UI event.
-		mcpManager = mcp.NewUnloadedManager(mcp.WithPolicyIdentity(agents.PolicyIdentity(agent)))
-		load := r.deps.LoadMCPConfig
-		if load == nil {
-			load = (*mcp.Manager).LoadConfig
-		}
-		if err := load(mcpManager); err != nil {
-			fmt.Fprintf(warnings, "warning: failed to load MCP config: %v\n", err)
-		}
+	mcpManager, err := ensureChatMCPManager(preparedMCP, agents.PolicyIdentity(agent), warnings, loadMCP, mcpOverlay)
+	if err != nil {
+		return nil, err
 	}
 	failureCleanup = append(failureCleanup, mcpManager.StopAll)
 	settings.MCP, err = prepareChatMCP(ctx, preparedMCP, store, sess)
@@ -472,6 +469,7 @@ func (r *chatInvocation) buildChatSessionRuntime(ctx context.Context, launch cha
 	// the background so opening it never waits on them.
 	llm.DefaultProviderCredentials.Warm(cfg)
 	model := chat.NewWithFastProviderAndApproval(cfg, provider, fastProvider, engine, providerKey, modelName, mcpManager, settings.MaxTurns, forceExternalSearch, r.opts.NoWebFetch, settings.Search, enabledLocalTools, settings.Tools, settings.MCP, false, initialText, store, sess, useAltScreen, r.opts.AutoSend, autoSendMode, r.opts.TextMode, agentName, chatPlatformMessage, resolvedYolo, desiredApprovalMode, toolMgr)
+	model.SetStrictMCPBaseline(preparedMCP.Durable, sess == nil)
 	model.SetUserSelection(r.user)
 	model.SetModelPolicy(effectivePolicy)
 	var liveModelMu sync.RWMutex

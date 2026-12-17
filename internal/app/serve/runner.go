@@ -281,7 +281,7 @@ func (r *cmdRunner) prepare(ctx context.Context, req runpkg.Request, sink runpkg
 	agentSkills = runnerFirstNonEmpty(req.Skills, agentSkills)
 	var preparedMCP *mcpstart.PreparedSelection
 	if req.Engine == nil {
-		preparedMCP, err = mcpstart.PrepareSelection(agents.PolicyIdentity(agent), settings.MCP, req.MCPExplicit, r.errWriter(), r.defaults.LoadMCPConfig)
+		preparedMCP, err = mcpstart.PrepareSelection(agents.PolicyIdentity(agent), settings.MCP, req.MCPExplicit, r.errWriter(), r.defaults.LoadMCPConfig, mcpstart.PrepareOptions{Overlay: r.defaults.MCPOverlay})
 		if err != nil {
 			return nil, err
 		}

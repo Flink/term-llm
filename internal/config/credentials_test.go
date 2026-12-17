@@ -292,6 +292,54 @@ func TestResolveDeferredMapRejectsEmptyReferences(t *testing.T) {
 	}
 }
 
+func TestResolveDeferredDefault(t *testing.T) {
+	t.Setenv("TERM_LLM_DEF_SET", "from-env")
+	t.Setenv("TERM_LLM_DEF_EMPTY", "")
+	// Ensure TERM_LLM_DEF_UNSET is absent.
+	if err := os.Unsetenv("TERM_LLM_DEF_UNSET"); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "set overrides default", in: "${TERM_LLM_DEF_SET:-fallback}", want: "from-env"},
+		{name: "unset uses default", in: "${TERM_LLM_DEF_UNSET:-fallback}", want: "fallback"},
+		{name: "empty uses default", in: "${TERM_LLM_DEF_EMPTY:-fallback}", want: "fallback"},
+		{name: "default with colons and slashes", in: "${TERM_LLM_DEF_UNSET:-https://example.com:8443/mcp}", want: "https://example.com:8443/mcp"},
+		{name: "explicit empty default", in: "${TERM_LLM_DEF_UNSET:-}", want: ""},
+		{name: "multiple refs stay literal", in: "${TERM_LLM_DEF_SET} ${TERM_LLM_DEF_UNSET}", want: "${TERM_LLM_DEF_SET} ${TERM_LLM_DEF_UNSET}"},
+		{name: "empty var name stays literal", in: "${:-fallback}", want: "${:-fallback}"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ResolveDeferred(tc.in)
+			if err != nil {
+				t.Fatalf("ResolveDeferred(%q) error: %v", tc.in, err)
+			}
+			if got != tc.want {
+				t.Fatalf("ResolveDeferred(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+
+	resolved, err := ResolveDeferredMap(map[string]string{
+		"SET":       "${TERM_LLM_DEF_SET:-fallback}",
+		"UNSET":     "${TERM_LLM_DEF_UNSET:-fallback}",
+		"EMPTY":     "${TERM_LLM_DEF_EMPTY:-fallback}",
+		"EMPTY_DEF": "${TERM_LLM_DEF_UNSET:-}",
+		"MULTI_REF": "${TERM_LLM_DEF_SET} ${TERM_LLM_DEF_UNSET}",
+	})
+	if err != nil {
+		t.Fatalf("ResolveDeferredMap error: %v", err)
+	}
+	if resolved["SET"] != "from-env" || resolved["UNSET"] != "fallback" || resolved["EMPTY"] != "fallback" || resolved["EMPTY_DEF"] != "" || resolved["MULTI_REF"] != "${TERM_LLM_DEF_SET} ${TERM_LLM_DEF_UNSET}" {
+		t.Fatalf("resolved = %#v", resolved)
+	}
+}
+
 func TestCredentialRefEmptyDeferredUsesEnvFallback(t *testing.T) {
 	t.Setenv("TERM_LLM_EMPTY_FALLBACK", "env-key")
 	path := filepath.Join(t.TempDir(), "empty")

@@ -53,6 +53,9 @@ func (r *chatInvocation) run(ctx context.Context, args []string) error {
 		r.opts.Changed.MCP = false
 		relaunchHandoff.reloadState = &restored
 	}
+	if _, err := resolveChatMCPOverlay(&r.opts); err != nil {
+		return err
+	}
 	mainRuns := chat.NewMainRunManager(ctx)
 	defer mainRuns.Close(5 * time.Second)
 	launchConfig, err := r.deps.LoadConfig()
@@ -71,10 +74,12 @@ func (r *chatInvocation) run(ctx context.Context, args []string) error {
 		lifecycleReporter = lifecycleManager
 	}
 	r.handoverApproval = nil
+	skipOverlayAutoSelect := false
 	for {
-		nextResumeID, nextAutoSend, err := r.runChatOnce(ctx, initialText, cliAgent, resumeRequested, resumeID, handoverAutoSend, &relaunchHandoff, mainRuns, lifecycleReporter, launchConfig)
-		launchConfig = nil         // Later relaunches intentionally reload configuration.
-		r.opts.Changed.MCP = false // CLI MCP overrides apply only to the initial launch.
+		nextResumeID, nextAutoSend, err := r.runChatOnce(ctx, initialText, cliAgent, resumeRequested, resumeID, handoverAutoSend, &relaunchHandoff, mainRuns, lifecycleReporter, launchConfig, skipOverlayAutoSelect)
+		launchConfig = nil           // Later relaunches intentionally reload configuration.
+		r.opts.Changed.MCP = false   // CLI MCP overrides apply only to the initial launch.
+		skipOverlayAutoSelect = true // Overlay auto-selection applies only to the launch session.
 		if err != nil {
 			return err
 		}

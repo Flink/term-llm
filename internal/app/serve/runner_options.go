@@ -8,6 +8,7 @@ import (
 	runapproval "github.com/term-llm/term-llm/internal/app/runtime/approval"
 	"github.com/term-llm/term-llm/internal/app/runtime/mcpstart"
 	"github.com/term-llm/term-llm/internal/config"
+	"github.com/term-llm/term-llm/internal/mcp"
 	"github.com/term-llm/term-llm/internal/session"
 	"github.com/term-llm/term-llm/internal/tools"
 )
@@ -31,6 +32,7 @@ type cmdRunnerOptions struct {
 	ShellAllow         []string
 	MCP                string
 	LoadMCPConfig      mcpstart.ConfigLoader
+	MCPOverlay         *mcp.ConfigOverlay
 	CheckMCPSelection  func(*mcpstart.PreparedSelection) error // before provider/tool preparation or MCP startup
 	SystemMessage      string
 	MaxTurns           int

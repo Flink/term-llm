@@ -10,37 +10,41 @@ import (
 	"github.com/term-llm/term-llm/internal/app/runtime/mcpstart"
 	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/llm/debug"
+	"github.com/term-llm/term-llm/internal/mcp"
 	"github.com/term-llm/term-llm/internal/session"
 	"github.com/term-llm/term-llm/internal/tools"
 )
 
 // Options captures chat flag values without retaining Cobra state.
 type Options struct {
-	User           string
-	Debug          bool
-	Search         bool
-	NoSearch       bool
-	Provider       string
-	MCP            string
-	MaxTurns       int
-	NativeSearch   bool
-	NoNativeSearch bool
-	NoWebFetch     bool
-	Tools          string
-	ReadDirs       []string
-	WriteDirs      []string
-	ShellAllow     []string
-	SystemMessage  string
-	Agent          string
-	Skills         string
-	Resume         string
-	Approval       string
-	Yolo           bool
-	AutoApproval   bool
-	AutoSend       []string
-	TextMode       bool
-	DebugRaw       bool
-	Changed        FlagState
+	User            string
+	Debug           bool
+	Search          bool
+	NoSearch        bool
+	Provider        string
+	MCP             string
+	MCPConfigs      []string
+	StrictMCPConfig bool
+	MCPOverlay      *mcp.ConfigOverlay
+	MaxTurns        int
+	NativeSearch    bool
+	NoNativeSearch  bool
+	NoWebFetch      bool
+	Tools           string
+	ReadDirs        []string
+	WriteDirs       []string
+	ShellAllow      []string
+	SystemMessage   string
+	Agent           string
+	Skills          string
+	Resume          string
+	Approval        string
+	Yolo            bool
+	AutoApproval    bool
+	AutoSend        []string
+	TextMode        bool
+	DebugRaw        bool
+	Changed         FlagState
 }
 
 // FlagState includes the historical system lookup, not system-message.

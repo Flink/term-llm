@@ -404,8 +404,24 @@ func (c WebPushConfig) PrivateKeyRef() CredentialRef {
 	return Cred(c.VAPIDPrivateKey)
 }
 
+// parseBracedEnvRef parses a bare ${VAR} or ${VAR:-default} reference.
+func parseBracedEnvRef(value string) (name, def string, hasDefault, ok bool) {
+	if !strings.HasPrefix(value, "${") || !strings.HasSuffix(value, "}") {
+		return "", "", false, false
+	}
+	inner := value[2 : len(value)-1]
+	if inner == "" || strings.Contains(inner, "}") {
+		return "", "", false, false
+	}
+	name, def, hasDefault = strings.Cut(inner, ":-")
+	if name == "" {
+		return "", "", false, false
+	}
+	return name, def, hasDefault, true
+}
+
 // ResolveDeferred resolves only explicitly deferred syntax: op://, srv://,
-// file://, $(...) and ${VAR}. Any other value is returned unchanged.
+// file://, $(...), ${VAR}, and ${VAR:-default}. Any other value is returned unchanged.
 //
 // Use it for free-form maps such as MCP server headers and environment
 // entries, where a literal value may legitimately begin with '$'.
@@ -417,10 +433,28 @@ func ResolveDeferred(value string) (string, error) {
 	if needsLazyResolve(trimmed) {
 		return resolveCachedValue(trimmed)
 	}
-	if name := envRefName(trimmed); name != "" && strings.HasPrefix(trimmed, "${") {
-		return getenvTrimmed(name), nil
+	if name, def, hasDefault, ok := parseBracedEnvRef(trimmed); ok {
+		if resolved := getenvTrimmed(name); resolved != "" {
+			return resolved, nil
+		}
+		if hasDefault {
+			return def, nil
+		}
+		return "", nil
 	}
 	return value, nil
+}
+
+// IsDeferredReference reports whether value as a whole is deferred syntax that
+// ResolveDeferred resolves at use time (op://, srv://, file://, $(...), ${VAR}
+// or ${VAR:-default}).
+func IsDeferredReference(value string) bool {
+	trimmed := strings.TrimSpace(value)
+	if needsLazyResolve(trimmed) {
+		return true
+	}
+	_, _, _, ok := parseBracedEnvRef(trimmed)
+	return ok
 }
 
 // ResolveDeferredMap returns a copy of m with deferred values resolved. It
@@ -436,7 +470,8 @@ func ResolveDeferredMap(m map[string]string) (map[string]string, error) {
 			return nil, fmt.Errorf("%s: %w", k, err)
 		}
 		trimmed := strings.TrimSpace(v)
-		explicit := needsLazyResolve(trimmed) || (strings.HasPrefix(trimmed, "${") && envRefName(trimmed) != "")
+		_, _, hasDefault, isBracedEnv := parseBracedEnvRef(trimmed)
+		explicit := needsLazyResolve(trimmed) || (isBracedEnv && !hasDefault)
 		if explicit && strings.TrimSpace(resolved) == "" {
 			return nil, fmt.Errorf("%s: deferred value resolved to an empty value", k)
 		}

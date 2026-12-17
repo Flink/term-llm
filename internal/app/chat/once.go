@@ -17,15 +17,16 @@ import (
 	"github.com/term-llm/term-llm/internal/tui/chat"
 )
 
-func (r *chatInvocation) runChatOnce(ctx context.Context, initialText, cliAgent string, resumeRequested bool, resumeID, handoverAutoSend string, relaunchHandoff *chatRelaunchHandoff, mainRuns *chat.MainRunManager, lifecycleReporter LifecycleReporter, launchConfig *config.Config) (string, string, error) {
+func (r *chatInvocation) runChatOnce(ctx context.Context, initialText, cliAgent string, resumeRequested bool, resumeID, handoverAutoSend string, relaunchHandoff *chatRelaunchHandoff, mainRuns *chat.MainRunManager, lifecycleReporter LifecycleReporter, launchConfig *config.Config, skipOverlayAutoSelect bool) (string, string, error) {
 	rt, err := r.buildChatSessionRuntime(ctx, chatSessionLaunch{
-		initialText:      initialText,
-		cliAgent:         cliAgent,
-		resumeRequested:  resumeRequested,
-		resumeID:         resumeID,
-		handoverAutoSend: handoverAutoSend,
-		relaunchHandoff:  relaunchHandoff,
-		config:           launchConfig,
+		initialText:           initialText,
+		cliAgent:              cliAgent,
+		resumeRequested:       resumeRequested,
+		resumeID:              resumeID,
+		handoverAutoSend:      handoverAutoSend,
+		relaunchHandoff:       relaunchHandoff,
+		config:                launchConfig,
+		skipOverlayAutoSelect: skipOverlayAutoSelect,
 	}, mainRuns)
 	if err != nil {
 		return "", "", err
@@ -121,10 +122,12 @@ func (r *chatInvocation) runChatOnce(ctx context.Context, initialText, cliAgent 
 	switcher = func(request chat.SessionSwitchRequest) (*chat.Model, error) {
 		r.opts.Changed.MCP = false // A session switch restores the target selection.
 		next, buildErr := r.buildChatSessionRuntime(ctx, chatSessionLaunch{
-			cliAgent:        cliAgent,
-			resumeRequested: true,
-			resumeID:        request.SessionID,
-			warningSink:     currentRuntime().storeWarnings,
+			cliAgent:              cliAgent,
+			resumeRequested:       true,
+			resumeID:              request.SessionID,
+			warningSink:           currentRuntime().storeWarnings,
+			skipOverlayAutoSelect: true,
+			carryOverlayMCP:       request.CarryMCP,
 			relaunchHandoff: &chatRelaunchHandoff{
 				branchPrefill:   request.BranchPrefill,
 				branchPathNotes: request.BranchPathNotes,

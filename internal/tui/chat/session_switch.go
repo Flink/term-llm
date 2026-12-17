@@ -16,6 +16,7 @@ type SessionSwitchRequest struct {
 	BranchPrefill   string
 	BranchPathNotes *BranchPathNotesRequest
 	BranchAutoSend  string
+	CarryMCP        []string // active --mcp-config servers a fresh /new or /clear keeps (never persisted)
 }
 
 type sessionTransition struct {

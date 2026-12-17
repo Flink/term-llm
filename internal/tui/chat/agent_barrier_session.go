@@ -20,8 +20,8 @@ func (m *Model) beginFreshSessionSwitch() (tea.Model, tea.Cmd) {
 	now := time.Now()
 	next := &session.Session{ID: session.NewID(), Provider: m.providerName, ProviderKey: m.providerKey, Model: m.modelName,
 		Mode: session.ModeChat, Origin: session.OriginTUI, Agent: m.agentName, CWD: m.effectiveWorkingDir(),
-		CreatedAt: now, UpdatedAt: now, Search: m.searchEnabled, Tools: m.toolsStr, MCP: m.mcpStr,
+		CreatedAt: now, UpdatedAt: now, Search: m.searchEnabled, Tools: m.toolsStr, MCP: m.newSessionMCPSelection(),
 		ApprovalMode: sessionApprovalModeFromTools(m.requestedApprovalMode)}
 	persistNewTUISession(m.rootContext(), m.store, next)
-	return m.beginSessionSwitch(SessionSwitchRequest{SessionID: next.ID})
+	return m.beginSessionSwitch(SessionSwitchRequest{SessionID: next.ID, CarryMCP: m.mcpManager.OverlaySelection(m.mcpStr)})
 }

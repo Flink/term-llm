@@ -30,6 +30,9 @@ func (m *Model) cmdMcp(args []string) (tea.Model, tea.Cmd) {
 		return m.showBundledServersList()
 
 	case "add":
+		if m.mcpManager.StrictConfig() {
+			return m.showSystemMessage("Cannot use `/mcp add` in a `--strict-mcp-config` session; strict mode ignores global `mcp.json`.")
+		}
 		if len(subArgs) == 0 {
 			return m.showSystemMessage("Usage: `/mcp add <server>`\n\nUse `/mcp list` to see available servers.")
 		}
@@ -386,6 +389,10 @@ func (m *Model) quickAddMCP(query string) (tea.Model, tea.Cmd) {
 		return m.showSystemMessage(fmt.Sprintf(
 			"No server found matching '%s'.\n\nUse `/mcp list` to see available servers.",
 			query))
+	}
+
+	if len(m.mcpManager.OverlaySelection(match.Name)) > 0 {
+		return m.showSystemMessage(fmt.Sprintf("Server '%s' is defined by `--mcp-config`; adding it to `mcp.json` would conflict. Use `/mcp %s` to enable it.", match.Name, match.Name))
 	}
 
 	// Load config

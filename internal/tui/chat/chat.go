@@ -394,6 +394,7 @@ type Model struct {
 	localTools              []string // Names of enabled local tools (read, write, etc.)
 	toolsStr                string   // Original tools setting (for session persistence)
 	mcpStr                  string   // Original MCP setting (for session persistence)
+	strictMCPBaseline       string   // --strict-mcp-config: pre-overlay selection stored for new sessions
 	pendingSteeringText     string   // Interrupt text waiting to be injected or cancelled (latest, for compatibility)
 	steeringHandoff         string
 	chatStop                *agentbarrier.Stop
@@ -1015,7 +1016,7 @@ func NewWithFastProviderAndApproval(cfg *config.Config, provider core.Provider, 
 			UpdatedAt:    time.Now(),
 			Search:       searchEnabled,
 			Tools:        toolsStr,
-			MCP:          mcpStr,
+			MCP:          mcpManager.StripOverlaySelection(mcpStr),
 			ApprovalMode: sessionApprovalModeFromTools(requestedApprovalMode),
 		}
 		// Get current working directory
@@ -1296,12 +1297,7 @@ func (m *Model) setMCPServerSelected(name string, selected bool) {
 	}
 	sort.Strings(names)
 	m.mcpStr = strings.Join(names, ",")
-	if m.sess != nil {
-		m.sess.MCP = m.mcpStr
-		if m.store != nil {
-			_ = m.store.Update(context.Background(), m.sess)
-		}
-	}
+	m.persistMCPSelection()
 }
 
 func (m *Model) refreshMCPPickerIfOpen() {

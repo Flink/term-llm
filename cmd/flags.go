@@ -6,6 +6,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/term-llm/term-llm/internal/app/runtime"
 	"github.com/term-llm/term-llm/internal/config"
+	"github.com/term-llm/term-llm/internal/mcp"
 	toolspkg "github.com/term-llm/term-llm/internal/tools"
 )
 
@@ -38,6 +39,7 @@ const (
 	CommonMaxOutputTokens
 	CommonAgent
 	CommonFiles
+	CommonMCPConfig
 )
 
 const (
@@ -55,6 +57,8 @@ type CommonFlagBindings struct {
 	NoNativeSearch   *bool
 	NoWebFetch       *bool
 	MCP              *string
+	MCPConfigs       *[]string
+	StrictMCPConfig  *bool
 	Tools            *string
 	ReadDirs         *[]string
 	WriteDirs        *[]string
@@ -109,6 +113,8 @@ var commonFlagMetas = []commonFlagMeta{
 	{Name: "max-output-tokens", Kind: flagKindString, Bit: CommonMaxOutputTokens},
 	{Name: "agent", Shorthand: "a", Kind: flagKindString, Bit: CommonAgent},
 	{Name: "file", Shorthand: "f", Kind: flagKindStringArray, Bit: CommonFiles},
+	{Name: "mcp-config", Kind: flagKindStringArray, Bit: CommonMCPConfig},
+	{Name: "strict-mcp-config", Kind: flagKindBool, Bit: CommonMCPConfig},
 }
 
 var commandCommonFlagSets = map[string]CommonFlagSet{}
@@ -147,6 +153,11 @@ func AddCommonFlags(cmd *cobra.Command, set CommonFlagSet, b CommonFlagBindings)
 	if set.has(CommonMCP) {
 		requireStringFlagBinding("mcp", b.MCP)
 		AddMCPFlag(cmd, b.MCP)
+	}
+	if set.has(CommonMCPConfig) {
+		requireStringSliceFlagBinding("mcp-config", b.MCPConfigs)
+		requireBoolFlagBinding("strict-mcp-config", b.StrictMCPConfig)
+		AddMCPConfigFlags(cmd, b.MCPConfigs, b.StrictMCPConfig)
 	}
 	if set.has(CommonMaxTurns) {
 		requireIntFlagBinding("max-turns", b.MaxTurns)
@@ -253,6 +264,28 @@ func AddMCPFlag(cmd *cobra.Command, dest *string) {
 	if err := cmd.RegisterFlagCompletionFunc("mcp", MCPFlagCompletion); err != nil {
 		panic("failed to register mcp completion: " + err.Error())
 	}
+}
+
+// AddMCPConfigFlags adds the repeatable --mcp-config flag (with JSON file
+// completion) and the --strict-mcp-config flag.
+func AddMCPConfigFlags(cmd *cobra.Command, configs *[]string, strict *bool) {
+	cmd.Flags().StringArrayVar(configs, "mcp-config", nil, "Load MCP server definitions from a JSON file or inline JSON (repeatable)")
+	cmd.Flags().BoolVar(strict, "strict-mcp-config", false, "Only use MCP servers from --mcp-config, ignoring global mcp.json")
+	if err := cmd.MarkFlagFilename("mcp-config", "json"); err != nil {
+		panic("failed to register mcp-config completion: " + err.Error())
+	}
+}
+
+func loadConfigWithMCPOverlay(configs []string, strict bool) (*config.Config, *mcp.ConfigOverlay, error) {
+	overlay, err := mcp.ParseConfigOverlay(configs, strict)
+	if err != nil {
+		return nil, nil, err
+	}
+	cfg, err := loadConfigWithSetup()
+	if err != nil {
+		return nil, nil, err
+	}
+	return cfg, overlay, nil
 }
 
 // AddMaxTurnsFlag adds the --max-turns flag

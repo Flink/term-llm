@@ -14,7 +14,9 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/term-llm/term-llm/internal/agents"
 	appruntime "github.com/term-llm/term-llm/internal/app/runtime"
+	"github.com/term-llm/term-llm/internal/app/runtime/mcpstart"
 	appserve "github.com/term-llm/term-llm/internal/app/serve"
+	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/llm"
 	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/llm/engine"
@@ -30,6 +32,8 @@ var (
 	loopNoSearch        bool
 	loopProvider        string
 	loopMCP             string
+	loopMCPConfigs      []string
+	loopStrictMCPConfig bool
 	loopMaxTurns        int
 	loopMaxOutputTokens int
 	loopNativeSearch    bool
@@ -96,7 +100,7 @@ Examples:
 
 func init() {
 	AddCommonFlags(loopCmd,
-		CommonCoreFlags|CommonSearchFlags|CommonMaxTurns|CommonMaxOutputTokens|CommonAgent,
+		CommonCoreFlags|CommonSearchFlags|CommonMaxTurns|CommonMaxOutputTokens|CommonAgent|CommonMCPConfig,
 		CommonFlagBindings{
 			Provider:        &loopProvider,
 			Debug:           &loopDebug,
@@ -106,6 +110,8 @@ func init() {
 			NoNativeSearch:  &loopNoNativeSearch,
 			NoWebFetch:      &loopNoWebFetch,
 			MCP:             &loopMCP,
+			MCPConfigs:      &loopMCPConfigs,
+			StrictMCPConfig: &loopStrictMCPConfig,
 			MaxTurns:        &loopMaxTurns,
 			MaxTurnsDefault: 100,
 			MaxOutputTokens: &loopMaxOutputTokens,
@@ -252,7 +258,7 @@ func runLoop(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("at least one completion condition required: --done or --done-file")
 	}
 
-	cfg, err := loadConfigWithSetup()
+	cfg, loopOverlay, err := loadConfigWithMCPOverlay(loopMCPConfigs, loopStrictMCPConfig)
 	if err != nil {
 		return err
 	}
@@ -353,25 +359,12 @@ func runLoop(cmd *cobra.Command, args []string) error {
 	}
 
 	// Initialize MCP servers
-	var mcpManager *mcp.Manager
-	if settings.MCP != "" {
-		mcpOpts := &MCPOptions{
-			PolicyIdentity:    agents.PolicyIdentity(agent),
-			ImplicitSelection: !cmd.Flags().Changed("mcp"),
-			Provider:          provider,
-			YoloMode:          resolvedYolo,
-			ToolDiscovery:     cfg.ToolDiscovery,
-		}
-		if providerCfg := cfg.GetActiveProviderConfig(); providerCfg != nil {
-			mcpOpts.Model = providerCfg.Model
-		}
-		mcpManager, err = enableMCPServersWithFeedback(ctx, settings.MCP, engine, cmd.ErrOrStderr(), mcpOpts)
-		if err != nil {
-			return err
-		}
-		if mcpManager != nil {
-			defer mcpManager.StopAll()
-		}
+	mcpManager, err := enableLoopMCP(ctx, cmd, cfg, agent, settings.MCP, loopOverlay, provider, engine, resolvedYolo)
+	if err != nil {
+		return err
+	}
+	if mcpManager != nil {
+		defer mcpManager.StopAll()
 	}
 
 	// Get tool specs
@@ -482,6 +475,25 @@ func runLoop(cmd *cobra.Command, args []string) error {
 
 		fmt.Fprintf(cmd.ErrOrStderr(), "[loop] Iteration %d completed in %.1fs\n", iteration, iterDuration.Seconds())
 	}
+}
+
+func enableLoopMCP(ctx context.Context, cmd *cobra.Command, cfg *config.Config, agent *agents.Agent, selection string, overlay *mcp.ConfigOverlay, provider core.Provider, eng *engine.Engine, resolvedYolo bool) (*mcp.Manager, error) {
+	if selection == "" && overlay == nil {
+		return nil, nil
+	}
+	mcpOpts := &MCPOptions{
+		PolicyIdentity:    agents.PolicyIdentity(agent),
+		ImplicitSelection: !cmd.Flags().Changed("mcp"),
+		LoadConfig:        mcpstart.OverlayLoader(overlay, nil),
+		Overlay:           overlay,
+		Provider:          provider,
+		YoloMode:          resolvedYolo,
+		ToolDiscovery:     cfg.ToolDiscovery,
+	}
+	if providerCfg := cfg.GetActiveProviderConfig(); providerCfg != nil {
+		mcpOpts.Model = providerCfg.Model
+	}
+	return enableMCPServersWithFeedback(ctx, selection, eng, cmd.ErrOrStderr(), mcpOpts)
 }
 
 // runLoopIteration runs a single iteration and returns a summary for history
