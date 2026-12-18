@@ -1,8 +1,13 @@
 package sidequestion
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -10,7 +15,9 @@ import (
 
 	"github.com/term-llm/term-llm/internal/llm"
 	"github.com/term-llm/term-llm/internal/llm/core"
+	"github.com/term-llm/term-llm/internal/llm/engine"
 	"github.com/term-llm/term-llm/internal/llm/mockprovider"
+	"github.com/term-llm/term-llm/internal/uploadstore"
 )
 
 func TestSystemPolicyRequestsUsefulMarkdownWithoutForcedVerbosity(t *testing.T) {
@@ -48,8 +55,11 @@ func TestPrepareContextSnapshotRemovesDanglingToolsAndPreservesAnchors(t *testin
 	if len(last.Parts) != 1 || last.Parts[0].Text != "partial" {
 		t.Fatalf("dangling protocol was retained: %#v", last.Parts)
 	}
-	if !messages[0].CacheAnchor || len(messages[3].Parts) != 3 {
-		t.Fatal("snapshot mutated source")
+	if !messages[0].CacheAnchor {
+		t.Error("snapshot cleared source cache anchor")
+	}
+	if n := len(messages[3].Parts); n != 3 {
+		t.Errorf("source assistant parts = %d, want 3", n)
 	}
 }
 
@@ -73,10 +83,18 @@ func TestCloneMessagesDeepCopiesMutablePartMetadata(t *testing.T) {
 	cloned[0].Parts[0].ToolResult.ThoughtSig[0] = 'x'
 
 	part := messages[0].Parts[0]
-	if part.ReasoningSummaryParts[0] != "summary" || part.ProviderReplay.Raw[0] == 'x' || part.ToolCall.Arguments[0] == 'x' ||
-		part.ToolCall.ThoughtSig[0] == 'x' || part.ToolResult.ContentParts[0].ImageData.Base64 != "image" ||
-		part.ToolResult.Images[0] != "path" || part.ToolResult.ThoughtSig[0] == 'x' {
-		t.Fatalf("clone mutated source metadata: %#v", part)
+	for _, field := range []struct{ name, got, want string }{
+		{"summary", part.ReasoningSummaryParts[0], "summary"},
+		{"provider replay", string(part.ProviderReplay.Raw), `{"id":"one"}`},
+		{"tool arguments", string(part.ToolCall.Arguments), `{"value":1}`},
+		{"call signature", string(part.ToolCall.ThoughtSig), "sig"},
+		{"frame bytes", part.ToolResult.ContentParts[0].ImageData.Base64, "image"},
+		{"image path", part.ToolResult.Images[0], "path"},
+		{"result signature", string(part.ToolResult.ThoughtSig), "result-sig"},
+	} {
+		if field.got != field.want {
+			t.Errorf("source %s = %q after mutating clone, want %q", field.name, field.got, field.want)
+		}
 	}
 }
 
@@ -410,11 +428,29 @@ func TestRunDisablesCapabilitiesAndRejectsToolCall(t *testing.T) {
 		t.Fatalf("requests = %d", len(provider.Requests))
 	}
 	req := provider.Requests[0]
-	if !req.Ephemeral || req.Search || len(req.Tools) != 0 || req.MaxTurns != 1 || req.SessionID != "" {
-		t.Fatalf("unsafe request: %#v", req)
+	if !req.Ephemeral {
+		t.Error("standalone side request is not ephemeral")
 	}
-	if req.Responses == nil || !req.Responses.MultiAgent.EnabledSet || req.Responses.MultiAgent.Enabled || !req.Responses.ProgrammaticToolCalling.EnabledSet || req.Responses.ProgrammaticToolCalling.Enabled {
-		t.Fatalf("native controls not disabled: %#v", req.Responses)
+	if req.Search {
+		t.Error("search enabled on side request")
+	}
+	if len(req.Tools) != 0 {
+		t.Errorf("side request has tools: %v", req.Tools)
+	}
+	if req.MaxTurns != 1 {
+		t.Errorf("MaxTurns = %d, want 1", req.MaxTurns)
+	}
+	if req.SessionID != "" {
+		t.Errorf("unexpected session ID %q", req.SessionID)
+	}
+	if req.Responses == nil {
+		t.Fatal("missing native capability controls")
+	}
+	if opts := req.Responses.MultiAgent; !opts.EnabledSet || opts.Enabled {
+		t.Errorf("multi-agent not explicitly disabled: %+v", opts)
+	}
+	if opts := req.Responses.ProgrammaticToolCalling; !opts.EnabledSet || opts.Enabled {
+		t.Errorf("programmatic tool calling not explicitly disabled: %+v", opts)
 	}
 }
 
@@ -503,5 +539,211 @@ func TestBuildMessagesWithByteBudgetTruncatesOversizedToolCallArguments(t *testi
 	}
 	if !strings.Contains(messageText(got), "wrote big.txt") {
 		t.Fatalf("recent assistant reply lost instead of truncating tool call args: %q", messageText(got))
+	}
+}
+
+func sideFrameHistory(part core.ToolContentPart) []core.Message {
+	return []core.Message{
+		core.UserText("inspect the video"),
+		{Role: core.RoleAssistant, Parts: []core.Part{{Type: core.PartToolCall, ToolCall: &core.ToolCall{ID: "id", Name: "inspect_media", Arguments: json.RawMessage(`{}`)}}}},
+		core.ToolResultMessageFromOutput("id", "inspect_media", core.ToolOutput{Content: "frame summary", ContentParts: []core.ToolContentPart{part}}, nil),
+	}
+}
+
+func TestForkToolImagePrefixMatchesMainConversation(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	for _, tc := range []struct {
+		name                             string
+		strip, indirect, view, customRef bool
+	}{
+		{"inline", false, false, false, false},
+		{"stored", true, false, false, false},
+		{"indirect inline", false, true, true, false},
+		{"indirect stored", true, true, true, false},
+		{"indirect stored custom upload path", true, true, true, true},
+		{"indirect without view_image", true, true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			image := &core.ToolImageData{MediaType: "image/png", Base64: strings.Repeat("YWJj", 8192)}
+			part := core.ToolContentPart{Type: core.ToolContentPartImageData, ImageData: image, TimestampSeconds: 1.5}
+			if tc.customRef {
+				raw, err := base64.StdEncoding.DecodeString(image.Base64)
+				if err != nil {
+					t.Fatal(err)
+				}
+				customPath := filepath.Join(os.Getenv("XDG_DATA_HOME"), "term-llm", "uploads", "custom-frame.png")
+				if err := os.MkdirAll(filepath.Dir(customPath), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(customPath, raw, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				part.ImagePath = customPath
+			}
+			history := sideFrameHistory(part)
+			provider := mockprovider.NewMockProvider("main").AddTextResponse("done")
+			main := engine.NewEngine(provider, nil)
+			main.SetIndirectVision(tc.indirect)
+			req := core.Request{Messages: history}
+			if tc.view {
+				req.Tools = []core.ToolSpec{{Name: "view_image"}}
+			}
+			stream, err := main.Stream(t.Context(), req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stream.Close()
+			if _, err := core.CollectTextStream(stream, nil); err != nil {
+				t.Fatal(err)
+			}
+			if n := len(provider.Requests); n != 1 {
+				t.Fatalf("main requests = %d, want one", n)
+			}
+			if provider.Requests[0].ProviderConversation == nil {
+				t.Fatal("no stable provider conversation")
+			}
+			prefix := provider.Requests[0].ProviderConversation.Messages
+			want, err := json.Marshal(prefix)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			stored, err := uploadstore.PartsJSONForStorage(history[2].Parts, tc.strip)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(stored, `"image_path"`); got != tc.strip {
+				t.Fatalf("stored image path = %v, want %v", got, tc.strip)
+			}
+			history[2].Parts = nil
+			if err := json.Unmarshal([]byte(stored), &history[2].Parts); err != nil {
+				t.Fatal(err)
+			}
+			live := newForkableProvider("live")
+			r := laneTurnRequest(live, mockprovider.NewMockProvider("replay"), "what changed?")
+			r.Anchor.Messages = history
+			r.Anchor.Provider.State = []byte(fmt.Sprintf(`{"session_id":"S1","messages_sent":%d,"transcript_digest":%q}`, len(prefix), testTranscriptDigest(prefix)))
+			r.InputLimit = 4000 // The frame exceeds the replay budget, but has already been sent.
+			r.IndirectVision = tc.indirect
+			lane := &Lane{}
+			defer lane.Close()
+			turn, err := lane.PrepareTurn(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if turn.Mode() != TurnFork {
+				t.Fatalf("mode = %v, want fork", turn.Mode())
+			}
+			if n := len(live.forkRequest); n != len(prefix)+2 {
+				t.Fatalf("fork messages = %d, want prefix plus policy and question (%d)", n, len(prefix)+2)
+			}
+			got, err := json.Marshal(live.forkRequest[:len(prefix)])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, want) {
+				t.Fatalf("fork prefix differs from main provider JSON (%d bytes, want %d)", len(got), len(want))
+			}
+		})
+	}
+}
+
+func TestStoredToolImageSideReplay(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", home)
+	path := filepath.Join(home, "term-llm", "uploads", "frame.png")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	raw := []byte(strings.Repeat("video frame", 4096))
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	encoded := base64.StdEncoding.EncodeToString(raw)
+	part := core.ToolContentPart{Type: core.ToolContentPartImageData, ImagePath: path, ImageData: &core.ToolImageData{Base64: "  "}}
+	history := sideFrameHistory(part)
+	checkReplay := func(t *testing.T, wire string, wantImage bool) {
+		t.Helper()
+		if strings.Contains(wire, "view_image") {
+			t.Error("tool-free replay referenced view_image")
+		}
+		if strings.Contains(wire, home) {
+			t.Error("side replay leaked the upload path")
+		}
+		if !strings.Contains(wire, "frame summary") {
+			t.Error("side replay lost the frame summary")
+		}
+		if got := strings.Contains(wire, encoded); got != wantImage {
+			t.Errorf("encoded frame present = %t, want %t", got, wantImage)
+		}
+	}
+	for _, tc := range []struct {
+		name                string
+		limit               int
+		indirect, wantImage bool
+	}{
+		{"native", 32000, false, true},
+		{"small token budget", 4000, false, false},
+		{"indirect", 32000, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := mockprovider.NewMockProvider("mock").AddTextResponse("answer")
+			lane := &Lane{}
+			defer lane.Close()
+			turn, err := lane.PrepareTurn(TurnRequest{
+				Question: "what changed?", Anchor: Anchor{Messages: history}, InputLimit: tc.limit, IndirectVision: tc.indirect,
+				NewProvider: func(string, string) (core.Provider, error) { return provider, nil },
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := turn.Run(t.Context(), nil); err != nil {
+				t.Fatal(err)
+			}
+			if len(provider.Requests) != 1 {
+				t.Fatalf("replay requests = %d, want one", len(provider.Requests))
+			}
+			req := provider.Requests[0]
+			wire, err := json.Marshal(req.Messages)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(req.Tools) > 0 {
+				t.Errorf("side replay has tools: %v", req.Tools)
+			}
+			checkReplay(t, string(wire), tc.wantImage)
+		})
+	}
+	got, err := BuildMessagesWithByteBudget(history, nil, "question", "mock", "mock", 32000, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkReplay(t, string(wire), false)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	// Missing uploads must not bypass fitting via zero-cost path placeholders.
+	result := history[2].Parts[0].ToolResult
+	result.ContentParts = make([]core.ToolContentPart, 128)
+	for i := range result.ContentParts {
+		result.ContentParts[i] = part
+	}
+	got, err = BuildMessagesWithByteBudget(history, nil, "question", "mock", "mock", 32000, 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire, err = json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(wire), home) {
+		t.Error("missing frame marker leaked the upload path")
+	}
+	if len(wire) > 4096 {
+		t.Fatalf("missing frame markers exceeded prompt budget: %d bytes", len(wire))
 	}
 }
