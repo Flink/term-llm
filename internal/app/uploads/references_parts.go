@@ -35,10 +35,11 @@ func ParseReferencePart(part map[string]json.RawMessage) (core.Part, error) {
 		return FilePart(ref.Filename, ref.MediaType, path, raw, base64.StdEncoding.EncodeToString(raw)), nil
 	}
 	// DecodeConfig only, before any full image decode. Ref mode cannot pass an
-	// invalid/huge image straight to the model when resizing refuses to decode.
+	// invalid/huge image straight to the model when resizing refuses to decode,
+	// so such images stay attached as a reference to the saved original only.
 	width, height := ImageDisplayDimensions(raw)
 	if width <= 0 || height <= 0 || width > MaxImagePixels || height > MaxImagePixels/width {
-		return core.Part{}, fmt.Errorf("%w: image dimensions are invalid or exceed %d pixels", ErrInvalidUpload, MaxImagePixels)
+		return FilePart(ref.Filename, ref.MediaType, path, raw, ""), nil
 	}
 	return ImagePart(raw, ref.MediaType, path), nil
 }

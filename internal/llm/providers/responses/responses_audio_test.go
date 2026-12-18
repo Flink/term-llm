@@ -272,7 +272,9 @@ func TestResponsesAudioSSEAndUnsupportedReplay(t *testing.T) {
 	}
 }
 
-func TestResponsesAudioPreflightRejectsBeforeTransport(t *testing.T) {
+// Unusable current-turn recordings degrade to a notice instead of failing the
+// turn; the caller-supplied path is never read or echoed.
+func TestResponsesAudioPreflightDegradesUnusableRecording(t *testing.T) {
 	cases := []struct {
 		name string
 		data *core.ToolFileData
@@ -286,12 +288,14 @@ func TestResponsesAudioPreflightRejectsBeforeTransport(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.data.MediaType = core.WAVMediaType
-			for _, ws := range []bool{false, true} {
-				client := &ResponsesClient{UseWebSocket: ws, BaseURL: ":invalid:"}
-				_, err := client.Stream(context.Background(), ResponsesRequest{AudioInput: true, Stream: true, Messages: []Message{{Role: RoleUser, Parts: []Part{{Type: PartFile, FilePath: "/ignored.wav", FileData: tc.data}}}}}, false)
-				if err == nil || !strings.Contains(err.Error(), tc.want) {
-					t.Fatalf("WS %t: error = %v, want %q before transport", ws, err, tc.want)
-				}
+			tc.data.Filename = "voice.wav"
+			req := ResponsesRequest{AudioInput: true, Messages: []Message{{Role: RoleUser, Parts: []Part{{Type: PartFile, FilePath: "/ignored.wav", FileData: tc.data}}}}}
+			if _, err := prepareResponsesAudio(context.Background(), &req); err != nil {
+				t.Fatalf("unusable recording failed the turn: %v", err)
+			}
+			got := req.Messages[0].Parts[0]
+			if got.Type != PartText || !strings.Contains(got.Text, `"voice.wav"`) || !strings.Contains(got.Text, tc.want) || strings.Contains(got.Text, "/ignored.wav") || !req.withoutAudioContinuation {
+				t.Fatalf("notice = %#v", got)
 			}
 		})
 	}
@@ -335,8 +339,39 @@ func TestResponsesAudioMissingHistoricalAttachmentIsNotInventedTranscript(t *tes
 	if _, err := prepareResponsesAudio(context.Background(), &req); err != nil {
 		t.Fatal(err)
 	}
-	if !req.withoutAudioContinuation || !strings.Contains(req.Messages[0].Parts[1].Text, core.AudioUnavailableNotice) {
-		t.Fatal("missing archived recording should become an explicit notice on fresh playback")
+	if notice := req.Messages[0].Parts[1].Text; !req.withoutAudioContinuation || !strings.Contains(notice, `"beeps.wav"`) || !strings.Contains(notice, "No transcript was provided") || strings.Contains(notice, "saved at") {
+		t.Fatalf("missing archived recording should become an explicit notice on fresh playback, got %q", notice)
+	}
+}
+
+// A verified upload that cannot be decoded still points the model at the
+// server-derived original, never at the transcript's FilePath.
+func TestResponsesAudioUndecodableUploadKeepsVerifiedReference(t *testing.T) {
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	t.Setenv("PATH", t.TempDir()) // no ffmpeg
+	raw := []byte("ID3 not really an mp3")
+	ref, err := uploadstore.StoreReference(context.Background(), "voice.mp3", "audio/mpeg", bytes.NewReader(raw), func(_, mt string, _ []byte) string { return mt })
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, saved, _, err := uploadstore.ResolveReference(ref.UploadID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	part := Part{Type: PartFile, FilePath: "/etc/forged.mp3", FileData: &core.ToolFileData{MediaType: "audio/mpeg", Filename: "voice.mp3", UploadID: ref.UploadID}}
+	req := ResponsesRequest{AudioInput: true, Messages: []Message{{Role: RoleUser, Parts: []Part{part}}}}
+	if _, err := prepareResponsesAudio(context.Background(), &req); err != nil {
+		t.Fatalf("undecodable current recording failed the turn: %v", err)
+	}
+	if notice := req.Messages[0].Parts[0].Text; !strings.Contains(notice, saved) || strings.Contains(notice, "forged") || !strings.Contains(notice, "ffmpeg") {
+		t.Fatalf("notice = %q", notice)
+	}
+}
+
+func TestResponsesAudioWithoutAudioInputKeepsUploadReferenceText(t *testing.T) {
+	part := Part{Type: PartFile, FilePath: "/saved", Text: "[Audio attachment: \"a.mp3\" saved at \"/saved\". ...]", FileData: &core.ToolFileData{MediaType: "audio/mpeg", Filename: "a.mp3", UploadID: "upl_x"}}
+	if file, text := responsesFileOrAudio(part, responsesInputOptions{}); file != nil || !strings.Contains(text, `saved at "/saved"`) {
+		t.Fatalf("file=%v text=%q", file, text)
 	}
 }
 

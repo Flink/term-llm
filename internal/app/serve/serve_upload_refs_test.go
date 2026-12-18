@@ -266,7 +266,7 @@ func TestUploadRefsInvalid(t *testing.T) {
 	}
 }
 
-func TestUploadRefRejectsHugeNativeImageBeforeDecode(t *testing.T) {
+func TestUploadRefKeepsHugeImageAsReferenceWithoutDecode(t *testing.T) {
 	t.Setenv("XDG_DATA_HOME", t.TempDir())
 	raw, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(onePixelPNGDataURL, "data:image/png;base64,"))
 	binary.BigEndian.PutUint32(raw[16:20], 10_000)
@@ -276,9 +276,17 @@ func TestUploadRefRejectsHugeNativeImageBeforeDecode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = parseUserMessageContent(json.RawMessage(fmt.Sprintf(`[{"type":"input_upload","upload_id":%q}]`, ref.UploadID)))
-	if err == nil || !strings.Contains(err.Error(), "exceed 50000000 pixels") {
-		t.Fatalf("huge image = %v", err)
+	msg, err := parseUserMessageContent(json.RawMessage(fmt.Sprintf(`[{"type":"input_upload","upload_id":%q}]`, ref.UploadID)))
+	if err != nil {
+		t.Fatalf("huge image upload failed: %v", err)
+	}
+	// Never sent natively: only a reference to the saved original remains.
+	if len(msg.Parts) != 1 {
+		t.Fatalf("parts = %#v", msg.Parts)
+	}
+	part := msg.Parts[0]
+	if part.Type != core.PartFile || part.ImageData != nil || part.FileData == nil || part.FileData.Base64 != "" || part.FilePath == "" || !strings.Contains(part.Text, part.FilePath) {
+		t.Fatalf("huge image part = %#v", part)
 	}
 }
 

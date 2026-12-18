@@ -15,7 +15,7 @@ const (
 	MaxInputAudioBytes       = 64 << 20
 
 	AudioUnsupportedNotice = "[Recording omitted: native audio is unavailable in this input. No transcript was provided.]"
-	AudioUnavailableNotice = "[Recording omitted: earlier audio is unavailable, invalid or over the request limit. No transcript was provided.]"
+	AudioUnavailableNotice = "[Recording omitted: audio is unavailable, invalid or over the request limit. No transcript was provided.]"
 )
 
 // AudioMediaType canonicalizes recording labels independently of document policy.
@@ -35,6 +35,16 @@ func AudioMediaType(mediaType string) string {
 		return mt
 	}
 	return ""
+}
+
+// AudioReferenceNotice tells the model a recording could not be sent as audio
+// and, when known, where the saved original lives so tools can still use it.
+func AudioReferenceNotice(filename, path string, reason error) string {
+	saved := ""
+	if path != "" {
+		saved = fmt.Sprintf(" saved at %q", path)
+	}
+	return fmt.Sprintf("[Audio attachment: %q%s. It could not be prepared as audio (%v). No transcript was provided.]", filename, saved, reason)
 }
 
 func IsAudioFilePart(part Part) bool {

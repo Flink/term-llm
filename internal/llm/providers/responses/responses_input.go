@@ -321,6 +321,9 @@ func responsesFileOrAudio(part Part, options responsesInputOptions) (*ResponsesC
 		if options.audioInput && part.FileData.Base64 != "" {
 			return &ResponsesContentPart{Type: "input_audio", AudioURL: responsesAudioURL(part.FileData.Base64)}, ""
 		}
+		if part.Text != "" { // Upload-time text may reference the saved original.
+			return nil, "\n" + part.Text + "\n"
+		}
 		return nil, fmt.Sprintf("\n[Audio attachment: %q] %s\n", part.FileData.Filename, core.AudioUnsupportedNotice)
 	}
 	policy := options.policy

@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
-	"fmt"
 	"regexp"
 	"slices"
 
@@ -109,12 +108,17 @@ func (b *responsesAudioBudget) preparePart(ctx context.Context, part Part, lates
 		return b.prepareToolResult(ctx, part, latest)
 	}
 	file := *part.FileData
-	raw, err := readResponsesAudioUpload(&file)
+	raw, path, err := readResponsesAudioUpload(&file)
 	if err == nil {
 		file.Base64, file.DurationMS, err = b.prepare(ctx, file.MediaType, raw)
 	}
 	if err != nil {
-		notice, failure := b.audioFailure(ctx, err, latest, "attachment "+fmt.Sprintf("%q", file.Filename))
+		notice, failure := b.audioFailure(ctx, err, latest)
+		if failure == nil && !errors.Is(err, core.ErrAudioByteLimit) {
+			// Keep pointing at the saved original (only a verified upload path)
+			// so the model can still use tools on it.
+			notice = "\n" + core.AudioReferenceNotice(file.Filename, path, err) + "\n"
+		}
 		return Part{Type: PartText, Text: notice}, failure
 	}
 	part.FileData = &file
@@ -130,7 +134,7 @@ func (b *responsesAudioBudget) prepareToolResult(ctx context.Context, part Part,
 		}
 		audio, err := b.prepareToolAudio(ctx, item.AudioData)
 		if err != nil {
-			notice, failure := b.audioFailure(ctx, err, latest, "tool result")
+			notice, failure := b.audioFailure(ctx, err, latest)
 			if failure != nil {
 				return Part{}, failure
 			}
@@ -162,23 +166,26 @@ func (b *responsesAudioBudget) prepareToolAudio(ctx context.Context, original *c
 	return audio, err
 }
 
-func readResponsesAudioUpload(file *core.ToolFileData) ([]byte, error) {
+// readResponsesAudioUpload returns the recording and, for a verified upload,
+// its server-derived path. The transcript's FilePath is never trusted.
+func readResponsesAudioUpload(file *core.ToolFileData) ([]byte, string, error) {
 	if file.UploadID == "" {
 		if file.Base64 == "" {
-			return nil, errors.New("missing approved upload reference")
+			return nil, "", errors.New("missing approved upload reference")
 		}
 		// Legacy structured parts may have stored inline audio before original
 		// references were used. A local path is never an alternative source.
-		return core.DecodeAudioBase64(file.Base64, uploadstore.MaxAttachmentBytes)
+		raw, err := core.DecodeAudioBase64(file.Base64, uploadstore.MaxAttachmentBytes)
+		return raw, "", err
 	}
-	ref, _, raw, err := uploadstore.ResolveReference(file.UploadID)
+	ref, path, raw, err := uploadstore.ResolveReference(file.UploadID)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if core.AudioMediaType(file.MediaType) != uploadstore.NormalizeAudioMediaType(ref.Filename, ref.MediaType, raw) {
-		return nil, errors.New("approved upload does not match the recorded audio type")
+		return nil, "", errors.New("approved upload does not match the recorded audio type")
 	}
-	return raw, nil
+	return raw, path, nil
 }
 
 func (b *responsesAudioBudget) prepare(ctx context.Context, mediaType string, raw []byte) (string, int64, error) {
@@ -190,15 +197,15 @@ func (b *responsesAudioBudget) prepare(ctx context.Context, mediaType string, ra
 	return base64.StdEncoding.EncodeToString(wav), duration, nil
 }
 
-func (b *responsesAudioBudget) audioFailure(ctx context.Context, err error, latest bool, source string) (string, error) {
+// audioFailure fails the request only for cancellation or an over-budget
+// current turn. Recordings that cannot be decoded (missing ffmpeg, malformed or
+// too long) degrade to a notice so the turn still goes through.
+func (b *responsesAudioBudget) audioFailure(ctx context.Context, err error, latest bool) (string, error) {
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
 	if latest && errors.Is(err, core.ErrAudioByteLimit) {
 		return "", errors.New("audio exceeds the 64 MiB decoded limit for this turn; send fewer or shorter recordings")
-	}
-	if latest {
-		return "", fmt.Errorf("cannot send audio %s: %w", source, err)
 	}
 	b.omitted = true
 	return "\n" + core.AudioUnavailableNotice + "\n", nil

@@ -20,7 +20,11 @@ func StoreAudioPart(ctx context.Context, filename, mediaType string, raw []byte)
 		return core.Part{}, ErrUploadTooLarge
 	}
 	mediaType = NormalizeAudioMediaType(filename, mediaType, raw)
-	part, err := AudioReferencePart(ctx, Reference{Filename: filename, MediaType: mediaType, SizeBytes: int64(len(raw))}, "", raw)
+	if core.AudioMediaType(mediaType) == "" {
+		return core.Part{}, fmt.Errorf("%w: expected a recording", ErrInvalidUpload)
+	}
+	// Prepare before publishing so a cancelled upload leaves no orphan.
+	duration, prepErr, err := prepareAudioReference(ctx, mediaType, raw)
 	if err != nil {
 		return core.Part{}, err
 	}
@@ -32,31 +36,42 @@ func StoreAudioPart(ctx context.Context, filename, mediaType string, raw []byte)
 	if err != nil {
 		return core.Part{}, err
 	}
-	part.FilePath = filepath.Join(dataDir, "uploads", ref.UploadID)
-	part.FileData.UploadID = ref.UploadID
-	return part, nil
+	return audioReferencePart(ref, filepath.Join(dataDir, "uploads", ref.UploadID), duration, prepErr), nil
 }
 
-// AudioReferencePart builds a recording from verified original upload metadata and bytes.
+// AudioReferencePart builds a recording from verified original upload metadata
+// and bytes. A recording that cannot be prepared locally (for example because
+// ffmpeg is missing) is still attached as a reference to the saved original.
 func AudioReferencePart(ctx context.Context, ref Reference, path string, raw []byte) (core.Part, error) {
-	mediaType := core.AudioMediaType(ref.MediaType)
-	if mediaType == "" {
+	if core.AudioMediaType(ref.MediaType) == "" {
 		return core.Part{}, fmt.Errorf("%w: expected a recording", ErrInvalidUpload)
 	}
-	var duration int64
-	switch mediaType {
-	case core.WAVMediaType, "audio/mpeg", "audio/mp4", "audio/ogg", "audio/webm":
-		var err error
-		_, duration, err = core.PrepareAudio(ctx, mediaType, raw, core.MaxInputAudioBytes)
-		if err != nil {
-			return core.Part{}, fmt.Errorf("%w: %s", ErrInvalidUpload, err)
-		}
+	duration, prepErr, err := prepareAudioReference(ctx, ref.MediaType, raw)
+	if err != nil {
+		return core.Part{}, err
+	}
+	return audioReferencePart(ref, path, duration, prepErr), nil
+}
+
+// prepareAudioReference returns the recording duration, or the reason it could
+// not be prepared. Only cancellation is returned as a hard error.
+func prepareAudioReference(ctx context.Context, mediaType string, raw []byte) (int64, error, error) {
+	_, duration, err := core.PrepareAudio(ctx, mediaType, raw, core.MaxInputAudioBytes)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return 0, nil, ctxErr
+	}
+	return duration, err, nil
+}
+
+func audioReferencePart(ref Reference, path string, duration int64, prepErr error) core.Part {
+	text := fmt.Sprintf("[Audio attachment: %q] %s", ref.Filename, core.AudioUnsupportedNotice)
+	if prepErr != nil {
+		duration, text = 0, core.AudioReferenceNotice(ref.Filename, path, prepErr)
 	}
 	return core.Part{
-		Type: core.PartFile, FilePath: path,
-		Text:     fmt.Sprintf("[Audio attachment: %q] %s", ref.Filename, core.AudioUnsupportedNotice),
-		FileData: &core.ToolFileData{MediaType: mediaType, Filename: ref.Filename, SizeBytes: ref.SizeBytes, DurationMS: duration, UploadID: ref.UploadID},
-	}, nil
+		Type: core.PartFile, FilePath: path, Text: text,
+		FileData: &core.ToolFileData{MediaType: core.AudioMediaType(ref.MediaType), Filename: ref.Filename, SizeBytes: ref.SizeBytes, DurationMS: duration, UploadID: ref.UploadID},
+	}
 }
 
 // NormalizeAudioMediaType classifies audio separately from document MIME policy.

@@ -39,7 +39,12 @@ func (b *promptBuilder) add(part core.Part) error {
 			b.blocks = append(b.blocks, acpContent{Type: "image", Data: part.ImageData.Base64, MimeType: part.ImageData.MediaType})
 		}
 	case core.PartFile:
-		if part.FileData != nil {
+		if part.FileData != nil && part.FileData.Base64 == "" {
+			// Reference-only uploads (audio, video, undecodable images) carry
+			// their saved-path notice in Text, not inline bytes.
+			b.text.WriteString(part.Text)
+			b.text.WriteByte('\n')
+		} else if part.FileData != nil {
 			if b.compactHistory && len(part.FileData.Base64) > replayHistoricalToolCap {
 				fmt.Fprintf(&b.text, "\n[earlier attachment %s, MIME %s, %d base64 bytes omitted]\n", part.FileData.Filename, part.FileData.MediaType, len(part.FileData.Base64))
 				return nil
