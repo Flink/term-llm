@@ -3008,8 +3008,7 @@ test('creates a relay and approves an existing client with a header value', asyn
   await page.getByLabel('Relay name', { exact: true }).fill('forum');
   await page.getByLabel('Upstream base URL', { exact: true }).fill('https://forum.example.test');
   await page.getByLabel('Client token header', { exact: true }).selectOption('Api-Key');
-  await page.getByLabel('Upstream key header', { exact: true }).fill('Api-Key');
-  await page.getByLabel('Upstream key prefix', { exact: true }).fill('');
+  await expect(page.getByLabel('Upstream key format', { exact: true })).toHaveValue('relay');
   await page.getByLabel('Upstream key value', { exact: true }).fill('synthetic-key');
   await page.getByLabel('Allow entries', { exact: true }).fill('GET /t/*');
   await page.getByLabel('Per-client header names', { exact: true }).fill('Api-Username');
