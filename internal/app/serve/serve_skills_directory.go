@@ -1,11 +1,14 @@
 package serve
 
 import (
+	"context"
 	"io"
+	"log"
 	"path/filepath"
 	"strings"
 	"time"
 
+	runpkg "github.com/term-llm/term-llm/internal/run"
 	"github.com/term-llm/term-llm/internal/session"
 	"github.com/term-llm/term-llm/internal/skills"
 )
@@ -65,17 +68,17 @@ type serveRuntimeSkills struct {
 	skillsSetup *skills.Setup
 }
 
-func (s *serveServer) configureRuntimeSkillsForDir(rt *serveRuntime, dir string) {
+func (s *serveServer) configureRuntimeSkillsForDir(ctx context.Context, rt *serveRuntime, dir string) {
 	if rt == nil {
 		return
 	}
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
-	s.configureRuntimeSkillsForDirLocked(rt, dir)
+	s.configureRuntimeSkillsForDirLocked(ctx, rt, dir)
 }
 
 // The caller holds rt.mu (for example through lockIdleMetadataMutation).
-func (s *serveServer) configureRuntimeSkillsForDirLocked(rt *serveRuntime, dir string) {
+func (s *serveServer) configureRuntimeSkillsForDirLocked(ctx context.Context, rt *serveRuntime, dir string) {
 	if s == nil || rt == nil || strings.TrimSpace(dir) == "" {
 		return
 	}
@@ -93,13 +96,19 @@ func (s *serveServer) configureRuntimeSkillsForDirLocked(rt *serveRuntime, dir s
 	}
 	if rt.engine != nil {
 		RegisterSkillToolWithEngine(rt.engine, rt.toolMgr, rt.skillsSetup)
+		if rt.skillsSetup != nil {
+			if err := rt.ensureSkillMCPManagerLocked(); err != nil {
+				log.Printf("[serve] configure skill MCP discovery: %v", err)
+			}
+			runpkg.BindSkillMCP(ctx, rt.engine, rt.skillsSetup, rt.loadSkillMCP)
+		}
 	}
 	configureRuntimeSkillsMetadataLocked(rt, rt.skillsSetup)
 }
 
 func configureRuntimeSkillsMetadataLocked(rt *serveRuntime, setup *skills.Setup) {
 	if selected := rt.inputs.Load(); selected != nil {
-		rt.systemPrompt = selected.Prompt
+		rt.systemPrompt = setup.RefreshPreloadedInstructions(selected.Prompt)
 		return
 	}
 	if rt.baseSystemPrompt == "" && rt.settings == nil {

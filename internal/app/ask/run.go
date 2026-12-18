@@ -282,30 +282,28 @@ func Run(ctx context.Context, args []string, opts Options, deps Dependencies) er
 		outputTool = appruntime.RegisterAgentOutputTool(agent.OutputTool, toolMgr, engine)
 	}
 
-	// Initialize MCP servers if any (after session settings are applied)
-	var mcpManager *mcp.Manager
-	if preparedMCP.Active != "" {
-		mcpOpts := &mcpstart.MCPOptions{
-			ImplicitSelection: !opts.Changed.MCP,
-			PolicyIdentity:    agents.PolicyIdentity(agent),
-			Provider:          provider,
-			YoloMode:          resolvedYolo,
-			ToolDiscovery:     cfg.ToolDiscovery,
-		}
-		if providerCfg := cfg.GetActiveProviderConfig(); providerCfg != nil {
-			mcpOpts.Model = providerCfg.Model
-		}
-		mcpManager, err = preparedMCP.Enable(ctx, engine, deps.Stderr, mcpOpts)
-		if err != nil {
-			return err
-		}
-		settings.MCP = preparedMCP.Active
-		if mcpManager != nil {
-			defer mcpManager.StopAll()
-		}
+	mcpOpts := mcpstart.MCPOptions{
+		ImplicitSelection: !opts.Changed.MCP,
+		PolicyIdentity:    agents.PolicyIdentity(agent),
+		Provider:          provider,
+		YoloMode:          resolvedYolo,
+		ToolDiscovery:     cfg.ToolDiscovery,
+		LoadConfig:        loadMCP,
 	}
-
+	if providerCfg := cfg.GetActiveProviderConfig(); providerCfg != nil {
+		mcpOpts.Model = providerCfg.Model
+	}
+	mcpManager, err := preparedMCP.EnableWithSkills(ctx, engine, deps.Stderr, mcpOpts, skillsSetup != nil && provider.Capabilities().ToolCalls)
+	if err != nil {
+		return err
+	}
+	settings.MCP = preparedMCP.Active
+	if mcpManager != nil {
+		defer mcpManager.StopAll()
+	}
 	appserve.RegisterSkillToolWithEngine(engine, toolMgr, skillsSetup)
+	runpkg.BindSkillMCP(ctx, engine, skillsSetup, mcp.SkillMCPFor(mcpManager))
+	settings.SystemPrompt = skillsSetup.RefreshPreloadedInstructions(settings.SystemPrompt)
 	if selectedInputs == nil {
 		settings.SystemPrompt = appserve.InjectSkillsMetadata(settings.SystemPrompt, skillsSetup)
 	}

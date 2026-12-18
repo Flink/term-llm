@@ -109,3 +109,26 @@ func TestPreloadCanAdmitAfterPromptOnlyRendering(t *testing.T) {
 		t.Fatalf("refresh is not replacement/idempotent: %q", refreshed)
 	}
 }
+
+func TestPreloadedMCPNotesRefreshWithoutDuplication(t *testing.T) {
+	registry := testInvocationRegistry(t, map[string]string{"review": "---\nname: review\ndescription: review a PR\nmcp: [github]\n---\nRead the PR."})
+	setup := &Setup{Registry: registry, preloadNames: []string{"review"}}
+	prompt, err := setup.Preload(func(a *Activation) (string, error) { return a.Prompt, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	setup.LoadPreloadedMCP(func(names []string) string {
+		if strings.Join(names, ",") != "github" {
+			t.Fatalf("unexpected names: %v", names)
+		}
+		return "\n\nUnavailable."
+	})
+	updated := setup.RefreshPreloadedInstructions(prompt)
+	if strings.Count(updated, "Unavailable.") != 1 || setup.RefreshPreloadedInstructions(updated) != updated {
+		t.Fatalf("unexpected notes: %q", updated)
+	}
+	setup.LoadPreloadedMCP(func([]string) string { return "" })
+	if got := setup.RefreshPreloadedInstructions(updated); got != prompt {
+		t.Fatalf("stale notes after recovery: %q", got)
+	}
+}

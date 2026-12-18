@@ -1699,9 +1699,9 @@ func (rt *serveRuntime) runOnce(ctx context.Context, stateful bool, replaceHisto
 			return serveRunResult{}, err
 		}
 	}
-	// Serve requests explicitly opt into the planner only when this runtime has
-	// an active MCP selection. Auxiliary requests sharing the engine stay out.
-	req.EnableToolDiscovery = req.EnableToolDiscovery || (rt.mcpManager != nil && strings.TrimSpace(rt.mcpSetting) != "")
+	rt.connectDirectSkill(ctx, inputMessages)
+	// Plan from the first turn: activate_skill may connect the first server.
+	req.EnableToolDiscovery = req.EnableToolDiscovery || rt.mcpManager != nil
 	restoreAllowedTools := rt.applyRequestAllowedTools(&req)
 	defer restoreAllowedTools()
 	rt.Touch()

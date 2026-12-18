@@ -61,6 +61,31 @@ When helping with Git:
 
 **Skill search order:** project directories first (nearest directory first), then user directories. At each project level, `.skills/` comes before any enabled ecosystem directories, such as `.claude/skills/` and `.agents/skills/`. The user search starts with `~/.config/term-llm/skills/` (`$XDG_CONFIG_HOME/term-llm/skills/` if set). The first skill with a given name wins.
 
+### Connect MCP servers when a skill activates
+
+Put `mcp: [hubspot, stripe]` in `SKILL.md` to connect those [MCP servers](/guides/mcp-servers/) when you or the model activate the skill. Use the exact names from `term-llm mcp list`. You don't need `--mcp` or an agent default.
+
+For example, save this as `~/.config/term-llm/skills/customer-research/SKILL.md`:
+
+```markdown
+---
+name: customer-research
+description: Look up a customer's account history and billing status.
+mcp: [hubspot, stripe]
+---
+
+Find $ARGUMENTS in HubSpot and check the matching account in Stripe.
+Summarize recent changes. If a source is unavailable, say what you couldn't verify.
+```
+
+Start `term-llm chat --skills all`. Listing or searching skills starts **no servers**. Run `/customer-research Acme` and term-llm connects HubSpot and Stripe in parallel, reusing any existing connections. If you instead preload the skill with `--skills customer-research` or a named agent skill list, it connects at startup. A forked invocation connects in the child, not the parent.
+
+A failed connection doesn't block the skill or the other servers. The model gets a short note such as `Could not load MCP server "hubspot": authentication required.` For a protected server, sign in with `term-llm mcp login hubspot` and retry in a fresh session.
+
+Connections remain available in the running session until disabled or the runtime closes. This doesn't add servers to your agent defaults. The usual MCP access policy, tool permissions and [tool discovery](/guides/mcp-servers/#deferred-tool-discovery) still apply. Clients that manage their own tool loop may need another turn to see newly connected tools.
+
+**Trust:** `mcp` names existing connections only. Keep commands, URLs and credentials out of the skill. Activating a skill can start a configured local command or connect to an account, so review project skills and restrict sensitive servers with agent access policy.
+
 ### Invoke a skill from chat
 
 User-invocable skills appear alongside built-in slash commands in the terminal and Web composers. Type the exact skill name followed by optional arguments:
@@ -75,7 +100,7 @@ Only an exact listed name invokes a skill. Prefixes such as `/rev` and unknown s
 
 In the terminal completion menu, Enter on a partly typed skill that declares an `argument-hint` inserts `/name ` so you can add arguments; Enter again runs it. Skills without an argument hint run immediately.
 
-In the Web composer, typing `/` after other prompt text completes skill names in place, for example `please follow /review on this branch`. This only inserts the name: the message is sent as ordinary text, and the model decides whether to activate the skill. Built-in commands only complete at the start of the prompt.
+In the Web composer, typing `/` after other prompt text completes skill names in place, for example `please follow /review on this branch`. Completing the name alone starts nothing. When you send the message, a matching inline reference loads the instructions and declared MCP servers in the current conversation. Unlike a leading slash command, it does not launch a fork or expand arguments. Built-in commands only complete at the start of the prompt.
 
 Useful TUI commands (`/skill` and `/sk` are aliases of `/skills`):
 

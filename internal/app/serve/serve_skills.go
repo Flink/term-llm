@@ -455,17 +455,7 @@ func (s *serveServer) startServeIsolatedSkill(w http.ResponseWriter, r *http.Req
 		ModelOverride:   activation.Metadata.Model,
 		ParentSessionID: sess.ID,
 		BaseDir:         baseDir,
-		Skill: &runpkg.SkillRunMetadata{
-			CodeModeSkill:       activation.Skill,
-			Name:                activation.Skill.Name,
-			Source:              activation.Skill.Source.SourceName(),
-			SourcePath:          activation.BaseDir,
-			RawArguments:        activation.RawArgs,
-			AllowedTools:        append([]string(nil), activation.AllowedTools...),
-			AllowedToolsPresent: activation.AllowedToolsPresent,
-			ToolDefs:            append([]skills.SkillToolDef(nil), activation.ToolDefs...),
-			Resources:           append([]string(nil), activation.Resources...),
-		},
+		Skill:           runpkg.NewSkillRunMetadata(activation),
 	}
 	_ = restart.Default.Go(runCtx, func(runCtx context.Context) {
 		defer s.skillRunsWG.Done()
@@ -643,7 +633,7 @@ func (s *serveServer) persistServeSkillActivationEvent(sessionID, display string
 	if s.store == nil || activation == nil {
 		return
 	}
-	provenance := serveSkillProvenance(activation)
+	provenance := activation.Provenance()
 	provenance.Status = status
 	provenance.RunID = runID
 	provenance.ChildSessionID = childSessionID
@@ -727,7 +717,7 @@ func (s *serveServer) persistServeSkillRunResult(run *serveSkillRun, runErr erro
 	completedAt := run.CompletedAt
 	childSessionID := run.ChildSessionID
 	run.mu.Unlock()
-	provenance := serveSkillProvenance(run.Activation)
+	provenance := run.Activation.Provenance()
 	provenance.RunID = run.ID
 	provenance.ChildSessionID = childSessionID
 	provenance.Status = status

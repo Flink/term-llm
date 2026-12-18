@@ -1001,7 +1001,7 @@ func TestConfigureRuntimeSkillsPreservesAgentResolvedPrompt(t *testing.T) {
 		systemPrompt:     "agent prompt\n\n<available_skills>startup</available_skills>",
 	}
 
-	srv.configureRuntimeSkillsForDir(rt, t.TempDir())
+	srv.configureRuntimeSkillsForDir(t.Context(), rt, t.TempDir())
 
 	if !strings.Contains(rt.systemPrompt, "agent prompt") || strings.Contains(rt.systemPrompt, "server default") || strings.Contains(rt.systemPrompt, "startup") {
 		t.Fatalf("configured prompt = %q", rt.systemPrompt)

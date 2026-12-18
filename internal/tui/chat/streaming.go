@@ -852,8 +852,7 @@ func (m *Model) startStreamTurn(content string, barrier *agentBarrierTurn, persi
 			m.streamCoalescer = &streamEventCoalescer{ch: m.streamChan}
 		}
 
-		// Build messages from conversation history
-		messages := m.buildMessagesForStream()
+		messages := m.buildSkillMessages(ctx)
 		m.setStreamingContextMessages(messages)
 		boundaryRunID := fmt.Sprintf("%s:%d", sessionID, streamGeneration)
 		// Seed the run with the state captured before its first provider turn so a

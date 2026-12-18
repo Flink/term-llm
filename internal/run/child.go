@@ -29,6 +29,7 @@ type SkillRunMetadata struct {
 	RawArguments        string
 	AllowedTools        []string
 	AllowedToolsPresent bool
+	MCP                 []string
 	ToolDefs            []skills.SkillToolDef
 	Resources           []string
 }

@@ -34,6 +34,7 @@ func (a *Activator) Preload(name string) (*Activation, error) {
 		Resources:           activationResources(skill),
 		AllowedTools:        append([]string(nil), skill.AllowedTools...),
 		AllowedToolsPresent: skill.AllowedToolsPresent,
+		MCP:                 append([]string(nil), skill.MCP...),
 		ToolDefs:            defs,
 		Origin:              SkillActivationUser,
 	}, nil

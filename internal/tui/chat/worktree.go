@@ -376,6 +376,7 @@ func (m *Model) applyRuntimeDirectory(dir, worktreeDir string) error {
 
 	oldContext := m.runtimeSystemContext
 	candidate.applySkills(m.engine, m.toolMgr)
+	m.bindSkillMCP(&candidate)
 	prompt := candidate.SystemPrompt
 	if m.systemPromptOverridden {
 		prompt = m.systemPromptOverride
@@ -458,6 +459,7 @@ func (m *Model) rollbackRuntimeDirectory(rollbackBase, oldCWD, oldWorktree strin
 	}
 	if oldContext.ApplySkills != nil {
 		oldContext.ApplySkills(m.engine, m.toolMgr)
+		m.bindSkillMCP(&oldContext)
 	}
 	m.SetSkillsSetup(oldContext.Skills)
 }

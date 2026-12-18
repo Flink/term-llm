@@ -21,7 +21,7 @@ import (
 	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/llm/engine"
 	memorydb "github.com/term-llm/term-llm/internal/memory"
-	"github.com/term-llm/term-llm/internal/runtimeoutput"
+	runpkg "github.com/term-llm/term-llm/internal/run"
 	"github.com/term-llm/term-llm/internal/session"
 	"github.com/term-llm/term-llm/internal/skills"
 	"github.com/term-llm/term-llm/internal/tools"
@@ -700,47 +700,9 @@ func intersectAllowedToolNames(left, right []string) []string {
 	return result
 }
 
-// RegisterSkillToolWithEngine registers activate_skill on the engine when skills are available.
-// This is independent of local tool manager setup so skills work in both agent-only and tools modes.
-func RegisterSkillToolWithEngine(engine *engine.Engine, toolMgr *tools.ToolManager, skillsSetup *skills.Setup) {
-	if skillsSetup == nil || skillsSetup.Registry == nil {
-		return
-	}
-
-	var skillTool *tools.ActivateSkillTool
-	if toolMgr != nil {
-		skillTool = toolMgr.Registry.RegisterSkillTool(skillsSetup.Registry)
-	} else {
-		skillTool = tools.NewActivateSkillTool(skillsSetup.Registry, nil)
-	}
-	if skillTool == nil {
-		return
-	}
-
-	// Model activation loads instructions and may add skill-declared tools, but it
-	// must not narrow the parent session's tool policy. Direct and isolated skill
-	// invocations apply their scoped allowed-tools restrictions in their own
-	// runtime paths, where the filter has a defined lifetime and is restored.
-	if toolMgr != nil {
-		skillTool.SetOnToolsActivated(func(defs []skills.SkillToolDef, skillDir string) {
-			if err := tools.RegisterSkillScriptTools(engine, toolMgr, defs, skillDir); err != nil {
-				runtimeoutput.Printf("warning: skill tools registration failed: %v\n", err)
-			}
-		})
-	}
-	skillTool.SetOnCodeModuleActivated(func(activation *skills.Activation) error {
-		return tools.AdmitSkillCodeModule(engine, toolMgr, activation)
-	})
-	engine.Tools().Register(skillTool)
-
-	// Register search_skills whenever the skills system is available. This avoids
-	// eager startup discovery just to determine whether the prompt metadata will
-	// overflow, while still letting the model search the catalog on demand.
-	searchTool := tools.NewSearchSkillsTool(skillsSetup.Registry)
-	engine.Tools().Register(searchTool)
-	if err := tools.PreloadSkillCapabilities(engine, toolMgr, skillsSetup); err != nil {
-		runtimeoutput.Printf("warning: skills preloading failed: %v\n", err)
-	}
+// RegisterSkillToolWithEngine installs skills before the host binds its MCP manager.
+func RegisterSkillToolWithEngine(eng *engine.Engine, manager *tools.ToolManager, setup *skills.Setup) {
+	runpkg.RegisterSkillToolWithEngine(eng, manager, setup)
 }
 
 // InjectSkillsMetadata appends explicit skill instructions and discovery metadata when available.

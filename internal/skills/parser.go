@@ -19,6 +19,7 @@ type frontmatterData struct {
 	License       string            `yaml:"license,omitempty"`
 	Compatibility string            `yaml:"compatibility,omitempty"`
 	AllowedTools  any               `yaml:"allowed-tools,omitempty"` // Can be string, list, or nil
+	MCP           any               `yaml:"mcp,omitempty"`           // Can be string, list, or nil
 	Metadata      map[string]string `yaml:"metadata,omitempty"`
 	Tools         []SkillToolDef    `yaml:"tools,omitempty"`
 	CodeMode      *CodeModeManifest `yaml:"code-mode,omitempty"`
@@ -74,12 +75,18 @@ func parseSkillFrontmatter(frontmatter, body string, loadBody bool) (*Skill, err
 		return nil, fmt.Errorf("parse frontmatter extras: %w", err)
 	}
 
+	mcpServers, err := parseMCP(fm.MCP)
+	if err != nil {
+		return nil, err
+	}
+
 	// Build the skill
 	skill := &Skill{
 		Name:          fm.Name,
 		Description:   fm.Description,
 		License:       fm.License,
 		Compatibility: fm.Compatibility,
+		MCP:           mcpServers,
 		Metadata:      fm.Metadata,
 		Extras:        extras,
 		loaded:        loadBody,
@@ -265,12 +272,70 @@ func parseAllowedTools(v any) []string {
 	}
 }
 
+// parseMCP parses MCP server names from frontmatter, supporting:
+//   - YAML list of server name strings: [github, linear] or block sequence
+//   - YAML list of agent-style {name: ...} entries: [{name: github}]
+//   - Comma-separated string (or single server name): "github, linear"
+//   - Null or empty: returns nil
+func parseMCP(v any) ([]string, error) {
+	if v == nil {
+		return nil, nil
+	}
+	var raw []string
+	switch val := v.(type) {
+	case string:
+		raw = strings.Split(val, ",")
+	case []any:
+		raw = make([]string, 0, len(val))
+		for i, item := range val {
+			name, err := parseMCPEntry(i, item)
+			if err != nil {
+				return nil, err
+			}
+			raw = append(raw, name)
+		}
+	default:
+		return nil, fmt.Errorf("mcp: expected list or string of server names, got %T", v)
+	}
+
+	var out []string
+	seen := make(map[string]bool, len(raw))
+	for _, item := range raw {
+		name := strings.TrimSpace(item)
+		if name == "" || seen[name] {
+			continue
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	return out, nil
+}
+
+func parseMCPEntry(i int, item any) (string, error) {
+	switch entry := item.(type) {
+	case string:
+		if strings.TrimSpace(entry) == "" {
+			return "", fmt.Errorf("mcp[%d]: server name must not be empty", i)
+		}
+		return entry, nil
+	case map[string]any:
+		name, ok := entry["name"].(string)
+		if len(entry) != 1 || !ok || strings.TrimSpace(name) == "" {
+			return "", fmt.Errorf("mcp[%d]: expected single non-empty string field \"name\"", i)
+		}
+		return name, nil
+	default:
+		return "", fmt.Errorf("mcp[%d]: expected server name string or {name: ...} mapping", i)
+	}
+}
+
 var standardFrontmatterKeys = map[string]bool{
 	"name":          true,
 	"description":   true,
 	"license":       true,
 	"compatibility": true,
 	"allowed-tools": true,
+	"mcp":           true,
 	"metadata":      true,
 	"tools":         true,
 	"code-mode":     true,

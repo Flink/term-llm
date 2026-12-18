@@ -36,6 +36,7 @@ var mcpStartupTimeout = 30 * time.Second
 
 // ServerState holds the state of a managed MCP server.
 type ServerState struct {
+	startupDone     chan struct{} // closed after catalogue delivery, not merely transport readiness
 	Name            string
 	Status          ServerStatus
 	Error           error
@@ -61,6 +62,7 @@ type serverStartup struct {
 // Manager handles MCP server lifecycle and provides tools to LLM.
 type Manager struct {
 	policy            managerPolicy
+	initialConfig     func() error
 	stopping          map[*Client]chan struct{}
 	reloadMu          sync.Mutex
 	reloadUnregister  func()
@@ -432,10 +434,12 @@ func (m *Manager) Enable(ctx context.Context, name string) error {
 
 	m.clients[name] = client
 	m.startups[name] = startup
+	done := make(chan struct{})
 	m.statuses[name] = &ServerState{
-		Name:   name,
-		Status: StatusStarting,
-		Client: client,
+		startupDone: done,
+		Name:        name,
+		Status:      StatusStarting,
+		Client:      client,
 	}
 	m.mu.Unlock()
 
@@ -443,6 +447,7 @@ func (m *Manager) Enable(ctx context.Context, name string) error {
 
 	// Start in background
 	_ = restart.Default.Go(ctx, func(context.Context) {
+		defer close(done)
 		cancelProcessOnStartupDone := context.AfterFunc(startupCtx, processCancel)
 
 		err := client.start(startupCtx, processCtx)

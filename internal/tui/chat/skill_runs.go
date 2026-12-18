@@ -117,17 +117,7 @@ func (m *Model) startIsolatedSkillActivation(activation *skills.Activation, disp
 		ModelOverride:   activation.Metadata.Model,
 		ParentSessionID: m.currentSessionID(),
 		BaseDir:         m.effectiveWorkingDir(),
-		Skill: &runpkg.SkillRunMetadata{
-			CodeModeSkill:       activation.Skill,
-			Name:                activation.Skill.Name,
-			Source:              activation.Skill.Source.SourceName(),
-			SourcePath:          activation.BaseDir,
-			RawArguments:        activation.RawArgs,
-			AllowedTools:        append([]string(nil), activation.AllowedTools...),
-			AllowedToolsPresent: activation.AllowedToolsPresent,
-			ToolDefs:            append([]skills.SkillToolDef(nil), activation.ToolDefs...),
-			Resources:           append([]string(nil), activation.Resources...),
-		},
+		Skill:           runpkg.NewSkillRunMetadata(activation),
 	}
 	callback := func(_ string, event tools.SubagentEvent) {
 		select {
@@ -281,7 +271,7 @@ func (m *Model) persistSkillRunInvocation(state *skillRunState) {
 	if state == nil || state.InvocationPersisted || state.Activation == nil || m.sess == nil {
 		return
 	}
-	provenance := skillActivationProvenance(state.Activation)
+	provenance := state.Activation.Provenance()
 	provenance.RunID = state.ID
 	provenance.Status = state.Status
 	provenance.StartedAt = state.StartedAt.UTC().Format(time.RFC3339Nano)
@@ -313,7 +303,7 @@ func (m *Model) persistCompletedSkillRun(done skillRunDoneMsg) {
 		return
 	}
 	m.persistSkillRunInvocation(state)
-	provenance := skillActivationProvenance(state.Activation)
+	provenance := state.Activation.Provenance()
 	provenance.RunID = state.ID
 	provenance.ChildSessionID = state.ChildSessionID
 	provenance.Status = state.Status

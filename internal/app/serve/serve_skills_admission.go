@@ -44,7 +44,7 @@ func (s *serveServer) startServeMainSkill(w http.ResponseWriter, r *http.Request
 	if activation.RawArgs != "" {
 		display += " " + activation.RawArgs
 	}
-	provenance := serveSkillProvenance(activation)
+	provenance := activation.Provenance()
 	provenance.Status = "running"
 	instructions := skills.RenderActivationInstructions(activation)
 	userMessage := core.UserText(display)
@@ -54,6 +54,7 @@ func (s *serveServer) startServeMainSkill(w http.ResponseWriter, r *http.Request
 		{Role: core.RoleDeveloper, Parts: []core.Part{{Type: core.PartSkillActivation, SkillActivation: provenance}, {Type: core.PartText, Text: instructions}}},
 		userMessage,
 	}
+	peer := linkedRuntimePrincipal(r.Context())
 	run, err := s.startResponseRun(runtime, true, false, inputMessages, core.Request{
 		SessionID:           sess.ID,
 		Model:               runtime.defaultModel,
@@ -61,13 +62,16 @@ func (s *serveServer) startServeMainSkill(w http.ResponseWriter, r *http.Request
 		AllowedToolsPresent: activation.AllowedToolsPresent,
 	}, sess.ID, startResponseRunOptions{
 		previousResponseID: runtime.getLastResponseID(),
+		skillServers:       activation.MCP,
+		skillPeer:          peer,
+		linkedDeviceID:     peer.DeviceID,
 		notificationTurn:   &session.NotificationTurnAdmission{Human: true, Origin: s.notifications.Origin(s, r, isFirstPartyUIResponseRequest(r))},
 		uiSession:          true,
 		startsActiveTurn:   true,
 		idempotencyKey:     idempotencyKey,
-		runtimeSetup: func(req *core.Request) error {
+		runtimeSetup: linkedMCPRunGuard(peer, runtime, func(req *core.Request) error {
 			return setupServeMainSkillRequest(runtime, activation, req)
-		},
+		}),
 	})
 	if err != nil {
 		writeOpenAIError(w, http.StatusInternalServerError, "server_error", err.Error())

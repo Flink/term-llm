@@ -441,6 +441,7 @@ func cloneSkill(skill *Skill) *Skill {
 	}
 	clone := *skill
 	clone.AllowedTools = append([]string(nil), skill.AllowedTools...)
+	clone.MCP = append([]string(nil), skill.MCP...)
 	clone.References = append([]string(nil), skill.References...)
 	clone.Scripts = append([]string(nil), skill.Scripts...)
 	clone.Assets = append([]string(nil), skill.Assets...)

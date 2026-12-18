@@ -2836,7 +2836,7 @@ func (s *serveServer) ensureRuntimeBaseDirForSession(ctx context.Context, sessio
 			if err := rt.toolMgr.SetBaseDirWithContext(ctx, binding.RuntimeDir); err != nil {
 				return err
 			}
-			s.configureRuntimeSkillsForDir(rt, binding.RuntimeDir)
+			s.configureRuntimeSkillsForDir(ctx, rt, binding.RuntimeDir)
 		}
 		rt.mu.Lock()
 		rt.sessionMeta = sess

@@ -329,7 +329,7 @@ func (s *serveServer) bindResolvedWorkspace(ctx context.Context, sessionID strin
 		if err := rt.toolMgr.SetBaseDirWithContext(ctx, binding.RuntimeDir); err != nil {
 			return fmt.Errorf("apply project workspace: %w", err)
 		}
-		s.configureRuntimeSkillsForDir(rt, binding.RuntimeDir)
+		s.configureRuntimeSkillsForDir(ctx, rt, binding.RuntimeDir)
 	}
 	if binding.WorktreeDir != "" {
 		_ = worktree.TouchLastBound(binding.WorktreeDir)

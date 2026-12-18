@@ -14,7 +14,8 @@ func (s *serveServer) streamResponseRun(ctx context.Context, w http.ResponseWrit
 		options.runtimeSetup = serveRuntimeSetupFromContext(ctx)
 	}
 	options.linkedToolClaim, _ = ctx.Value(linkedToolClaimKey{}).(*notificationdb.LinkedToolClaim)
-	options.linkedDeviceID = linkedRuntimePrincipal(ctx).DeviceID
+	options.skillPeer = linkedRuntimePrincipal(ctx)
+	options.linkedDeviceID = options.skillPeer.DeviceID
 	options.effortChange, _ = ctx.Value(responseEffortChangeKey{}).(*responseEffortChange)
 	run, err := s.startResponseRun(runtime, stateful, replaceHistory, inputMessages, llmReq, sessionID, options)
 	if err != nil {

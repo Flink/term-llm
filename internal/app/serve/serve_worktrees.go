@@ -381,7 +381,7 @@ func (s *serveServer) handleWorktreeSwitch(w http.ResponseWriter, r *http.Reques
 		if rt != nil {
 			rollback := *sess
 			if rollbackErr := bindRuntimeWorkspace(r.Context(), rt, &rollback, sess.CWD, sess.WorktreeDir); rollbackErr == nil {
-				s.configureRuntimeSkillsForDirLocked(rt, sess.CWD)
+				s.configureRuntimeSkillsForDirLocked(r.Context(), rt, sess.CWD)
 			}
 		}
 		writeOpenAIError(w, http.StatusConflict, "conflict_error", "could not switch the conversation workspace")
@@ -392,7 +392,7 @@ func (s *serveServer) handleWorktreeSwitch(w http.ResponseWriter, r *http.Reques
 		rt.inputs.Store(nil)
 		resolved := *persisted
 		rt.sessionMeta = &resolved
-		s.configureRuntimeSkillsForDirLocked(rt, targetDir)
+		s.configureRuntimeSkillsForDirLocked(r.Context(), rt, targetDir)
 	}
 	release()
 	s.publishEvent(serveEventInput{Type: serveEventSessionMetadataChanged, SessionID: sessionID, ProjectID: sess.ProjectID, Reason: "worktree"})
@@ -515,7 +515,7 @@ func (s *serveServer) moveCleanupCallerToRoot(ctx context.Context, sessionID, wo
 		if rt != nil {
 			rollback := *sess
 			if rollbackErr := bindRuntimeWorkspace(ctx, rt, &rollback, sess.CWD, sess.WorktreeDir); rollbackErr == nil {
-				s.configureRuntimeSkillsForDirLocked(rt, sess.CWD)
+				s.configureRuntimeSkillsForDirLocked(ctx, rt, sess.CWD)
 			}
 		}
 		return nil, fmt.Errorf("persist root workspace: %w", err)
@@ -525,7 +525,7 @@ func (s *serveServer) moveCleanupCallerToRoot(ctx context.Context, sessionID, wo
 		rt.inputs.Store(nil)
 		resolved = *persisted
 		rt.sessionMeta = &resolved
-		s.configureRuntimeSkillsForDirLocked(rt, root)
+		s.configureRuntimeSkillsForDirLocked(ctx, rt, root)
 	}
 	release()
 	return persisted, nil

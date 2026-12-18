@@ -219,6 +219,7 @@ func (m *Model) executeMainSkillActivation(activation *skills.Activation, displa
 			return m.showFooterError(err.Error())
 		}
 	}
+	m.skillMCP = activation.MCP
 	m.pendingSkillActivation = activation
 	updated, cmd := m.sendMessage(displayInvocation)
 	if m.pendingSkillActivation != nil {
@@ -373,6 +374,7 @@ func (m *Model) restoreSkillAllowedTools() {
 	if m == nil {
 		return
 	}
+	m.skillMCP = nil
 	if m.skillCodeModuleRestore != nil {
 		m.skillCodeModuleRestore()
 		m.skillCodeModuleRestore = nil
@@ -410,31 +412,12 @@ func skillActivationMessage(sessionID string, activation *skills.Activation) *se
 		SessionID: sessionID,
 		Role:      core.RoleDeveloper,
 		Parts: []core.Part{
-			{Type: core.PartSkillActivation, SkillActivation: skillActivationProvenance(activation)},
+			{Type: core.PartSkillActivation, SkillActivation: activation.Provenance()},
 			{Type: core.PartText, Text: instructions},
 		},
 		TextContent: instructions,
 		CreatedAt:   time.Now(),
 		Sequence:    -1,
-	}
-}
-
-func skillActivationProvenance(activation *skills.Activation) *core.SkillActivationProvenance {
-	if activation == nil || activation.Skill == nil {
-		return nil
-	}
-	return &core.SkillActivationProvenance{
-		Name:                activation.Skill.Name,
-		Source:              activation.Skill.Source.SourceName(),
-		SourcePath:          activation.Skill.SourcePath,
-		Origin:              activation.Origin.String(),
-		Execution:           activation.Metadata.Execution.String(),
-		RawArguments:        activation.RawArgs,
-		Agent:               activation.Metadata.Agent,
-		Model:               activation.Metadata.Model,
-		AllowedTools:        append([]string(nil), activation.AllowedTools...),
-		AllowedToolsPresent: activation.AllowedToolsPresent,
-		ActivatedAt:         time.Now().UTC().Format(time.RFC3339Nano),
 	}
 }
 

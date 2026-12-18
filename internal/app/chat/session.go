@@ -19,6 +19,7 @@ import (
 	"github.com/term-llm/term-llm/internal/config"
 	"github.com/term-llm/term-llm/internal/llm"
 	"github.com/term-llm/term-llm/internal/llm/core"
+	"github.com/term-llm/term-llm/internal/mcp"
 	"github.com/term-llm/term-llm/internal/modelpolicy"
 	runpkg "github.com/term-llm/term-llm/internal/run"
 	"github.com/term-llm/term-llm/internal/session"
@@ -451,6 +452,9 @@ func (r *chatInvocation) buildChatSessionRuntime(ctx context.Context, launch cha
 		return nil, err
 	}
 	configureChatMCPServers(ctx, mcpManager, provider, modelName, resolvedYolo, settings.MCP, warnings)
+
+	runpkg.BindSkillMCP(ctx, engine, skillsSetup, mcp.SkillMCPFor(mcpManager))
+	cfg.Chat.Instructions = skillsSetup.RefreshPreloadedInstructions(cfg.Chat.Instructions)
 
 	// Resolve force external search setting
 	forceExternalSearch := bootstrap.ResolveForceExternalSearch(cfg, r.opts.NativeSearch, r.opts.NoNativeSearch)

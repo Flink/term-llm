@@ -47,6 +47,10 @@ func (p *Planner) AttachEngine(engine *engine.Engine) {
 func (p *Planner) syncCatalogue(snapshot *mcp.CatalogueSnapshot) {
 	p.registrationMu.Lock()
 	defer p.registrationMu.Unlock()
+	// Parallel startups may deliver aggregate snapshots out of order.
+	if snapshot != nil && snapshot.Generation < p.index.current.Load().generation {
+		return
+	}
 	p.syncCatalogueLocked(snapshot)
 }
 

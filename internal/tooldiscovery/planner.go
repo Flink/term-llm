@@ -164,8 +164,9 @@ func NewPlanner(cfg config.ToolDiscoveryConfig, manager *mcp.Manager, engine *en
 		registered:     make(map[string]*mcp.MCPTool),
 		warnedAlways:   make(map[string]uint64),
 	}
-	planner.syncCatalogue(snapshot)
+	// Subscribe before reading the final snapshot so startup cannot fall in the gap.
 	manager.SetCatalogueChangeHandler(planner.handleCatalogueEvent)
+	planner.syncCatalogue(manager.CatalogueSnapshot())
 	engine.SetToolSurfacePlanner(planner)
 	return planner, nil
 }

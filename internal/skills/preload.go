@@ -49,6 +49,7 @@ func (s *Setup) Preload(admit PreloadAdmission) (string, error) {
 	if admit != nil {
 		s.preloadRenderings[s.preloadXML] = struct{}{}
 		s.preloadErr = s.preloadBaseErr
+		s.preloadMCP = nil
 		var instructions []string
 		for _, activation := range s.preloadActivations {
 			response, err := admit(activation)
@@ -56,9 +57,11 @@ func (s *Setup) Preload(admit PreloadAdmission) (string, error) {
 				s.preloadErr = errors.Join(s.preloadErr, fmt.Errorf("preload skill %q: %w", activation.Skill.Name, err))
 				continue
 			}
+			s.preloadMCP = append(s.preloadMCP, activation.MCP...)
 			instructions = append(instructions, response)
 		}
 		s.preloadXML = wrapPreloadedInstructions(instructions)
+		s.preloadBody = s.preloadXML
 	}
 	return s.preloadXML, s.preloadErr
 }
@@ -106,4 +109,26 @@ func promptOnlyPreloadInstructions(activation *Activation) string {
 		response += fmt.Sprintf("\n\nThis skill also ships a code mode module (skill:%s), which is not available in this prompt-only context. Follow the instructions above without it.", activation.Skill.Name)
 	}
 	return response
+}
+
+// LoadPreloadedMCP connects only dependencies of admitted skills, once the
+// host has bound its session manager. Never hold the setup lock during I/O.
+func (s *Setup) LoadPreloadedMCP(load func([]string) string) {
+	if s == nil {
+		return
+	}
+	s.preloadMu.RLock()
+	names, body := s.preloadMCP, s.preloadBody
+	s.preloadMu.RUnlock()
+	if len(names) == 0 {
+		return
+	}
+	note := load(names)
+	s.preloadMu.Lock()
+	defer s.preloadMu.Unlock()
+	if body == s.preloadBody {
+		s.preloadRenderings[s.preloadXML] = struct{}{}
+		const end = "\n</preloaded_skills>"
+		s.preloadXML = strings.TrimSuffix(body, end) + note + end
+	}
 }

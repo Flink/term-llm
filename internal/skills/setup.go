@@ -36,6 +36,8 @@ type Setup struct {
 	preloadActivations []*Activation
 	preloadRenderings  map[string]struct{}
 	preloadXML         string
+	preloadMCP         []string
+	preloadBody        string
 	preloadBaseErr     error
 	preloadErr         error
 }

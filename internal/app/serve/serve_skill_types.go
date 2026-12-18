@@ -2,10 +2,10 @@ package serve
 
 import (
 	"context"
-	"github.com/term-llm/term-llm/internal/llm/core"
-	"github.com/term-llm/term-llm/internal/skills"
 	"sync"
 	"time"
+
+	"github.com/term-llm/term-llm/internal/skills"
 )
 
 type serveSkillRunEvent struct {
@@ -46,20 +46,4 @@ type serveSkillRun struct {
 	subscriberDropped map[int]bool
 	nextSubscriber    int
 	cleanupTimer      *time.Timer
-}
-
-func serveSkillProvenance(activation *skills.Activation) *core.SkillActivationProvenance {
-	return &core.SkillActivationProvenance{
-		Name:                activation.Skill.Name,
-		Source:              activation.Skill.Source.SourceName(),
-		SourcePath:          activation.Skill.SourcePath,
-		Origin:              activation.Origin.String(),
-		Execution:           activation.Metadata.Execution.String(),
-		RawArguments:        activation.RawArgs,
-		Agent:               activation.Metadata.Agent,
-		Model:               activation.Metadata.Model,
-		AllowedTools:        append([]string(nil), activation.AllowedTools...),
-		AllowedToolsPresent: activation.AllowedToolsPresent,
-		ActivatedAt:         time.Now().UTC().Format(time.RFC3339Nano),
-	}
 }

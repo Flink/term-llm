@@ -12,6 +12,7 @@ import (
 	codemodetool "github.com/term-llm/term-llm/internal/codemode/tool"
 	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/llm/engine"
+	"github.com/term-llm/term-llm/internal/mcp"
 	"github.com/term-llm/term-llm/internal/skills"
 )
 
@@ -38,6 +39,7 @@ type SkillToolsRegisteredCallback func(defs []skills.SkillToolDef, skillDir stri
 type ActivateSkillTool struct {
 	registry         *skills.Registry
 	approval         *ApprovalManager
+	loadMCP          mcp.SkillLoader
 	onActivated      SkillActivatedCallback
 	onToolsActivated SkillToolsRegisteredCallback
 	loaded           sync.Map // session ID -> *sync.Map of skill name -> skillContext
@@ -151,6 +153,7 @@ func (t *ActivateSkillTool) finishActivation(ctx context.Context, activation *sk
 	}
 
 	response := codemodetool.ActivationInstructions(activation, prompt, admitted)
+	response += t.loadMCP.Notes(ctx, activation.MCP)
 	t.skillInstructions(core.SessionIDFromContext(ctx)).Store(activation.Skill.Name, skillContext{body: response})
 	return core.TextOutput(response), nil
 }
@@ -226,3 +229,6 @@ func (t *ActivateSkillTool) PrepareCompactionContext(_ context.Context, sessionI
 func (t *ActivateSkillTool) ResetSessionState(sessionID string) {
 	t.loaded.Delete(sessionID)
 }
+
+// SetSkillMCPLoader binds the session loader before execution.
+func (t *ActivateSkillTool) SetSkillMCPLoader(load mcp.SkillLoader) { t.loadMCP = load }

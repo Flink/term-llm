@@ -279,9 +279,10 @@ func (r *cmdRunner) prepare(ctx context.Context, req runpkg.Request, sink runpkg
 		agentSkills = *r.defaults.RestoreAgentSkills
 	}
 	agentSkills = runnerFirstNonEmpty(req.Skills, agentSkills)
+	mcpLoad := mcpstart.ProxyLoader(cfg, r.defaults.LoadMCPConfig)
 	var preparedMCP *mcpstart.PreparedSelection
 	if req.Engine == nil {
-		preparedMCP, err = mcpstart.PrepareSelection(agents.PolicyIdentity(agent), settings.MCP, req.MCPExplicit, r.errWriter(), mcpstart.ProxyLoader(cfg, r.defaults.LoadMCPConfig), mcpstart.PrepareOptions{Overlay: r.defaults.MCPOverlay})
+		preparedMCP, err = mcpstart.PrepareSelection(agents.PolicyIdentity(agent), settings.MCP, req.MCPExplicit, r.errWriter(), mcpLoad, mcpstart.PrepareOptions{Overlay: r.defaults.MCPOverlay})
 		if err != nil {
 			return nil, err
 		}
@@ -500,16 +501,13 @@ func (r *cmdRunner) prepare(ctx context.Context, req runpkg.Request, sink runpkg
 	}
 
 	caps := provider.Capabilities()
-	if !borrowedEngine && caps.ToolCalls && preparedMCP.Active != "" {
-		mgr, err := preparedMCP.Enable(ctx, engine, r.errWriter(), &mcpstart.MCPOptions{
-			PolicyIdentity: agents.PolicyIdentity(agent), ImplicitSelection: !req.MCPExplicit,
+	if !borrowedEngine {
+		if err := runtime.prepareSkillServers(ctx, preparedMCP, req.ChildSkill, r.errWriter(), mcpstart.MCPOptions{
+			PolicyIdentity: runtime.mcpIdentity, ImplicitSelection: !req.MCPExplicit, Overlay: r.defaults.MCPOverlay, LoadConfig: mcpLoad,
 			Provider: provider, Model: modelName, YoloMode: yoloMode, ToolDiscovery: cfg.ToolDiscovery,
-		})
-		if err != nil {
+		}); err != nil {
 			return nil, err
 		}
-		runtime.setMCPManager(mgr)
-		settings.MCP, runtime.mcpSetting = preparedMCP.Durable, preparedMCP.Durable
 	}
 
 	var toolSpecs []core.ToolSpec
@@ -534,7 +532,7 @@ func (r *cmdRunner) prepare(ctx context.Context, req runpkg.Request, sink runpkg
 		lastTurnToolChoice = &choice
 	}
 
-	mcpDiscovery := (borrowedEngine && strings.TrimSpace(settings.MCP) != "") || (preparedMCP != nil && preparedMCP.Active != "")
+	mcpDiscovery := (borrowedEngine && strings.TrimSpace(settings.MCP) != "") || runtime.mcpManager != nil
 	llmReq := core.Request{
 		Model:                    modelName,
 		SessionID:                req.SessionID,

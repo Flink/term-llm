@@ -72,7 +72,7 @@ func TestServeAgentNamedPreloadsAtRuntimeStartup(t *testing.T) {
 		t.Fatalf("agent named preload missing at startup: selection=%q prompt=%q", rt.agentSkills, rt.systemPrompt)
 	}
 	srv := &serveServer{cfgRef: cfg, skillsConfig: catalogCfg, skillsSetup: catalog}
-	srv.configureRuntimeSkillsForDir(rt, second)
+	srv.configureRuntimeSkillsForDir(t.Context(), rt, second)
 	if !strings.Contains(rt.systemPrompt, "second git instructions.") || strings.Contains(rt.systemPrompt, "first git instructions.") {
 		t.Fatalf("startup selection lost on first workspace rebind: %q", rt.systemPrompt)
 	}
@@ -109,7 +109,7 @@ func TestServeRuntimeSkillSelectionSurvivesDirectoryRebind(t *testing.T) {
 			// selection into another agent/runtime during rebinding.
 			srv := &serveServer{cfgRef: cfg, skillsConfig: appruntime.ApplySkillsFlag(&cfg.Skills, "git")}
 			env.runtime.mu.Lock()
-			srv.configureRuntimeSkillsForDirLocked(env.runtime, second)
+			srv.configureRuntimeSkillsForDirLocked(t.Context(), env.runtime, second)
 			env.runtime.mu.Unlock()
 			prompt := env.runtime.systemPrompt
 			for _, name := range []string{"git", "other"} {
@@ -125,7 +125,7 @@ func TestServeRuntimeSkillSelectionSurvivesDirectoryRebind(t *testing.T) {
 			}
 			setup := env.runtime.skillsSetup
 			writeServePreloadManifest(t, second, "git", "", "changed after binding")
-			srv.configureRuntimeSkillsForDir(env.runtime, second)
+			srv.configureRuntimeSkillsForDir(t.Context(), env.runtime, second)
 			if env.runtime.skillsSetup != setup || env.runtime.systemPrompt != prompt {
 				t.Fatal("same-directory prompt refresh rescanned skills")
 			}
@@ -150,7 +150,7 @@ func TestServeRuntimePreloadAdmissionIsNotSharedAcrossEngines(t *testing.T) {
 		}
 		rt := &serveRuntime{engine: eng, toolMgr: manager, baseSystemPrompt: "Base prompt", serveRuntimeSkills: serveRuntimeSkills{agentSkills: "git"}}
 		t.Cleanup(rt.Close)
-		srv.configureRuntimeSkillsForDir(rt, dir)
+		srv.configureRuntimeSkillsForDir(t.Context(), rt, dir)
 		runtimes = append(runtimes, rt)
 	}
 	first, second := runtimes[0], runtimes[1]

@@ -84,7 +84,7 @@ func (s *serveServer) executeResponseRun(runCtx context.Context, releaseReload, 
 		options.runtimeSetup = linkedMCPRunGuard(options.live.linkedOwner.Principal(), runtime, options.runtimeSetup)
 	}
 	if options.modelSwap != nil && options.modelSwap.plan.enabled {
-		s.executeResponseRunModelSwap(withServeRuntimeSetup(runCtx, options.runtimeSetup), runtime, run, stateful, replaceHistory, inputMessages, llmReq, sessionID, respID, model, created, options)
+		s.executeResponseRunModelSwap(withServeRuntimeSetup(runtime.skillRunContext(runCtx, options), options.runtimeSetup), runtime, run, stateful, replaceHistory, inputMessages, llmReq, sessionID, respID, model, created, options)
 		return
 	}
 
@@ -99,7 +99,7 @@ func (s *serveServer) executeResponseRun(runCtx context.Context, releaseReload, 
 	}
 	var err error
 	for {
-		runtimeRunCtx := withServeRuntimeSetup(runCtx, options.runtimeSetup)
+		runtimeRunCtx := withServeRuntimeSetup(runtime.skillRunContext(runCtx, options), options.runtimeSetup)
 		runtimeRunCtx = s.withLiveSettingsContext(runtimeRunCtx, options.live, sessionID)
 		if clientToolRunner != nil {
 			// A resume replaces runCtx, so the runner is reinstalled on it.

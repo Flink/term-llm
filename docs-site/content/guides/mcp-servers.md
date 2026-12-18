@@ -32,6 +32,8 @@ term-llm chat --mcp playwright,filesystem
 
 Adding a server does not enable it for every conversation. Select servers per run with `--mcp`, or set per-agent defaults with `term-llm agents set developer mcp=github,playwright`; see [default MCP servers per agent](/guides/agents/#default-mcp-servers-per-agent).
 
+To connect only when a workflow needs a server, add `mcp: [github, linear]` to its [skill frontmatter](/guides/skills/#connect-mcp-servers-when-a-skill-activates). Listing the skill does not start the servers. Activation reuses running servers and reports unavailable ones to the model without stopping the skill.
+
 ### Use a server approved in Bridge
 
 If your `proxy:` block already points at [Bridge](/guides/credential-proxy/#connect-a-remote-mcp-server), approve that same client for the MCP provider. Start a new process and use its provider ID, not the display label:

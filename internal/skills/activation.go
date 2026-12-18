@@ -4,6 +4,9 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
+
+	"github.com/term-llm/term-llm/internal/llm/core"
 )
 
 // ActivationErrorKind classifies direct activation failures for UI and tool
@@ -59,6 +62,7 @@ type Activation struct {
 	Resources           []string
 	AllowedTools        []string
 	AllowedToolsPresent bool
+	MCP                 []string
 	ToolDefs            []SkillToolDef
 	RawArgs             string
 	Origin              SkillActivationOrigin
@@ -145,6 +149,7 @@ func (a *Activator) Activate(request ActivationRequest) (*Activation, error) {
 		Resources:           activationResources(skill),
 		AllowedTools:        append([]string(nil), skill.AllowedTools...),
 		AllowedToolsPresent: skill.AllowedToolsPresent,
+		MCP:                 append([]string(nil), skill.MCP...),
 		ToolDefs:            toolDefs,
 		RawArgs:             request.RawArgs,
 		Origin:              request.Origin,
@@ -186,4 +191,24 @@ func activationResources(skill *Skill) []string {
 		resources = append(resources, filepath.ToSlash(filepath.Join("assets", path)))
 	}
 	return resources
+}
+
+// Provenance records a direct invocation without persisting connection settings.
+func (activation *Activation) Provenance() *core.SkillActivationProvenance {
+	if activation == nil || activation.Skill == nil {
+		return nil
+	}
+	return &core.SkillActivationProvenance{
+		Name:                activation.Skill.Name,
+		Source:              activation.Skill.Source.SourceName(),
+		SourcePath:          activation.Skill.SourcePath,
+		Origin:              activation.Origin.String(),
+		Execution:           activation.Metadata.Execution.String(),
+		RawArguments:        activation.RawArgs,
+		Agent:               activation.Metadata.Agent,
+		Model:               activation.Metadata.Model,
+		AllowedTools:        append([]string(nil), activation.AllowedTools...),
+		AllowedToolsPresent: activation.AllowedToolsPresent,
+		ActivatedAt:         time.Now().UTC().Format(time.RFC3339Nano),
+	}
 }

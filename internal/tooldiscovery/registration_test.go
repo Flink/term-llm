@@ -255,3 +255,17 @@ func TestIdenticalCatalogueRefreshKeepsDiscoveryBindingGeneration(t *testing.T) 
 		t.Fatalf("identical refresh changed binding %d -> %d or lost availability", before, after)
 	}
 }
+
+func TestLateStartupSnapshotCannotRemoveNewerTools(t *testing.T) {
+	manager := startDiscoveryTestManager(t)
+	eng := engine.NewEngine(mockprovider.NewMockProvider("late"), nil)
+	planner, err := NewPlanner(config.ToolDiscoveryConfig{Mode: "deferred"}, manager, eng)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := discoveryCollisionTarget(t, manager)
+	planner.syncCatalogue(&mcp.CatalogueSnapshot{})
+	if !planner.CanActivateDeferredTool(target.Name) {
+		t.Fatalf("stale startup removed %s", target.Name)
+	}
+}

@@ -251,6 +251,9 @@ type Skill struct {
 	AllowedToolsPresent bool              `yaml:"-"` // Distinguishes omitted from an explicit empty allowlist
 	Metadata            map[string]string `yaml:"metadata,omitempty"`
 
+	// MCP declares MCP server names requested when this skill is activated.
+	MCP []string `yaml:"-"`
+
 	// Tools declares script-backed tools that are registered when this skill is activated.
 	Tools []SkillToolDef `yaml:"-"`
 

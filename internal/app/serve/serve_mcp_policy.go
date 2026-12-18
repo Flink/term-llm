@@ -29,7 +29,7 @@ func (s *serveServer) cleanPersistedMCPSelection(ctx context.Context, sess *sess
 	if sess != nil {
 		selection = sess.MCP
 	}
-	if rt.mcpManager == nil && len(mcpstart.ParseServerList(selection)) == 0 {
+	if (rt.mcpManager == nil || len(rt.mcpManager.EnabledServers()) == 0) && len(mcpstart.ParseServerList(selection)) == 0 {
 		return nil, nil
 	}
 	if err := rt.ensureMCPManagerLocked(); err != nil {
@@ -88,13 +88,12 @@ func (s *serveServer) applyPersistedMCPSelectionLocked(ctx context.Context, sess
 	if err != nil {
 		return err
 	}
+	effective := rt.effectiveMCPSelectionLocked(desired)
 	current := normalizeMCPSelection(mcpstart.ParseServerList(rt.mcpSetting))
-	if slices.Equal(desired, current) && rt.mcpSelectionReadyLocked(desired) {
+	if slices.Equal(desired, current) && rt.mcpSelectionReadyLocked(effective) {
 		return nil
 	}
-	if err := rt.applyMCPSelectionLocked(ctx, desired); err != nil {
-		rt.mcpSetting = strings.Join(desired, ",")
-		return err
-	}
-	return nil
+	err = rt.applyMCPSelectionLocked(ctx, effective)
+	rt.mcpSetting = strings.Join(desired, ",")
+	return err
 }

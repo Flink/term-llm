@@ -376,3 +376,22 @@ func chatTestSkillRegistry(t *testing.T, manifests map[string]string) *skills.Re
 	}
 	return registry
 }
+
+func TestDirectSkillMCPFailureIsTurnScoped(t *testing.T) {
+	registry := chatTestSkillRegistry(t, map[string]string{"lookup": "---\nname: lookup\ndescription: Lookup a contact\nmcp: [absent]\n---\nLookup instructions."})
+	m := newTestChatModel(false)
+	m.SetSkillsSetup(&skills.Setup{Registry: registry})
+	_, cmd := m.ExecuteCommand("/lookup")
+	if cmd == nil || !m.streaming {
+		t.Fatal("skill failed to start")
+	}
+	messages := m.buildSkillMessages(t.Context())
+	last := messages[len(messages)-1]
+	if last.Role != core.RoleDeveloper || !strings.Contains(last.Parts[0].Text, `Could not load MCP server "absent"`) {
+		t.Fatalf("last message: %+v", last)
+	}
+	m.restoreSkillAllowedTools()
+	if len(m.buildSkillMessages(t.Context())) != len(messages)-1 {
+		t.Fatal("MCP note persisted beyond invocation")
+	}
+}
