@@ -60,13 +60,17 @@ func hasImageBytes(data *core.ToolImageData) bool {
 func toolImagesForStorage(result *core.ToolResult) *core.ToolResult {
 	out := result
 	for i, item := range result.ContentParts {
-		if item.Type != core.ToolContentPartImageData {
+		if item.Type != core.ToolContentPartImageData || item.ImageData == nil {
 			continue
 		}
-		// Hydration re-encodes the upload. Preserve inline spellings (e.g.
-		// wrapped Base64) that would not survive that round trip exactly.
-		raw, ok := decodeImageData(item.ImageData)
-		if !ok || base64.StdEncoding.EncodeToString(raw) != item.ImageData.Base64 {
+		// Only strip canonical Base64 so replay preserves the exact spelling.
+		// Strict checks padding bits but still ignores CR/LF.
+		encoded := item.ImageData.Base64
+		if strings.ContainsAny(encoded, "\r\n") {
+			continue
+		}
+		raw, ok := decodeImageBase64(encoded, base64.StdEncoding.Strict())
+		if !ok {
 			continue
 		}
 		path, ok := verifiedImagePath(strings.TrimSpace(item.ImagePath), item.ImageData.MediaType, raw)

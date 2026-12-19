@@ -158,9 +158,16 @@ type imageProjection struct {
 	references                                    bool // the main request needs view_image instructions
 }
 
-// ProjectHelperToolImages bounds tool images in a standalone side replay.
-func ProjectHelperToolImages(messages []core.Message, indirect bool, maxBytes int) []core.Message {
-	p := imageProjection{indirect: indirect, helper: true, remainingBytes: maxBytes, remainingImages: math.MaxInt}
+func helperImageProjection(indirect bool) imageProjection {
+	return imageProjection{indirect: indirect, helper: true, remainingBytes: uploadstore.MaxAttachmentBytes, remainingImages: 16}
+}
+
+// ProjectHelperToolImages admits tool images within the remaining token and
+// encoded byte budgets. A zero token budget omits images without reading them.
+func ProjectHelperToolImages(messages []core.Message, indirect bool, tokens, maxBytes int) []core.Message {
+	p := helperImageProjection(indirect)
+	p.remainingImages = min(p.remainingImages, tokens/HelperImageTokens)
+	p.remainingBytes = min(p.remainingBytes, maxBytes)
 	return p.projectImages(messages)
 }
 

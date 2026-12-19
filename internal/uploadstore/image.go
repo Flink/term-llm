@@ -62,11 +62,14 @@ func decodeImageData(data *core.ToolImageData) ([]byte, bool) {
 	if data == nil {
 		return nil, false
 	}
-	encoded := strings.TrimSpace(data.Base64)
-	if len(encoded) == 0 || len(encoded) > base64.StdEncoding.EncodedLen(MaxAttachmentBytes) {
+	return decodeImageBase64(strings.TrimSpace(data.Base64), base64.StdEncoding)
+}
+
+func decodeImageBase64(encoded string, enc *base64.Encoding) ([]byte, bool) {
+	if len(encoded) == 0 || len(encoded) > enc.EncodedLen(MaxAttachmentBytes) {
 		return nil, false
 	}
-	raw, err := base64.StdEncoding.DecodeString(encoded)
+	raw, err := enc.DecodeString(encoded)
 	if err != nil || len(raw) == 0 || len(raw) > MaxAttachmentBytes {
 		return nil, false
 	}
@@ -76,11 +79,7 @@ func decodeImageData(data *core.ToolImageData) ([]byte, bool) {
 // SaveImageDataToUploads materializes an inline image under its content digest.
 // Callers must keep the original bytes if storage fails.
 func SaveImageDataToUploads(imageData *core.ToolImageData) (string, bool) {
-	raw, ok := decodeImageData(imageData)
-	if !ok {
-		return "", false
-	}
-	return verifiedImagePath("", imageData.MediaType, raw)
+	return EnsureToolImageUploadPath("", imageData)
 }
 
 // EnsureToolImageUploadPath returns path when it already points to a matching

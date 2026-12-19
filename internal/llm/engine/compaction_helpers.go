@@ -10,7 +10,6 @@ import (
 
 	"github.com/term-llm/term-llm/internal/llm/core"
 	"github.com/term-llm/term-llm/internal/mediatype"
-	"github.com/term-llm/term-llm/internal/uploadstore"
 )
 
 func compactToolCallSummary(call *core.ToolCall) string {
@@ -474,15 +473,15 @@ func buildHelperRequestMessages(systemPrompt string, history []core.Message, inp
 	if strings.TrimSpace(systemPrompt) != "" {
 		reqMessages = append(reqMessages, core.SystemText(systemPrompt))
 	}
-	projection := imageProjection{helper: true, indirect: indirectVision, remainingBytes: uploadstore.MaxAttachmentBytes, remainingImages: 16}
+	projection := helperImageProjection(indirectVision)
 	framingBudget := max(0, inputLimit-EstimateTokens(bridge)-EstimateMessageTokens(trailing))
 	textBudget := min(framingBudget, inputLimit*3/4)
 	if inputLimit > 0 {
 		text, imageTokens := helperTokenCounts(history)
 		free := max(0, framingBudget-EstimateMessageTokens(reqMessages)-text)
-		maxImages := min(projection.remainingImages, free/helperImageTokens)
-		if omitted := imageTokens/helperImageTokens - maxImages; !indirectVision && omitted > 0 {
-			maxImages = min(projection.remainingImages, max(0, free-omitted*EstimateTokens("[tool image omitted: helper budget]"))/helperImageTokens)
+		maxImages := min(projection.remainingImages, free/HelperImageTokens)
+		if omitted := imageTokens/HelperImageTokens - maxImages; !indirectVision && omitted > 0 {
+			maxImages = min(projection.remainingImages, max(0, free-omitted*EstimateTokens("[tool image omitted: helper budget]"))/HelperImageTokens)
 		}
 		projection.remainingImages = maxImages
 	}
@@ -759,8 +758,8 @@ func ReconstructHandoverHistory(systemPrompt, document, sourceAgent, targetAgent
 	return messages
 }
 
-// Approximate one high-resolution frame, independent of compression and storage.
-const helperImageTokens = 1536
+// HelperImageTokens estimates one high-resolution frame, independent of compression and storage.
+const HelperImageTokens = 1536
 
 func helperTokens(messages []core.Message) int {
 	text, images := helperTokenCounts(messages)
@@ -778,7 +777,7 @@ func helperTokenCounts(messages []core.Message) (text, images int) {
 			for _, item := range part.ToolResult.ContentParts {
 				textBytes += len(item.Text)
 				if item.Type == core.ToolContentPartImageData {
-					images += helperImageTokens
+					images += HelperImageTokens
 				}
 			}
 			text += max(0, (textBytes+approxBytesPerToken-1)/approxBytesPerToken-EstimateTokens(part.ToolResult.Content))
@@ -800,7 +799,7 @@ func trimMessagesToFit(messages []core.Message, maxTokens int) []core.Message {
 	// Markers for later, rejected images can overflow an otherwise exact fit.
 	// Drop the remaining images before sacrificing a text turn.
 	if images > 0 {
-		messages = ProjectHelperToolImages(messages, false, 0)
+		messages = ProjectHelperToolImages(messages, false, 0, 0)
 		if helperTokens(messages) <= maxTokens {
 			return messages
 		}

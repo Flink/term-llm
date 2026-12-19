@@ -55,11 +55,8 @@ func TestPrepareContextSnapshotRemovesDanglingToolsAndPreservesAnchors(t *testin
 	if len(last.Parts) != 1 || last.Parts[0].Text != "partial" {
 		t.Fatalf("dangling protocol was retained: %#v", last.Parts)
 	}
-	if !messages[0].CacheAnchor {
-		t.Error("snapshot cleared source cache anchor")
-	}
-	if n := len(messages[3].Parts); n != 3 {
-		t.Errorf("source assistant parts = %d, want 3", n)
+	if !messages[0].CacheAnchor || len(messages[3].Parts) != 3 {
+		t.Fatal("snapshot mutated source")
 	}
 }
 
@@ -83,18 +80,10 @@ func TestCloneMessagesDeepCopiesMutablePartMetadata(t *testing.T) {
 	cloned[0].Parts[0].ToolResult.ThoughtSig[0] = 'x'
 
 	part := messages[0].Parts[0]
-	for _, field := range []struct{ name, got, want string }{
-		{"summary", part.ReasoningSummaryParts[0], "summary"},
-		{"provider replay", string(part.ProviderReplay.Raw), `{"id":"one"}`},
-		{"tool arguments", string(part.ToolCall.Arguments), `{"value":1}`},
-		{"call signature", string(part.ToolCall.ThoughtSig), "sig"},
-		{"frame bytes", part.ToolResult.ContentParts[0].ImageData.Base64, "image"},
-		{"image path", part.ToolResult.Images[0], "path"},
-		{"result signature", string(part.ToolResult.ThoughtSig), "result-sig"},
-	} {
-		if field.got != field.want {
-			t.Errorf("source %s = %q after mutating clone, want %q", field.name, field.got, field.want)
-		}
+	if part.ReasoningSummaryParts[0] != "summary" || part.ProviderReplay.Raw[0] == 'x' || part.ToolCall.Arguments[0] == 'x' ||
+		part.ToolCall.ThoughtSig[0] == 'x' || part.ToolResult.ContentParts[0].ImageData.Base64 != "image" ||
+		part.ToolResult.Images[0] != "path" || part.ToolResult.ThoughtSig[0] == 'x' {
+		t.Fatalf("clone mutated source metadata: %#v", part)
 	}
 }
 
@@ -428,29 +417,11 @@ func TestRunDisablesCapabilitiesAndRejectsToolCall(t *testing.T) {
 		t.Fatalf("requests = %d", len(provider.Requests))
 	}
 	req := provider.Requests[0]
-	if !req.Ephemeral {
-		t.Error("standalone side request is not ephemeral")
+	if !req.Ephemeral || req.Search || len(req.Tools) != 0 || req.MaxTurns != 1 || req.SessionID != "" {
+		t.Fatalf("unsafe request: %#v", req)
 	}
-	if req.Search {
-		t.Error("search enabled on side request")
-	}
-	if len(req.Tools) != 0 {
-		t.Errorf("side request has tools: %v", req.Tools)
-	}
-	if req.MaxTurns != 1 {
-		t.Errorf("MaxTurns = %d, want 1", req.MaxTurns)
-	}
-	if req.SessionID != "" {
-		t.Errorf("unexpected session ID %q", req.SessionID)
-	}
-	if req.Responses == nil {
-		t.Fatal("missing native capability controls")
-	}
-	if opts := req.Responses.MultiAgent; !opts.EnabledSet || opts.Enabled {
-		t.Errorf("multi-agent not explicitly disabled: %+v", opts)
-	}
-	if opts := req.Responses.ProgrammaticToolCalling; !opts.EnabledSet || opts.Enabled {
-		t.Errorf("programmatic tool calling not explicitly disabled: %+v", opts)
+	if req.Responses == nil || !req.Responses.MultiAgent.EnabledSet || req.Responses.MultiAgent.Enabled || !req.Responses.ProgrammaticToolCalling.EnabledSet || req.Responses.ProgrammaticToolCalling.Enabled {
+		t.Fatalf("native controls not disabled: %#v", req.Responses)
 	}
 }
 
@@ -683,7 +654,8 @@ func TestStoredToolImageSideReplay(t *testing.T) {
 		indirect, wantImage bool
 	}{
 		{"native", 32000, false, true},
-		{"small token budget", 4000, false, false},
+		{"compressed size does not set token cost", 4000, false, true},
+		{"small token budget", 1500, false, false},
 		{"indirect", 32000, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -745,5 +717,25 @@ func TestStoredToolImageSideReplay(t *testing.T) {
 	}
 	if len(wire) > 4096 {
 		t.Fatalf("missing frame markers exceeded prompt budget: %d bytes", len(wire))
+	}
+}
+
+func TestSideReplayReservesTextBeforeToolImages(t *testing.T) {
+	frame := core.ToolContentPart{Type: core.ToolContentPartImageData, ImageData: &core.ToolImageData{MediaType: "image/png", Base64: "YWJj"}}
+	history := sideFrameHistory(frame)
+	history[2].Parts[0].ToolResult.ContentParts = []core.ToolContentPart{frame, frame, frame}
+	// The 3,200-token replay budget fits two frames alone, but only one
+	// alongside the user turn and required side-question framing.
+	history[0] = core.UserText(strings.Repeat("ask ", 500))
+	got, err := BuildMessages(history, nil, "what changed?", "mock", "mock", 4000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 5 || core.MessageText(got[0]) != core.MessageText(history[0]) || core.MessageText(got[4]) != "what changed?" {
+		t.Fatal("images displaced conversation text")
+	}
+	result := got[2].Parts[0].ToolResult
+	if !core.ToolResultHasImageData(result) || strings.Count(core.ToolResultTextContent(result), "[tool image omitted: helper budget]") != 2 {
+		t.Fatalf("expected one frame and two budget markers: %+v", result)
 	}
 }

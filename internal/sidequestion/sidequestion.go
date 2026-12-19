@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"strings"
 	"time"
@@ -197,12 +198,24 @@ type sideBudget struct {
 	bytes          int // 0 means no extra serialized prompt byte cap
 }
 
-func (b sideBudget) projectToolImages(messages []core.Message) []core.Message {
-	maxBytes := b.tokens * 4
-	if b.bytes > 0 {
-		maxBytes = min(maxBytes, b.bytes)
+func (b sideBudget) projectToolImages(messages, required []core.Message) []core.Message {
+	// Reserve text and omission markers first, without reading any uploads.
+	text := engine.ProjectHelperToolImages(messages, b.indirectVision, 0, 0)
+	if b.indirectVision {
+		return text
 	}
-	return engine.ProjectHelperToolImages(messages, b.indirectVision, maxBytes)
+	free := b.tokens - estimateSideMessageTokens(required) - estimateSideMessageTokens(text)
+	if free < engine.HelperImageTokens {
+		return text
+	}
+	maxBytes := math.MaxInt
+	if b.bytes > 0 {
+		maxBytes = b.bytes - estimateFlattenedPromptBytes(required) - estimateFlattenedPromptBytes(text)
+		if maxBytes <= 0 {
+			return text
+		}
+	}
+	return engine.ProjectHelperToolImages(messages, false, free, maxBytes)
 }
 
 func (b sideBudget) fits(messages []core.Message) bool {
@@ -270,7 +283,7 @@ func buildMessagesWithinSideBudget(snapshot []core.Message, history []Entry, que
 func fitReplay(snapshot []core.Message, history []Entry, required []core.Message, budget sideBudget) ([]core.Message, error) {
 	// Fit the actual provider payload, including any replacement text. Never
 	// re-open an upload after fitting: it may have changed in the meantime.
-	snapshot = budget.projectToolImages(PrepareContextSnapshot(snapshot))
+	snapshot = budget.projectToolImages(PrepareContextSnapshot(snapshot), required)
 	if len(history) > HistoryLimit {
 		history = history[len(history)-HistoryLimit:]
 	}
@@ -597,8 +610,8 @@ func estimateSideMessageTokens(messages []core.Message) int {
 			if part.ToolResult != nil {
 				for _, contentPart := range part.ToolResult.ContentParts {
 					total += engine.EstimateTokens(contentPart.Text)
-					if contentPart.ImageData != nil {
-						total += engine.EstimateTokens(contentPart.ImageData.Base64)
+					if contentPart.Type == core.ToolContentPartImageData && contentPart.ImageData != nil {
+						total += engine.HelperImageTokens
 					}
 				}
 			}
